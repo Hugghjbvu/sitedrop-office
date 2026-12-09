@@ -39,8 +39,8 @@ import {
   validateSelectedFile,
 } from './validation';
 import {
+  DirectWifiPreconnector,
   findOnlineTargetPeers,
-  sendFileViaDirectWifi,
   type OnlineOfficePeer,
 } from './webrtcP2P';
 
@@ -120,6 +120,7 @@ export interface CreateTransferInput {
   taskTag: TaskTag;
   note: string;
   knownPeers?: OnlineOfficePeer[];
+  preconnector?: DirectWifiPreconnector | null;
 }
 
 export interface UploadProgress {
@@ -154,45 +155,94 @@ export async function sendFileTransfer(
   const cleanTargetPc = sanitizeTargetPc(input.targetPc);
   const cleanNote = sanitizeNote(input.note);
 
-  await ensureSharedOffice();
   const transferId = generateTransferDocId();
 
-  // 1. Check for online target Office PCs and try Direct Wi-Fi WebRTC P2P first (10s timeout)
-  const onlinePeers =
-    input.knownPeers && input.knownPeers.length > 0
-      ? input.knownPeers
-      : await findOnlineTargetPeers(cleanTargetPc);
-  if (onlinePeers.length > 0) {
-    onProgress?.({
-      mode: 'wifi',
-      stage: 'connecting',
-      completedChunks: 0,
-      totalChunks: 1,
-      percent: 5,
-    });
+  // 1. Stream immediately over pre-connected Direct Wi-Fi DataChannel (0ms handshake & 0 Firestore reads!)
+  const preconnector = input.preconnector ?? null;
+  if (preconnector) {
+    const linkStatus = preconnector.getStatus();
+    const needsRetryForLargeFile = input.file.size > BLUEPRINT_LIMITS.CLOUD_FILE_SIZE_MAX_BYTES;
 
-    const deliveredViaWifi = await sendFileViaDirectWifi({
-      file: input.file,
-      transferId,
-      senderRole: input.senderRole,
-      senderName: cleanSenderName,
-      targetPc: cleanTargetPc,
-      taskTag: input.taskTag,
-      note: cleanNote,
-      peers: onlinePeers,
-      onProgress: (percent) => {
+    if (linkStatus === 'connected' || linkStatus === 'checking' || needsRetryForLargeFile) {
+      if (!preconnector.hasOpenChannel()) {
+        await ensureSharedOffice();
+      }
+      onProgress?.({
+        mode: 'wifi',
+        stage: preconnector.hasOpenChannel() ? 'transferring' : 'connecting',
+        completedChunks: 0,
+        totalChunks: 1,
+        percent: preconnector.hasOpenChannel() ? 1 : 5,
+      });
+
+      const deliveredViaWifi = await preconnector.sendFile(
+        {
+          file: input.file,
+          transferId,
+          senderRole: input.senderRole,
+          senderName: cleanSenderName,
+          targetPc: cleanTargetPc,
+          taskTag: input.taskTag,
+          note: cleanNote,
+          onProgress: (percent) => {
+            onProgress?.({
+              mode: 'wifi',
+              stage: 'transferring',
+              completedChunks: percent === 100 ? 1 : 0,
+              totalChunks: 1,
+              percent,
+            });
+          },
+        },
+        { retryIfFailed: needsRetryForLargeFile }
+      );
+
+      if (deliveredViaWifi) {
+        return { transferId, mode: 'wifi' };
+      }
+    }
+  } else {
+    // Fallback on-demand Direct Wi-Fi if called without a preconnector
+    await ensureSharedOffice();
+    const onlinePeers =
+      input.knownPeers && input.knownPeers.length > 0
+        ? input.knownPeers
+        : await findOnlineTargetPeers(cleanTargetPc);
+    if (onlinePeers.length > 0) {
+      const tempPool = new DirectWifiPreconnector(() => {});
+      try {
+        tempPool.syncTargetPeers(onlinePeers, true);
         onProgress?.({
           mode: 'wifi',
-          stage: 'transferring',
-          completedChunks: percent === 100 ? 1 : 0,
+          stage: 'connecting',
+          completedChunks: 0,
           totalChunks: 1,
-          percent,
+          percent: 5,
         });
-      },
-    });
-
-    if (deliveredViaWifi) {
-      return { transferId, mode: 'wifi' };
+        const delivered = await tempPool.sendFile({
+          file: input.file,
+          transferId,
+          senderRole: input.senderRole,
+          senderName: cleanSenderName,
+          targetPc: cleanTargetPc,
+          taskTag: input.taskTag,
+          note: cleanNote,
+          onProgress: (percent) => {
+            onProgress?.({
+              mode: 'wifi',
+              stage: 'transferring',
+              completedChunks: percent === 100 ? 1 : 0,
+              totalChunks: 1,
+              percent,
+            });
+          },
+        });
+        if (delivered) {
+          return { transferId, mode: 'wifi' };
+        }
+      } finally {
+        tempPool.destroy();
+      }
     }
   }
 
@@ -201,6 +251,8 @@ export async function sendFileTransfer(
   if (cloudSizeError) {
     throw new Error(cloudSizeError);
   }
+
+  await ensureSharedOffice();
 
   const chunks = await sliceFileToBase64Chunks(input.file);
   if (chunks.length < 1 || chunks.length > BLUEPRINT_LIMITS.MAX_CHUNK_COUNT) {

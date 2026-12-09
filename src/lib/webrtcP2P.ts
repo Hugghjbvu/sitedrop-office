@@ -34,11 +34,13 @@ import {
 
 export const PRESENCE_HEARTBEAT_MS = 15_000; // 15 seconds
 export const PRESENCE_STALE_MS = 45_000; // Online if heartbeat observed within 45s
-export const WEBRTC_CONNECT_TIMEOUT_MS = 10_000; // 10-second connection timeout before Cloud fallback
+export const WEBRTC_CONNECT_TIMEOUT_MS = 10_000; // 10-second handshake timeout
 
 const DC_CHUNK_BYTES = 64 * 1024; // 64 KiB binary slices (100% original uncompressed bytes)
 const DC_HIGH_WATERMARK = 1024 * 1024; // 1 MiB
 const DC_LOW_WATERMARK = 256 * 1024; // 256 KiB
+const DC_KEEPALIVE_MS = 15_000; // Keep pre-connected channel alive & detect drops
+const DC_RECEIVER_IDLE_MS = 65_000; // Reap dead receiver channels after 65s with no ping/data
 const PC_SESSION_STORAGE_KEY = 'sitedrop_pc_session_id';
 
 const RTC_CONFIG: RTCConfiguration = {
@@ -75,6 +77,8 @@ export interface OnlineOfficePeer {
   receivingPc: TargetPc;
   lastSeenAtMs: number;
 }
+
+export type WifiLinkStatus = 'checking' | 'connected' | 'cloud';
 
 /**
  * Matches online Office PCs for a given Staff "Send To" target:
@@ -166,14 +170,14 @@ export function startOfficePresenceHeartbeat(
 
 /**
  * Live subscriber for Mobile / Staff Upload to track online Office PCs in real time.
- * Tracks local observation timestamps when heartbeats refresh so minor clock skew
- * between phones and Windows PCs never falsely marks an online PC as offline.
+ * Signals `loaded = true` once the first Firestore presence snapshot arrives so the UI
+ * stays in a neutral "Checking..." state on initial load instead of flashing "Cloud Mode".
  */
 export function subscribeOnlineOfficePeers(
-  onPeersChange: (peers: OnlineOfficePeer[]) => void
+  onPeersChange: (peers: OnlineOfficePeer[], loaded: boolean) => void
 ): () => void {
   if (typeof RTCPeerConnection === 'undefined') {
-    onPeersChange([]);
+    onPeersChange([], true);
     return () => {};
   }
 
@@ -185,14 +189,15 @@ export function subscribeOnlineOfficePeers(
   }
 
   const tracked = new Map<string, TrackedPeer>();
+  let hasLoadedOnce = false;
 
   const emitFresh = () => {
+    if (!hasLoadedOnce) return;
     const now = Date.now();
     const fresh: OnlineOfficePeer[] = [];
     for (const peer of tracked.values()) {
       const ageByLocal = now - peer.localObservedMs;
       const ageByServer = peer.serverLastSeenMs > 0 ? Math.abs(now - peer.serverLastSeenMs) : 0;
-      // Online if either heartbeat was observed recently locally OR server timestamp is fresh
       if (ageByLocal <= PRESENCE_STALE_MS || ageByServer <= PRESENCE_STALE_MS) {
         fresh.push({
           sessionId: peer.sessionId,
@@ -201,7 +206,7 @@ export function subscribeOnlineOfficePeers(
         });
       }
     }
-    onPeersChange(fresh);
+    onPeersChange(fresh, true);
   };
 
   const presenceQuery = query(
@@ -230,10 +235,8 @@ export function subscribeOnlineOfficePeers(
 
         let localObservedMs: number;
         if (isFirstSnapshot) {
-          // On initial load, trust server timestamp (forgiving up to PRESENCE_STALE_MS)
           localObservedMs = serverLastSeenMs;
         } else if (!prev || prev.serverLastSeenMs !== serverLastSeenMs) {
-          // Live heartbeat refresh arrived right now!
           localObservedMs = now;
         } else {
           localObservedMs = prev.localObservedMs;
@@ -254,14 +257,15 @@ export function subscribeOnlineOfficePeers(
       }
 
       isFirstSnapshot = false;
+      hasLoadedOnce = true;
       emitFresh();
     },
     () => {
-      onPeersChange([]);
+      hasLoadedOnce = true;
+      onPeersChange([], true);
     }
   );
 
-  // Re-evaluate staleness every 10 seconds in case a PC closed without deleting its presence doc
   const pruneTimer = window.setInterval(emitFresh, 10_000);
 
   return () => {
@@ -323,7 +327,8 @@ interface WireMetaMessage {
 }
 
 interface WireControlMessage {
-  type: 'eof' | 'ack' | 'error';
+  type: 'eof' | 'ack' | 'error' | 'ping' | 'pong';
+  transferId?: string;
   message?: string;
 }
 
@@ -423,8 +428,9 @@ async function writeIceCandidate(
 
 /**
  * Listens for incoming WebRTC offers addressed to this Office PC session,
- * exchanges Trickle ICE candidates cleanly via Firestore, receives 100% uncompressed
- * original files over DataChannel, saves them locally, and invokes onFileReceived immediately.
+ * exchanges Trickle ICE candidates cleanly via Firestore, keeps pre-connected
+ * DataChannels open across multiple file transfers, receives 100% uncompressed
+ * original files, saves them locally, and invokes onFileReceived immediately.
  */
 export function startWebRtcReceiver(options: {
   sessionId: string;
@@ -444,7 +450,7 @@ export function startWebRtcReceiver(options: {
     const pc = new RTCPeerConnection(RTC_CONFIG);
 
     let unsubOfferCandidates: (() => void) | null = null;
-    let idleTimer: number | null = null;
+    let watchdogTimer: number | null = null;
     let cleanedUp = false;
     let remoteDescriptionReady = false;
     const pendingRemoteCandidates: RTCIceCandidateInit[] = [];
@@ -453,9 +459,9 @@ export function startWebRtcReceiver(options: {
     const cleanup = () => {
       if (cleanedUp) return;
       cleanedUp = true;
-      if (idleTimer !== null) {
-        window.clearTimeout(idleTimer);
-        idleTimer = null;
+      if (watchdogTimer !== null) {
+        window.clearTimeout(watchdogTimer);
+        watchdogTimer = null;
       }
       if (unsubOfferCandidates) {
         unsubOfferCandidates();
@@ -471,13 +477,13 @@ export function startWebRtcReceiver(options: {
 
     activeCleanups.add(cleanup);
 
-    const resetIdleTimer = (ms: number) => {
-      if (idleTimer !== null) window.clearTimeout(idleTimer);
-      idleTimer = window.setTimeout(cleanup, ms);
+    const resetWatchdog = (ms: number) => {
+      if (watchdogTimer !== null) window.clearTimeout(watchdogTimer);
+      watchdogTimer = window.setTimeout(cleanup, ms);
     };
-    resetIdleTimer(25_000);
+    // Initial handshake guard: clean up if phone never finishes connecting within 20s
+    resetWatchdog(20_000);
 
-    // Trickle local PC ICE candidates (LAN host + STUN srflx) to Firestore immediately
     pc.onicecandidate = (event) => {
       if (!cleanedUp && event.candidate) {
         void writeIceCandidate(signalId, 'answerCandidates', event.candidate);
@@ -499,8 +505,20 @@ export function startWebRtcReceiver(options: {
       let receivedBytes = 0;
       let chain: Promise<void> = Promise.resolve();
 
+      channel.onopen = () => {
+        // Pre-connected channel is open! Switch to keepalive watchdog and clean up signaling docs.
+        resetWatchdog(DC_RECEIVER_IDLE_MS);
+        window.setTimeout(() => {
+          if (unsubOfferCandidates) {
+            unsubOfferCandidates();
+            unsubOfferCandidates = null;
+          }
+          void deleteSignalWithCandidates(signalId);
+        }, 1_500);
+      };
+
       channel.onmessage = (msgEvent) => {
-        resetIdleTimer(45_000);
+        resetWatchdog(DC_RECEIVER_IDLE_MS);
 
         chain = chain.then(async () => {
           const payload = msgEvent.data;
@@ -521,49 +539,72 @@ export function startWebRtcReceiver(options: {
             }
 
             const ctrl = parsed as WireControlMessage;
+
+            if (ctrl.type === 'ping') {
+              try {
+                if (channel.readyState === 'open') {
+                  channel.send(JSON.stringify({ type: 'pong' }));
+                }
+              } catch {
+                // Ignore
+              }
+              return;
+            }
+
             if (ctrl.type === 'eof' && meta) {
-              if (receivedBytes !== meta.fileSize) {
+              const currentMeta = meta;
+              const chunksToSave = binaryChunks.slice();
+              const bytesGot = receivedBytes;
+
+              // Reset immediately so the same open channel is ready for the next file
+              meta = null;
+              binaryChunks.length = 0;
+              receivedBytes = 0;
+
+              if (bytesGot !== currentMeta.fileSize) {
                 try {
                   channel.send(
                     JSON.stringify({
                       type: 'error',
+                      transferId: currentMeta.transferId,
                       message: 'Incomplete file transfer received.',
                     })
                   );
                 } catch {
                   // Ignore
                 }
-                cleanup();
                 return;
               }
 
               // Reassemble 100% original uncompressed bytes into a Blob
-              const safeName = sanitizeFileName(meta.fileName);
-              const safeExt = extractSafeExtension(safeName) || meta.fileExt || 'bin';
+              const safeName = sanitizeFileName(currentMeta.fileName);
+              const safeExt = extractSafeExtension(safeName) || currentMeta.fileExt || 'bin';
               const safeMime =
-                meta.mimeType || resolveSafeMimeType(safeExt) || 'application/octet-stream';
-              const blob = new Blob(binaryChunks, { type: safeMime });
+                currentMeta.mimeType ||
+                resolveSafeMimeType(safeExt) ||
+                'application/octet-stream';
+              const blob = new Blob(chunksToSave, { type: safeMime });
 
               const senderRole: SenderRole =
-                meta.senderRole === 'CEO' || meta.senderRole === 'Manager'
-                  ? meta.senderRole
+                currentMeta.senderRole === 'CEO' || currentMeta.senderRole === 'Manager'
+                  ? currentMeta.senderRole
                   : 'Staff';
               const taskTag: TaskTag =
-                meta.taskTag === 'Print' || meta.taskTag === 'Email'
-                  ? meta.taskTag
+                currentMeta.taskTag === 'Print' || currentMeta.taskTag === 'Email'
+                  ? currentMeta.taskTag
                   : 'Save';
 
               const transfer = await saveLocalWifiTransfer({
-                id: meta.transferId,
+                id: currentMeta.transferId,
                 senderRole,
-                senderName: sanitizeSenderName(meta.senderName || ''),
+                senderName: sanitizeSenderName(currentMeta.senderName || ''),
                 fileName: safeName,
                 fileExt: safeExt,
                 mimeType: safeMime,
                 fileSize: blob.size,
                 taskTag,
-                note: sanitizeNote(meta.note || ''),
-                targetPc: sanitizeTargetPc(meta.targetPc),
+                note: sanitizeNote(currentMeta.note || ''),
+                targetPc: sanitizeTargetPc(currentMeta.targetPc),
                 blob,
               });
 
@@ -572,16 +613,17 @@ export function startWebRtcReceiver(options: {
               }
 
               try {
-                channel.send(JSON.stringify({ type: 'ack' }));
+                if (channel.readyState === 'open') {
+                  channel.send(
+                    JSON.stringify({
+                      type: 'ack',
+                      transferId: currentMeta.transferId,
+                    })
+                  );
+                }
               } catch {
                 // Ignore
               }
-
-              // Allow ACK to flush before closing and removing signaling docs
-              window.setTimeout(() => {
-                cleanup();
-                void deleteSignalWithCandidates(signalId);
-              }, 800);
             }
             return;
           }
@@ -598,13 +640,10 @@ export function startWebRtcReceiver(options: {
       };
 
       channel.onerror = () => cleanup();
-      channel.onclose = () => {
-        window.setTimeout(cleanup, 400);
-      };
+      channel.onclose = () => cleanup();
     };
 
     try {
-      // Subscribe to sender's Trickle ICE candidates right away
       const offerCandidatesQuery = query(
         collection(
           db,
@@ -657,7 +696,6 @@ export function startWebRtcReceiver(options: {
         return;
       }
 
-      // Publish answer SDP immediately; local ICE candidates trickle cleanly via answerCandidates
       await updateDoc(signalRef, {
         status: 'answer',
         answerSdp: finalAnswerSdp,
@@ -694,8 +732,6 @@ export function startWebRtcReceiver(options: {
         if (data.status !== 'offer') continue;
         if (typeof data.offerSdp !== 'string' || data.offerSdp.length === 0) continue;
 
-        // Only skip very old offers present on initial snapshot (> 2 min old) so
-        // Windows <-> server clock skew NEVER causes fresh live offers to be ignored!
         if (isFirstSnapshot) {
           const createdAt = data.createdAt as Timestamp | null | undefined;
           if (createdAt && now - createdAt.toMillis() > 120_000) {
@@ -726,7 +762,7 @@ export function startWebRtcReceiver(options: {
   };
 }
 
-export interface DirectWifiSendInput {
+export interface DirectWifiFilePayload {
   file: File;
   transferId: string;
   senderRole: SenderRole;
@@ -734,8 +770,11 @@ export interface DirectWifiSendInput {
   targetPc: TargetPc;
   taskTag: TaskTag;
   note: string;
-  peers: OnlineOfficePeer[];
   onProgress?: (percent: number) => void;
+}
+
+export interface DirectWifiSendInput extends DirectWifiFilePayload {
+  peers: OnlineOfficePeer[];
 }
 
 function waitForBufferedAmountLow(channel: RTCDataChannel): Promise<void> {
@@ -762,223 +801,66 @@ function waitForBufferedAmountLow(channel: RTCDataChannel): Promise<void> {
   });
 }
 
-async function sendToSinglePeer(
-  peer: OnlineOfficePeer,
-  input: DirectWifiSendInput,
+/**
+ * Streams a 100% uncompressed original file immediately over an already-open DataChannel.
+ */
+async function streamFileOverOpenChannel(
+  channel: RTCDataChannel,
+  input: DirectWifiFilePayload,
   onPeerProgress?: (percent: number) => void
 ): Promise<boolean> {
-  const signalId = generateShortId('sig');
-  const signalRef = doc(db, 'offices', SHARED_OFFICE_ID, 'signals', signalId);
-  const pc = new RTCPeerConnection(RTC_CONFIG);
-  const channel = pc.createDataChannel('sitedrop', { ordered: true });
-  channel.binaryType = 'arraybuffer';
-  channel.bufferedAmountLowThreshold = DC_LOW_WATERMARK;
+  if (channel.readyState !== 'open') return false;
 
-  let unsubscribeSignal: (() => void) | null = null;
-  let unsubscribeAnswerCandidates: (() => void) | null = null;
-  let signalDocReady = false;
-  let remoteDescriptionReady = false;
-  let cleanedUp = false;
+  const cleanFileName = sanitizeFileName(input.file.name);
+  const cleanFileExt = extractSafeExtension(cleanFileName) || 'bin';
+  const cleanMimeType = resolveSafeMimeType(cleanFileExt);
 
-  const queuedLocalCandidates: RTCIceCandidate[] = [];
-  const queuedRemoteCandidates: RTCIceCandidateInit[] = [];
-  const seenAnswerCandIds = new Set<string>();
+  const ackPromise = new Promise<void>((resolve, reject) => {
+    const ackTimeout = window.setTimeout(() => {
+      cleanupListeners();
+      reject(new Error('Timed out waiting for PC confirmation.'));
+    }, 25_000);
 
-  const cleanup = () => {
-    if (cleanedUp) return;
-    cleanedUp = true;
-    if (unsubscribeSignal) {
-      unsubscribeSignal();
-      unsubscribeSignal = null;
-    }
-    if (unsubscribeAnswerCandidates) {
-      unsubscribeAnswerCandidates();
-      unsubscribeAnswerCandidates = null;
-    }
-    try {
-      channel.close();
-    } catch {
-      // Ignore
-    }
-    try {
-      pc.close();
-    } catch {
-      // Ignore
-    }
-    void deleteSignalWithCandidates(signalId);
-  };
-
-  try {
-    // Buffer any early local ICE candidates until signal doc exists, then trickle every candidate
-    pc.onicecandidate = (event) => {
-      if (cleanedUp || !event.candidate) return;
-      if (signalDocReady) {
-        void writeIceCandidate(signalId, 'offerCandidates', event.candidate);
-      } else {
-        queuedLocalCandidates.push(event.candidate);
+    const onMessage = (evt: MessageEvent) => {
+      if (typeof evt.data !== 'string') return;
+      try {
+        const parsed = JSON.parse(evt.data) as WireControlMessage;
+        if (
+          parsed.type === 'ack' &&
+          (!parsed.transferId || parsed.transferId === input.transferId)
+        ) {
+          cleanupListeners();
+          resolve();
+        } else if (
+          parsed.type === 'error' &&
+          (!parsed.transferId || parsed.transferId === input.transferId)
+        ) {
+          cleanupListeners();
+          reject(new Error(parsed.message || 'PC rejected transfer.'));
+        }
+      } catch {
+        // Ignore non-JSON or unrelated control frames
       }
     };
 
-    // 1. Strict 10-second connection timeout before auto-falling back to Cloud
-    const openPromise = new Promise<void>((resolve, reject) => {
-      const timeoutId = window.setTimeout(() => {
-        reject(new Error('Direct Wi-Fi connection timed out after 10s.'));
-      }, WEBRTC_CONNECT_TIMEOUT_MS);
+    const onClose = () => {
+      cleanupListeners();
+      reject(new Error('Connection closed before confirmation.'));
+    };
 
-      const done = (err?: Error) => {
-        window.clearTimeout(timeoutId);
-        if (err) reject(err);
-        else resolve();
-      };
+    const cleanupListeners = () => {
+      window.clearTimeout(ackTimeout);
+      channel.removeEventListener('message', onMessage);
+      channel.removeEventListener('close', onClose);
+      channel.removeEventListener('error', onClose);
+    };
 
-      channel.onopen = () => done();
-      channel.onerror = () => done(new Error('Direct Wi-Fi DataChannel error.'));
-      pc.onconnectionstatechange = () => {
-        if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
-          done(new Error('Direct Wi-Fi peer connection failed.'));
-        }
-      };
-      pc.oniceconnectionstatechange = () => {
-        if (pc.iceConnectionState === 'failed') {
-          done(new Error('Direct Wi-Fi ICE connection failed.'));
-        }
-      };
-    });
+    channel.addEventListener('message', onMessage);
+    channel.addEventListener('close', onClose);
+    channel.addEventListener('error', onClose);
+  });
 
-    // 2. Create offer and write signal doc immediately (no artificial ICE cut-off!)
-    const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
-
-    const finalOfferSdp = pc.localDescription?.sdp || offer.sdp || '';
-    if (!finalOfferSdp || finalOfferSdp.length > BLUEPRINT_LIMITS.SIGNAL_SDP_MAX_LENGTH) {
-      cleanup();
-      return false;
-    }
-
-    await setDoc(signalRef, {
-      officeId: SHARED_OFFICE_ID,
-      targetSessionId: peer.sessionId,
-      transferId: input.transferId,
-      status: 'offer',
-      offerSdp: finalOfferSdp,
-      answerSdp: '',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-
-    signalDocReady = true;
-    for (const earlyCand of queuedLocalCandidates) {
-      void writeIceCandidate(signalId, 'offerCandidates', earlyCand);
-    }
-    queuedLocalCandidates.length = 0;
-
-    // 3. Subscribe to PC's Trickle ICE answer candidates
-    const answerCandidatesQuery = query(
-      collection(
-        db,
-        'offices',
-        SHARED_OFFICE_ID,
-        'signals',
-        signalId,
-        'answerCandidates'
-      ),
-      where('signalId', '==', signalId),
-      limit(50)
-    );
-
-    unsubscribeAnswerCandidates = onSnapshot(answerCandidatesQuery, (candSnap) => {
-      if (cleanedUp) return;
-      for (const candDoc of candSnap.docs) {
-        if (seenAnswerCandIds.has(candDoc.id)) continue;
-        seenAnswerCandIds.add(candDoc.id);
-        const c = candDoc.data();
-        if (typeof c.candidate !== 'string' || !c.candidate) continue;
-
-        const init: RTCIceCandidateInit = {
-          candidate: c.candidate,
-          sdpMid: typeof c.sdpMid === 'string' && c.sdpMid.length > 0 ? c.sdpMid : null,
-          sdpMLineIndex: typeof c.sdpMLineIndex === 'number' ? c.sdpMLineIndex : 0,
-        };
-
-        if (remoteDescriptionReady) {
-          void pc.addIceCandidate(init).catch(() => {});
-        } else {
-          queuedRemoteCandidates.push(init);
-        }
-      }
-    });
-
-    // 4. Listen for PC's answer SDP
-    let remoteSetStarted = false;
-    unsubscribeSignal = onSnapshot(signalRef, (snap) => {
-      if (cleanedUp || remoteSetStarted || !snap.exists()) return;
-      const data = snap.data();
-      if (
-        data.status === 'answer' &&
-        typeof data.answerSdp === 'string' &&
-        data.answerSdp.length > 0
-      ) {
-        remoteSetStarted = true;
-        void pc
-          .setRemoteDescription({ type: 'answer', sdp: data.answerSdp })
-          .then(async () => {
-            remoteDescriptionReady = true;
-            for (const queued of queuedRemoteCandidates) {
-              await pc.addIceCandidate(queued).catch(() => {});
-            }
-            queuedRemoteCandidates.length = 0;
-          })
-          .catch(() => {
-            // Failure will trip openPromise timeout or connectionState failure
-          });
-      }
-    });
-
-    // Wait for Direct Wi-Fi channel to open (within 10-second timeout)
-    await openPromise;
-
-    // Connected! Stop signaling listeners immediately
-    if (unsubscribeSignal) {
-      unsubscribeSignal();
-      unsubscribeSignal = null;
-    }
-    if (unsubscribeAnswerCandidates) {
-      unsubscribeAnswerCandidates();
-      unsubscribeAnswerCandidates = null;
-    }
-
-    // 5. Stream 100% original uncompressed file bytes over DataChannel
-    const cleanFileName = sanitizeFileName(input.file.name);
-    const cleanFileExt = extractSafeExtension(cleanFileName) || 'bin';
-    const cleanMimeType = resolveSafeMimeType(cleanFileExt);
-
-    const ackPromise = new Promise<void>((resolve, reject) => {
-      const ackTimeout = window.setTimeout(() => {
-        reject(new Error('Timed out waiting for PC confirmation.'));
-      }, 20_000);
-
-      channel.onmessage = (evt) => {
-        if (typeof evt.data !== 'string') return;
-        try {
-          const parsed = JSON.parse(evt.data) as WireControlMessage;
-          if (parsed.type === 'ack') {
-            window.clearTimeout(ackTimeout);
-            resolve();
-          } else if (parsed.type === 'error') {
-            window.clearTimeout(ackTimeout);
-            reject(new Error(parsed.message || 'PC rejected transfer.'));
-          }
-        } catch {
-          // Ignore malformed control frames
-        }
-      };
-
-      channel.onclose = () => {
-        window.clearTimeout(ackTimeout);
-        reject(new Error('Connection closed before confirmation.'));
-      };
-    });
-
+  try {
     const metaMsg: WireMetaMessage = {
       type: 'meta',
       transferId: input.transferId,
@@ -1020,46 +902,515 @@ async function sendToSinglePeer(
       }
     }
 
-    channel.send(JSON.stringify({ type: 'eof' }));
+    channel.send(JSON.stringify({ type: 'eof', transferId: input.transferId }));
     await ackPromise;
     onPeerProgress?.(100);
-    cleanup();
     return true;
   } catch {
-    cleanup();
     return false;
   }
 }
 
+interface ManagedPeerLink {
+  sessionId: string;
+  state: 'connecting' | 'open' | 'failed';
+  wasEverOpen: boolean;
+  pc: RTCPeerConnection | null;
+  channel: RTCDataChannel | null;
+  connectPromise: Promise<boolean>;
+  close: () => void;
+}
+
 /**
- * Attempts Direct Wi-Fi P2P WebRTC transfer to all matching online Office PCs.
- * Returns true if at least one matching PC received the complete original file.
+ * Background WebRTC pre-connection pool for Staff Upload.
+ * Automatically pre-connects DataChannels to matching online Office PCs while the user
+ * picks a file or writes a note, keeps them warm with keepalive pings, auto-reconnects
+ * if a connected channel drops, and streams files with ZERO handshake delay on Send.
  */
-export async function sendFileViaDirectWifi(
-  input: DirectWifiSendInput
-): Promise<boolean> {
-  if (input.peers.length === 0) return false;
+export class DirectWifiPreconnector {
+  private links = new Map<string, ManagedPeerLink>();
+  private currentTargetPeers: OnlineOfficePeer[] = [];
+  private presenceLoaded = false;
+  private status: WifiLinkStatus = 'checking';
+  private destroyed = false;
+  private reconnectTimer: number | null = null;
+  private onStatusChange: (status: WifiLinkStatus) => void;
 
-  const targets = input.peers.slice(0, 5);
-  const progressByPeer = new Map<string, number>();
-
-  const reportCombinedProgress = () => {
-    if (!input.onProgress) return;
-    let maxPct = 0;
-    for (const val of progressByPeer.values()) {
-      if (val > maxPct) maxPct = val;
+  constructor(onStatusChange: (status: WifiLinkStatus) => void) {
+    this.onStatusChange = onStatusChange;
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', this.handleWakeOrOnline);
+      document.addEventListener('visibilitychange', this.handleVisibilityChange);
     }
-    input.onProgress(maxPct);
+  }
+
+  private handleWakeOrOnline = () => {
+    if (this.destroyed) return;
+    this.retryDisconnected();
   };
 
-  const results = await Promise.all(
-    targets.map((peer) =>
-      sendToSinglePeer(peer, input, (pct) => {
-        progressByPeer.set(peer.sessionId, pct);
-        reportCombinedProgress();
-      })
-    )
-  );
+  private handleVisibilityChange = () => {
+    if (this.destroyed) return;
+    if (document.visibilityState === 'visible') {
+      this.retryDisconnected();
+    }
+  };
 
-  return results.some(Boolean);
+  getStatus(): WifiLinkStatus {
+    return this.status;
+  }
+
+  hasOpenChannel(): boolean {
+    for (const peer of this.currentTargetPeers) {
+      const link = this.links.get(peer.sessionId);
+      if (link && link.state === 'open' && link.channel?.readyState === 'open') {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private emitStatus() {
+    let next: WifiLinkStatus;
+    if (!this.presenceLoaded) {
+      next = 'checking';
+    } else if (this.currentTargetPeers.length === 0) {
+      next = 'cloud';
+    } else {
+      let anyOpen = false;
+      let anyConnecting = false;
+      for (const peer of this.currentTargetPeers) {
+        const link = this.links.get(peer.sessionId);
+        if (link?.state === 'open' && link.channel?.readyState === 'open') {
+          anyOpen = true;
+          break;
+        }
+        if (link?.state === 'connecting') {
+          anyConnecting = true;
+        }
+      }
+      next = anyOpen ? 'connected' : anyConnecting ? 'checking' : 'cloud';
+    }
+
+    if (next !== this.status) {
+      this.status = next;
+      this.onStatusChange(next);
+    }
+  }
+
+  /**
+   * Synchronizes background pre-connected links with the currently matching online PCs.
+   */
+  syncTargetPeers(targetPeers: OnlineOfficePeer[], presenceLoaded: boolean) {
+    if (this.destroyed) return;
+    this.presenceLoaded = presenceLoaded;
+    const capped = targetPeers.slice(0, 5);
+    this.currentTargetPeers = capped;
+
+    const wantedIds = new Set(capped.map((p) => p.sessionId));
+
+    // Close any link that is no longer targeted or went offline
+    for (const [sessionId, link] of Array.from(this.links.entries())) {
+      if (!wantedIds.has(sessionId)) {
+        link.close();
+        this.links.delete(sessionId);
+      }
+    }
+
+    // Start background pre-connection for newly detected matching PCs
+    if (presenceLoaded && typeof RTCPeerConnection !== 'undefined') {
+      for (const peer of capped) {
+        if (!this.links.has(peer.sessionId)) {
+          this.startPeerConnection(peer);
+        }
+      }
+    }
+
+    this.emitStatus();
+  }
+
+  /**
+   * Clears previously failed attempts (e.g. when device wakes up or rejoins Wi-Fi)
+   * and re-attempts background pre-connection to online target PCs.
+   */
+  retryDisconnected() {
+    if (this.destroyed || !this.presenceLoaded) return;
+    for (const [sessionId, link] of Array.from(this.links.entries())) {
+      if (link.state === 'failed' || (link.state === 'open' && link.channel?.readyState !== 'open')) {
+        link.close();
+        this.links.delete(sessionId);
+      }
+    }
+    this.syncTargetPeers(this.currentTargetPeers, this.presenceLoaded);
+  }
+
+  private scheduleReconnect(peer: OnlineOfficePeer) {
+    if (this.destroyed) return;
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+    }
+    this.reconnectTimer = window.setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.destroyed) return;
+      const stillWanted = this.currentTargetPeers.some((p) => p.sessionId === peer.sessionId);
+      if (!stillWanted) return;
+      const existing = this.links.get(peer.sessionId);
+      if (existing && existing.state === 'open' && existing.channel?.readyState === 'open') {
+        return;
+      }
+      if (existing) {
+        existing.close();
+        this.links.delete(peer.sessionId);
+      }
+      this.startPeerConnection(peer);
+      this.emitStatus();
+    }, 2_000);
+  }
+
+  private startPeerConnection(peer: OnlineOfficePeer) {
+    const signalId = generateShortId('sig');
+    const signalRef = doc(db, 'offices', SHARED_OFFICE_ID, 'signals', signalId);
+    const pc = new RTCPeerConnection(RTC_CONFIG);
+    const channel = pc.createDataChannel('sitedrop', { ordered: true });
+    channel.binaryType = 'arraybuffer';
+    channel.bufferedAmountLowThreshold = DC_LOW_WATERMARK;
+
+    let unsubscribeSignal: (() => void) | null = null;
+    let unsubscribeAnswerCandidates: (() => void) | null = null;
+    let pingTimer: number | null = null;
+    let signalDocReady = false;
+    let remoteDescriptionReady = false;
+    let closed = false;
+
+    const queuedLocalCandidates: RTCIceCandidate[] = [];
+    const queuedRemoteCandidates: RTCIceCandidateInit[] = [];
+    const seenAnswerCandIds = new Set<string>();
+
+    const stopSignalingListeners = () => {
+      if (unsubscribeSignal) {
+        unsubscribeSignal();
+        unsubscribeSignal = null;
+      }
+      if (unsubscribeAnswerCandidates) {
+        unsubscribeAnswerCandidates();
+        unsubscribeAnswerCandidates = null;
+      }
+    };
+
+    const closeLink = () => {
+      if (closed) return;
+      closed = true;
+      stopSignalingListeners();
+      if (pingTimer !== null) {
+        window.clearInterval(pingTimer);
+        pingTimer = null;
+      }
+      try {
+        channel.close();
+      } catch {
+        // Ignore
+      }
+      try {
+        pc.close();
+      } catch {
+        // Ignore
+      }
+      if (signalDocReady) {
+        void deleteSignalWithCandidates(signalId);
+      }
+    };
+
+    const managed: ManagedPeerLink = {
+      sessionId: peer.sessionId,
+      state: 'connecting',
+      wasEverOpen: false,
+      pc,
+      channel,
+      connectPromise: Promise.resolve(false),
+      close: closeLink,
+    };
+
+    this.links.set(peer.sessionId, managed);
+
+    pc.onicecandidate = (event) => {
+      if (closed || !event.candidate) return;
+      if (signalDocReady) {
+        void writeIceCandidate(signalId, 'offerCandidates', event.candidate);
+      } else {
+        queuedLocalCandidates.push(event.candidate);
+      }
+    };
+
+    const handleDropAfterOpen = () => {
+      if (closed) return;
+      const shouldReconnect = managed.wasEverOpen;
+      managed.state = 'failed';
+      closeLink();
+      this.emitStatus();
+      if (shouldReconnect && !this.destroyed) {
+        this.scheduleReconnect(peer);
+      }
+    };
+
+    managed.connectPromise = (async (): Promise<boolean> => {
+      try {
+        const openPromise = new Promise<void>((resolve, reject) => {
+          const timeoutId = window.setTimeout(() => {
+            reject(new Error('Direct Wi-Fi pre-connect timed out after 10s.'));
+          }, WEBRTC_CONNECT_TIMEOUT_MS);
+
+          const done = (err?: Error) => {
+            window.clearTimeout(timeoutId);
+            if (err) reject(err);
+            else resolve();
+          };
+
+          channel.onopen = () => done();
+          channel.onerror = () => done(new Error('DataChannel error'));
+          pc.onconnectionstatechange = () => {
+            if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+              if (managed.state === 'connecting') {
+                done(new Error('Peer connection failed'));
+              } else {
+                handleDropAfterOpen();
+              }
+            }
+          };
+          pc.oniceconnectionstatechange = () => {
+            if (pc.iceConnectionState === 'failed') {
+              if (managed.state === 'connecting') {
+                done(new Error('ICE connection failed'));
+              } else {
+                handleDropAfterOpen();
+              }
+            }
+          };
+        });
+
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+
+        const finalOfferSdp = pc.localDescription?.sdp || offer.sdp || '';
+        if (
+          closed ||
+          !finalOfferSdp ||
+          finalOfferSdp.length > BLUEPRINT_LIMITS.SIGNAL_SDP_MAX_LENGTH
+        ) {
+          throw new Error('Invalid SDP offer');
+        }
+
+        await setDoc(signalRef, {
+          officeId: SHARED_OFFICE_ID,
+          targetSessionId: peer.sessionId,
+          transferId: generateShortId('pre'),
+          status: 'offer',
+          offerSdp: finalOfferSdp,
+          answerSdp: '',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        if (closed) {
+          void deleteSignalWithCandidates(signalId);
+          return false;
+        }
+
+        signalDocReady = true;
+        for (const earlyCand of queuedLocalCandidates) {
+          void writeIceCandidate(signalId, 'offerCandidates', earlyCand);
+        }
+        queuedLocalCandidates.length = 0;
+
+        const answerCandidatesQuery = query(
+          collection(
+            db,
+            'offices',
+            SHARED_OFFICE_ID,
+            'signals',
+            signalId,
+            'answerCandidates'
+          ),
+          where('signalId', '==', signalId),
+          limit(50)
+        );
+
+        unsubscribeAnswerCandidates = onSnapshot(answerCandidatesQuery, (candSnap) => {
+          if (closed) return;
+          for (const candDoc of candSnap.docs) {
+            if (seenAnswerCandIds.has(candDoc.id)) continue;
+            seenAnswerCandIds.add(candDoc.id);
+            const c = candDoc.data();
+            if (typeof c.candidate !== 'string' || !c.candidate) continue;
+
+            const init: RTCIceCandidateInit = {
+              candidate: c.candidate,
+              sdpMid: typeof c.sdpMid === 'string' && c.sdpMid.length > 0 ? c.sdpMid : null,
+              sdpMLineIndex: typeof c.sdpMLineIndex === 'number' ? c.sdpMLineIndex : 0,
+            };
+
+            if (remoteDescriptionReady) {
+              void pc.addIceCandidate(init).catch(() => {});
+            } else {
+              queuedRemoteCandidates.push(init);
+            }
+          }
+        });
+
+        let remoteSetStarted = false;
+        unsubscribeSignal = onSnapshot(signalRef, (snap) => {
+          if (closed || remoteSetStarted || !snap.exists()) return;
+          const data = snap.data();
+          if (
+            data.status === 'answer' &&
+            typeof data.answerSdp === 'string' &&
+            data.answerSdp.length > 0
+          ) {
+            remoteSetStarted = true;
+            void pc
+              .setRemoteDescription({ type: 'answer', sdp: data.answerSdp })
+              .then(async () => {
+                remoteDescriptionReady = true;
+                for (const queued of queuedRemoteCandidates) {
+                  await pc.addIceCandidate(queued).catch(() => {});
+                }
+                queuedRemoteCandidates.length = 0;
+              })
+              .catch(() => {});
+          }
+        });
+
+        await openPromise;
+
+        if (closed) return false;
+
+        // Pre-connection succeeded! Keep channel open and tear down ephemeral signaling docs.
+        managed.state = 'open';
+        managed.wasEverOpen = true;
+        stopSignalingListeners();
+        window.setTimeout(() => {
+          void deleteSignalWithCandidates(signalId);
+        }, 1_000);
+
+        channel.onclose = () => handleDropAfterOpen();
+        channel.onerror = () => handleDropAfterOpen();
+
+        // Send periodic lightweight ping so PC watchdog & NAT keep the pre-connected link alive
+        pingTimer = window.setInterval(() => {
+          if (closed || channel.readyState !== 'open') {
+            handleDropAfterOpen();
+            return;
+          }
+          try {
+            channel.send(JSON.stringify({ type: 'ping' }));
+          } catch {
+            handleDropAfterOpen();
+          }
+        }, DC_KEEPALIVE_MS);
+
+        this.emitStatus();
+        return true;
+      } catch {
+        if (!closed) {
+          managed.state = 'failed';
+          closeLink();
+          this.emitStatus();
+        }
+        return false;
+      }
+    })();
+  }
+
+  /**
+   * Streams the file IMMEDIATELY over any already-open pre-connected DataChannel(s).
+   * If a background pre-connect is currently mid-handshake, awaits that existing handshake
+   * instead of starting a duplicate one.
+   */
+  async sendFile(
+    input: DirectWifiFilePayload,
+    options?: { retryIfFailed?: boolean }
+  ): Promise<boolean> {
+    if (this.destroyed || this.currentTargetPeers.length === 0) return false;
+
+    const getOpenLinks = () =>
+      this.currentTargetPeers
+        .map((p) => this.links.get(p.sessionId))
+        .filter(
+          (link): link is ManagedPeerLink =>
+            Boolean(link && link.state === 'open' && link.channel?.readyState === 'open')
+        );
+
+    let openLinks = getOpenLinks();
+
+    // If background handshake is still running, wait for it rather than starting a second one
+    if (openLinks.length === 0) {
+      const connectingLinks = this.currentTargetPeers
+        .map((p) => this.links.get(p.sessionId))
+        .filter((link): link is ManagedPeerLink => Boolean(link && link.state === 'connecting'));
+
+      if (connectingLinks.length > 0) {
+        await Promise.all(connectingLinks.map((l) => l.connectPromise));
+        openLinks = getOpenLinks();
+      } else if (options?.retryIfFailed) {
+        // Optional fresh attempt (e.g. for >10 MB files that require Direct Wi-Fi)
+        this.retryDisconnected();
+        const freshConnecting = this.currentTargetPeers
+          .map((p) => this.links.get(p.sessionId))
+          .filter((link): link is ManagedPeerLink => Boolean(link && link.state === 'connecting'));
+        if (freshConnecting.length > 0) {
+          await Promise.all(freshConnecting.map((l) => l.connectPromise));
+          openLinks = getOpenLinks();
+        }
+      }
+    }
+
+    if (openLinks.length === 0) return false;
+
+    const progressByPeer = new Map<string, number>();
+    const reportCombinedProgress = () => {
+      if (!input.onProgress) return;
+      let maxPct = 0;
+      for (const val of progressByPeer.values()) {
+        if (val > maxPct) maxPct = val;
+      }
+      input.onProgress(maxPct);
+    };
+
+    const results = await Promise.all(
+      openLinks.map(async (link) => {
+        if (!link.channel || link.channel.readyState !== 'open') return false;
+        const ok = await streamFileOverOpenChannel(link.channel, input, (pct) => {
+          progressByPeer.set(link.sessionId, pct);
+          reportCombinedProgress();
+        });
+        if (!ok) {
+          // If streaming failed on this link, tear it down and reconnect in background
+          link.close();
+          this.links.delete(link.sessionId);
+          this.emitStatus();
+          const peer = this.currentTargetPeers.find((p) => p.sessionId === link.sessionId);
+          if (peer) this.scheduleReconnect(peer);
+        }
+        return ok;
+      })
+    );
+
+    return results.some(Boolean);
+  }
+
+  destroy() {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('online', this.handleWakeOrOnline);
+      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    }
+    for (const link of this.links.values()) {
+      link.close();
+    }
+    this.links.clear();
+  }
 }

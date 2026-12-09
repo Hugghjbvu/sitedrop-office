@@ -27,9 +27,11 @@ import {
   validateSelectedFile,
 } from '../lib/validation';
 import {
+  DirectWifiPreconnector,
   filterMatchingPeers,
   subscribeOnlineOfficePeers,
   type OnlineOfficePeer,
+  type WifiLinkStatus,
 } from '../lib/webrtcP2P';
 import {
   BLUEPRINT_LIMITS,
@@ -78,18 +80,37 @@ export function StaffUploadView() {
     mode: TransferMode;
   } | null>(null);
   const [onlinePeers, setOnlinePeers] = useState<OnlineOfficePeer[]>([]);
+  const [presenceLoaded, setPresenceLoaded] = useState(false);
+  const [wifiStatus, setWifiStatus] = useState<WifiLinkStatus>('checking');
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const preconnectorRef = useRef<DirectWifiPreconnector | null>(null);
 
   useEffect(() => {
-    return subscribeOnlineOfficePeers(setOnlinePeers);
+    const pool = new DirectWifiPreconnector(setWifiStatus);
+    preconnectorRef.current = pool;
+    return () => {
+      preconnectorRef.current = null;
+      pool.destroy();
+    };
+  }, []);
+
+  useEffect(() => {
+    return subscribeOnlineOfficePeers((peers, loaded) => {
+      setOnlinePeers(peers);
+      setPresenceLoaded(loaded);
+    });
   }, []);
 
   const matchingPeers = useMemo(
     () => filterMatchingPeers(onlinePeers, targetPc),
     [onlinePeers, targetPc]
   );
-  const isDirectWifiReady = matchingPeers.length > 0;
+
+  // Pre-connect WebRTC DataChannel in the background as soon as matching online PC(s) are detected
+  useEffect(() => {
+    preconnectorRef.current?.syncTargetPeers(matchingPeers, presenceLoaded);
+  }, [matchingPeers, presenceLoaded]);
 
   useEffect(() => {
     localStorage.setItem(SENDER_ROLE_STORAGE_KEY, senderRole);
@@ -179,6 +200,7 @@ export function StaffUploadView() {
           taskTag,
           note,
           knownPeers: matchingPeers,
+          preconnector: preconnectorRef.current,
         },
         (progress) => setUploadProgress(progress)
       );
@@ -299,16 +321,26 @@ export function StaffUploadView() {
             </label>
             <span
               className={`inline-flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap ${
-                isDirectWifiReady ? 'text-emerald-700' : 'text-slate-500'
+                wifiStatus === 'connected' ? 'text-emerald-700' : 'text-slate-500'
               }`}
             >
               <span
                 aria-hidden="true"
                 className={`w-2 h-2 rounded-full shrink-0 ${
-                  isDirectWifiReady ? 'bg-emerald-500' : 'bg-slate-400'
+                  wifiStatus === 'connected'
+                    ? 'bg-emerald-500'
+                    : wifiStatus === 'checking'
+                      ? 'bg-slate-300 animate-pulse'
+                      : 'bg-slate-400'
                 }`}
               />
-              <span>{isDirectWifiReady ? 'Direct Wi-Fi Ready' : 'Cloud Mode'}</span>
+              <span>
+                {wifiStatus === 'connected'
+                  ? 'Direct Wi-Fi Connected'
+                  : wifiStatus === 'checking'
+                    ? 'Checking...'
+                    : 'Cloud Mode'}
+              </span>
             </span>
           </div>
           <div className="grid grid-cols-4 gap-1.5" role="group" aria-label="Send to PC">
