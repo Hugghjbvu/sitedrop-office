@@ -57,7 +57,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'officeId', 'senderRole', 'senderName', 'fileName',
           'fileExt', 'mimeType', 'fileSize', 'chunkCount', 'taskTag',
-          'note', 'status', 'createdAt', 'updatedAt'
+          'note', 'status', 'targetPc', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.officeId) &&
         data.officeId == officeId &&
@@ -71,6 +71,7 @@ service cloud.firestore {
         data.taskTag is string && data.taskTag in ['Print', 'Email', 'Save'] &&
         data.note is string && data.note.size() >= 0 && data.note.size() <= 300 &&
         data.status is string && data.status in ['pending', 'done'] &&
+        (!('targetPc' in data) || (data.targetPc is string && data.targetPc.size() >= 1 && data.targetPc.size() <= 30 && data.targetPc in ['All PCs', 'Waqas', 'NAC', 'Laptop'])) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -120,6 +121,7 @@ service cloud.firestore {
         allow create: if isSharedOffice(officeId) &&
           isValidId(transferId) &&
           isValidFileTransfer(incoming(), officeId) &&
+          'targetPc' in incoming() &&
           incoming().status == 'pending' &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&

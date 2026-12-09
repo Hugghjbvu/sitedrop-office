@@ -1,4 +1,4 @@
-import { BLUEPRINT_LIMITS } from '../types';
+import { BLUEPRINT_LIMITS, TARGET_PCS, type TargetPc } from '../types';
 
 export const ACCEPTED_FILE_EXTENSIONS = [
   'pdf',
@@ -52,6 +52,13 @@ export function sanitizeSenderName(raw: string): string {
 
 export function sanitizeNote(raw: string): string {
   return raw.trim().slice(0, BLUEPRINT_LIMITS.NOTE_MAX_LENGTH);
+}
+
+export function sanitizeTargetPc(raw: unknown): TargetPc {
+  if (typeof raw === 'string' && (TARGET_PCS as readonly string[]).includes(raw)) {
+    return raw as TargetPc;
+  }
+  return 'All PCs';
 }
 
 export function sanitizeFileName(raw: string): string {

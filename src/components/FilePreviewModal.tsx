@@ -183,7 +183,8 @@ export function FilePreviewModal({
               </h2>
               <p className="text-xs text-slate-500 mt-0.5 truncate">
                 <span className="font-semibold text-slate-700">{transfer.senderRole}</span>
-                {transfer.senderName ? ` (${transfer.senderName})` : ''} · {transfer.taskTag} ·{' '}
+                {transfer.senderName ? ` (${transfer.senderName})` : ''} · To: {transfer.targetPc} ·{' '}
+                {transfer.taskTag} ·{' '}
                 <span className="font-mono tabular-nums">
                   {formatFileSize(transfer.fileSize)} · {time.clock}
                 </span>

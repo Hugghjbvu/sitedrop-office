@@ -1,16 +1,20 @@
-import { ArrowLeft, Upload } from 'lucide-react';
-import type { AppView } from '../types';
+import { ArrowLeft, Monitor, Upload } from 'lucide-react';
+import { TARGET_PCS, type AppView, type TargetPc } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface TopBarProps {
   isDesktop: boolean;
   activeView: AppView;
+  receivingPc: TargetPc;
+  onSelectReceivingPc: (pc: TargetPc) => void;
   onSelectView: (view: AppView) => void;
 }
 
 export function TopBar({
   isDesktop,
   activeView,
+  receivingPc,
+  onSelectReceivingPc,
   onSelectView,
 }: TopBarProps) {
   return (
@@ -32,8 +36,28 @@ export function TopBar({
           </span>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2.5 shrink-0">
+          {isDesktop && activeView === 'inbox' && (
+            <label className="inline-flex items-center gap-1.5 min-h-[36px] pl-2.5 pr-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-500 shrink-0 focus-within:border-amber-600 focus-within:ring-2 focus-within:ring-amber-600/15">
+              <Monitor className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              <span className="font-medium whitespace-nowrap">Receiving PC</span>
+              <select
+                value={receivingPc}
+                onChange={(e) => onSelectReceivingPc(e.target.value as TargetPc)}
+                aria-label="Receiving PC"
+                className="bg-transparent text-xs font-semibold text-slate-900 focus:outline-none cursor-pointer pr-1"
+              >
+                {TARGET_PCS.map((pc) => (
+                  <option key={pc} value={pc}>
+                    {pc}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+
           <PWAInstallButton />
+
           {isDesktop &&
             (activeView === 'inbox' ? (
               <button

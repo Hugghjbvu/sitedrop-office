@@ -23,6 +23,7 @@ import {
   TASK_TAGS,
   type FileTransfer,
   type SenderRole,
+  type TargetPc,
   type TaskTag,
   type TransferStatus,
 } from '../types';
@@ -30,6 +31,7 @@ import { FileTypeIcon } from './FileTypeIcon';
 
 interface OfficeInboxViewProps {
   officeName: string;
+  receivingPc: TargetPc;
   transfers: FileTransfer[];
   loading: boolean;
   onRenameOffice: (name: string) => Promise<void>;
@@ -69,6 +71,7 @@ function TaskTextLabel({ tag }: { tag: TaskTag }) {
 
 export function OfficeInboxView({
   officeName,
+  receivingPc,
   transfers,
   loading,
   onRenameOffice,
@@ -85,6 +88,13 @@ export function OfficeInboxView({
   const [editingName, setEditingName] = useState(false);
   const [draftOfficeName, setDraftOfficeName] = useState(officeName);
 
+  const pcTransfers = useMemo(() => {
+    if (receivingPc === 'All PCs') return transfers;
+    return transfers.filter(
+      (item) => item.targetPc === receivingPc || item.targetPc === 'All PCs'
+    );
+  }, [transfers, receivingPc]);
+
   const metrics = useMemo(() => {
     const startOfToday = new Date();
     startOfToday.setHours(0, 0, 0, 0);
@@ -93,7 +103,7 @@ export function OfficeInboxView({
     let printPending = 0;
     let doneToday = 0;
 
-    for (const item of transfers) {
+    for (const item of pcTransfers) {
       if (item.status === 'pending') {
         pending += 1;
         if (item.taskTag === 'Print') printPending += 1;
@@ -109,24 +119,24 @@ export function OfficeInboxView({
       pending,
       printPending,
       doneToday,
-      total: transfers.length,
+      total: pcTransfers.length,
     };
-  }, [transfers]);
+  }, [pcTransfers]);
 
   const filteredTransfers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return transfers.filter((item) => {
+    return pcTransfers.filter((item) => {
       if (statusFilter !== 'all' && item.status !== statusFilter) return false;
       if (taskFilter !== 'all' && item.taskTag !== taskFilter) return false;
       if (senderFilter !== 'all' && item.senderRole !== senderFilter) return false;
       if (q) {
         const haystack =
-          `${item.fileName} ${item.note} ${item.senderRole} ${item.senderName} ${item.taskTag}`.toLowerCase();
+          `${item.fileName} ${item.note} ${item.senderRole} ${item.senderName} ${item.taskTag} ${item.targetPc}`.toLowerCase();
         if (!haystack.includes(q)) return false;
       }
       return true;
     });
-  }, [transfers, searchQuery, statusFilter, taskFilter, senderFilter]);
+  }, [pcTransfers, searchQuery, statusFilter, taskFilter, senderFilter]);
 
   const hasActiveFilters =
     searchQuery.trim().length > 0 ||
@@ -362,10 +372,12 @@ export function OfficeInboxView({
               </div>
             ))}
           </div>
-        ) : transfers.length === 0 ? (
+        ) : pcTransfers.length === 0 ? (
           <div className="px-6 py-16 text-center">
             <p className="font-display text-base font-semibold text-slate-900">
-              No files received yet
+              {receivingPc === 'All PCs'
+                ? 'No files received yet'
+                : `No files for ${receivingPc} yet`}
             </p>
             <p className="text-xs text-slate-500 mt-1">
               Files sent from staff phones appear here automatically.
@@ -436,11 +448,22 @@ export function OfficeInboxView({
                       </td>
 
                       <td className="py-2.5 px-3 whitespace-nowrap">
-                        <span className="text-sm font-semibold text-slate-900">
-                          {item.senderRole}
-                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-sm font-semibold text-slate-900">
+                            {item.senderRole}
+                          </span>
+                          <span
+                            className={`inline-flex items-center px-1.5 py-0.5 rounded text-[11px] leading-tight border whitespace-nowrap ${
+                              item.targetPc === 'All PCs'
+                                ? 'bg-slate-100 border-slate-200/80 text-slate-600 font-medium'
+                                : 'bg-amber-50 border-amber-200/80 text-amber-800 font-semibold'
+                            }`}
+                          >
+                            To: {item.targetPc}
+                          </span>
+                        </div>
                         {item.senderName && (
-                          <span className="text-xs text-slate-500 block truncate max-w-[140px]">
+                          <span className="text-xs text-slate-500 block truncate max-w-[160px] mt-0.5">
                             {item.senderName}
                           </span>
                         )}

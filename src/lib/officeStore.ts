@@ -18,6 +18,7 @@ import {
   type FileTransfer,
   type Office,
   type SenderRole,
+  type TargetPc,
   type TaskTag,
   type TransferStatus,
 } from '../types';
@@ -31,6 +32,7 @@ import {
   sanitizeNote,
   sanitizeOfficeName,
   sanitizeSenderName,
+  sanitizeTargetPc,
   validateSelectedFile,
 } from './validation';
 
@@ -106,6 +108,7 @@ export interface CreateTransferInput {
   file: File;
   senderRole: SenderRole;
   senderName: string;
+  targetPc: TargetPc;
   taskTag: TaskTag;
   note: string;
 }
@@ -132,6 +135,7 @@ export async function sendFileTransfer(
     BLUEPRINT_LIMITS.MIME_TYPE_MAX_LENGTH
   );
   const cleanSenderName = sanitizeSenderName(input.senderName);
+  const cleanTargetPc = sanitizeTargetPc(input.targetPc);
   const cleanNote = sanitizeNote(input.note);
 
   // 1. Slice file into Base64 chunks strictly under 700 KB each
@@ -163,6 +167,7 @@ export async function sendFileTransfer(
       taskTag: input.taskTag,
       note: cleanNote,
       status: 'pending',
+      targetPc: cleanTargetPc,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });

@@ -17,9 +17,12 @@ import {
   SHARED_OFFICE_ID,
   type AppView,
   type FileTransfer,
+  type TargetPc,
 } from './types';
+import { sanitizeTargetPc } from './lib/validation';
 
 const DESKTOP_MEDIA_QUERY = '(min-width: 900px)';
+const RECEIVING_PC_STORAGE_KEY = 'sitedrop_receiving_pc';
 
 function useIsDesktop(): boolean {
   const [isDesktop, setIsDesktop] = useState<boolean>(() => {
@@ -42,6 +45,10 @@ function SiteDropWorkspace() {
   const isDesktop = useIsDesktop();
   const [desktopView, setDesktopView] = useState<AppView>('inbox');
   const [officeName, setOfficeName] = useState<string>(DEFAULT_OFFICE_NAME);
+  const [receivingPc, setReceivingPc] = useState<TargetPc>(() => {
+    if (typeof window === 'undefined') return 'All PCs';
+    return sanitizeTargetPc(localStorage.getItem(RECEIVING_PC_STORAGE_KEY));
+  });
 
   const [transfers, setTransfers] = useState<FileTransfer[]>([]);
   const [transfersLoading, setTransfersLoading] = useState(true);
@@ -52,6 +59,10 @@ function SiteDropWorkspace() {
   if (listenerError) {
     throw listenerError;
   }
+
+  useEffect(() => {
+    localStorage.setItem(RECEIVING_PC_STORAGE_KEY, receivingPc);
+  }, [receivingPc]);
 
   // Mobile (<900px) is strictly locked to Staff Upload; Desktop (>=900px) opens directly in Inbox
   const activeView: AppView = isDesktop ? desktopView : 'upload';
@@ -135,6 +146,7 @@ function SiteDropWorkspace() {
                 : 'Save',
             note: String(data.note || ''),
             status: data.status === 'done' ? 'done' : 'pending',
+            targetPc: sanitizeTargetPc(data.targetPc),
             createdAt: data.createdAt ?? null,
             updatedAt: data.updatedAt ?? null,
           };
@@ -192,6 +204,8 @@ function SiteDropWorkspace() {
       <TopBar
         isDesktop={isDesktop}
         activeView={activeView}
+        receivingPc={receivingPc}
+        onSelectReceivingPc={setReceivingPc}
         onSelectView={setDesktopView}
       />
 
@@ -201,6 +215,7 @@ function SiteDropWorkspace() {
         ) : (
           <OfficeInboxView
             officeName={officeName}
+            receivingPc={receivingPc}
             transfers={transfers}
             loading={transfersLoading}
             onRenameOffice={handleRenameOffice}

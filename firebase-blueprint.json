@@ -90,6 +90,13 @@
           "enum": ["pending", "done"],
           "description": "Processing status in the Office PC Inbox."
         },
+        "targetPc": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30,
+          "enum": ["All PCs", "Waqas", "NAC", "Laptop"],
+          "description": "Target office PC that should receive this file transfer."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -113,6 +120,7 @@
         "taskTag",
         "note",
         "status",
+        "targetPc",
         "createdAt",
         "updatedAt"
       ]

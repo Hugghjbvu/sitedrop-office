@@ -2,6 +2,7 @@ import type { Timestamp } from 'firebase/firestore';
 
 export type SenderRole = 'CEO' | 'Manager' | 'Staff';
 export type TaskTag = 'Print' | 'Email' | 'Save';
+export type TargetPc = 'All PCs' | 'Waqas' | 'NAC' | 'Laptop';
 export type TransferStatus = 'pending' | 'done';
 export type AppView = 'upload' | 'inbox';
 
@@ -28,6 +29,7 @@ export interface FileTransfer {
   taskTag: TaskTag;
   note: string;
   status: TransferStatus;
+  targetPc: TargetPc;
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
 }
@@ -45,7 +47,9 @@ export const BLUEPRINT_LIMITS = {
   MAX_CHUNK_COUNT: 25,
   MAX_CHUNK_DATA_LENGTH: 700000,
   NOTE_MAX_LENGTH: 300,
+  TARGET_PC_MAX_LENGTH: 30,
 } as const;
 
 export const SENDER_ROLES: readonly SenderRole[] = ['CEO', 'Manager', 'Staff'] as const;
 export const TASK_TAGS: readonly TaskTag[] = ['Print', 'Email', 'Save'] as const;
+export const TARGET_PCS: readonly TargetPc[] = ['All PCs', 'Waqas', 'NAC', 'Laptop'] as const;
