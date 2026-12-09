@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sitedrop-shell-v2';
+const CACHE_NAME = 'sitedrop-shell-v3';
 const SHARE_CACHE_NAME = 'sitedrop-share-target-v1';
 const APP_SHELL = ['./', './index.html', './manifest.json', './icon.svg', './icon-192.png', './icon-512.png'];
 
@@ -28,7 +28,6 @@ self.addEventListener('activate', (event) => {
 
 async function handleShareTarget(request) {
   const scopeBase = self.registration ? self.registration.scope : self.location.href;
-  const redirectUrl = new URL('./?shared=1', scopeBase).href;
 
   try {
     const formData = await request.formData();
@@ -37,7 +36,7 @@ async function handleShareTarget(request) {
       .getAll('files')
       .filter((entry) => entry instanceof Blob && entry.size > 0);
 
-    // Fallback in case Android/app posts the file under a different multipart field name
+    // Fallback in case an app posts the shared file under another multipart field name
     if (sharedFiles.length === 0) {
       for (const value of formData.values()) {
         if (value instanceof Blob && value.size > 0) {
@@ -90,10 +89,10 @@ async function handleShareTarget(request) {
       );
     }
   } catch {
-    // Still redirect into the app cleanly if parsing shared data fails
+    // Still redirect cleanly into the app if parsing shared formData fails
   }
 
-  return Response.redirect(redirectUrl, 303);
+  return Response.redirect('/sitedrop-office/?shared=1', 303);
 }
 
 self.addEventListener('fetch', (event) => {
@@ -103,10 +102,11 @@ self.addEventListener('fetch', (event) => {
   // Let Firestore / Firebase / external API calls go directly to the network
   if (url.origin !== self.location.origin) return;
 
-  // Intercept Web Share Target POST requests (works on root and GitHub Pages subpaths)
+  // Intercept Web Share Target POST requests to /sitedrop-office/share-target
   if (
     request.method === 'POST' &&
-    (url.pathname.endsWith('/share-target') || url.pathname.endsWith('share-target'))
+    (url.pathname === '/sitedrop-office/share-target' ||
+      url.pathname.endsWith('/share-target'))
   ) {
     event.respondWith(handleShareTarget(request));
     return;
