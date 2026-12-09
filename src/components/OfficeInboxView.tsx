@@ -35,6 +35,9 @@ interface OfficeInboxViewProps {
   officeName: string;
   receivingPc: TargetPc;
   transfers: FileTransfer[];
+  savedTransferIds: ReadonlySet<string>;
+  autoSaveError: string | null;
+  onDismissAutoSaveError: () => void;
   loading: boolean;
   onRenameOffice: (name: string) => Promise<void>;
   onOpenPreview: (transfer: FileTransfer) => void;
@@ -75,6 +78,9 @@ export function OfficeInboxView({
   officeName,
   receivingPc,
   transfers,
+  savedTransferIds,
+  autoSaveError,
+  onDismissAutoSaveError,
   loading,
   onRenameOffice,
   onOpenPreview,
@@ -184,6 +190,23 @@ export function OfficeInboxView({
 
   return (
     <div className="max-w-7xl mx-auto px-6 py-4 space-y-3.5">
+      {autoSaveError && (
+        <div
+          role="alert"
+          className="px-3.5 py-2 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center justify-between gap-3"
+        >
+          <span>{autoSaveError}</span>
+          <button
+            type="button"
+            onClick={onDismissAutoSaveError}
+            aria-label="Dismiss notice"
+            className="text-amber-700 hover:text-amber-950 p-0.5 rounded cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Compact Top Title + Inline Summary Counters */}
       <div className="flex items-center justify-between gap-6">
         <div className="min-w-0">
@@ -465,6 +488,12 @@ export function OfficeInboxView({
                                   </>
                                 )}
                               </span>
+                              {savedTransferIds.has(item.id) && (
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-semibold leading-none border bg-emerald-50 border-emerald-200/80 text-emerald-700 whitespace-nowrap">
+                                  <Check className="w-2.5 h-2.5 shrink-0" />
+                                  <span>Saved</span>
+                                </span>
+                              )}
                             </div>
                           </div>
                         </div>

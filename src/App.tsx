@@ -5,6 +5,14 @@ import { FilePreviewModal } from './components/FilePreviewModal';
 import { OfficeInboxView } from './components/OfficeInboxView';
 import { StaffUploadView } from './components/StaffUploadView';
 import { TopBar } from './components/TopBar';
+import {
+  isDirectoryPickerSupported,
+  loadPersistedSavedIds,
+  persistSavedIds,
+  pickAutoSaveDirectory,
+  saveTransferBlobToFolder,
+  type AutoSaveTarget,
+} from './lib/autoSaveFolder';
 import { db, handleFirestoreError, OperationType } from './lib/firebase';
 import {
   deleteLocalWifiTransfer,
@@ -12,6 +20,7 @@ import {
   updateLocalWifiStatus,
 } from './lib/localWifiStore';
 import {
+  downloadTransferBlob,
   ensureSharedOffice,
   removeTransfer,
   renameOffice,
@@ -51,6 +60,11 @@ function useIsDesktop(): boolean {
   return isDesktop;
 }
 
+function matchesReceivingPc(transfer: FileTransfer, receivingPc: TargetPc): boolean {
+  if (receivingPc === 'All PCs') return true;
+  return transfer.targetPc === receivingPc || transfer.targetPc === 'All PCs';
+}
+
 function SiteDropWorkspace() {
   const isDesktop = useIsDesktop();
   const [desktopView, setDesktopView] = useState<AppView>('inbox');
@@ -67,22 +81,92 @@ function SiteDropWorkspace() {
 
   const [previewTransferId, setPreviewTransferId] = useState<string | null>(null);
 
+  // Auto-Save to PC Folder state (Desktop PC Inbox only)
+  const [autoSaveTarget, setAutoSaveTarget] = useState<AutoSaveTarget | null>(null);
+  const [autoSaveError, setAutoSaveError] = useState<string | null>(null);
+  const [savedTransferIds, setSavedTransferIds] = useState<Set<string>>(() =>
+    typeof window === 'undefined' ? new Set() : loadPersistedSavedIds()
+  );
+
   const presenceControllerRef = useRef<{
     updateReceivingPc: (pc: TargetPc) => void;
     stop: () => void;
   } | null>(null);
+
+  // Track baseline IDs that existed before Auto-Save was enabled + currently in-flight writes
+  const autoSaveBaselineIdsRef = useRef<Set<string>>(new Set());
+  const autoSaveInFlightIdsRef = useRef<Set<string>>(new Set());
+  const savedIdsRef = useRef<Set<string>>(savedTransferIds);
+  const autoSaveTargetRef = useRef<AutoSaveTarget | null>(autoSaveTarget);
+  const receivingPcRef = useRef<TargetPc>(receivingPc);
 
   if (listenerError) {
     throw listenerError;
   }
 
   useEffect(() => {
+    savedIdsRef.current = savedTransferIds;
+  }, [savedTransferIds]);
+
+  useEffect(() => {
+    autoSaveTargetRef.current = autoSaveTarget;
+  }, [autoSaveTarget]);
+
+  useEffect(() => {
+    receivingPcRef.current = receivingPc;
     localStorage.setItem(RECEIVING_PC_STORAGE_KEY, receivingPc);
     presenceControllerRef.current?.updateReceivingPc(receivingPc);
   }, [receivingPc]);
 
   // Mobile (<900px) is strictly locked to Staff Upload; Desktop (>=900px) opens directly in Inbox
   const activeView: AppView = isDesktop ? desktopView : 'upload';
+
+  const autoSaveTransferIfEligible = useCallback(async (transfer: FileTransfer) => {
+    const target = autoSaveTargetRef.current;
+    if (!target) return;
+    if (!matchesReceivingPc(transfer, receivingPcRef.current)) return;
+    if (savedIdsRef.current.has(transfer.id)) return;
+    if (autoSaveBaselineIdsRef.current.has(transfer.id)) return;
+    if (autoSaveInFlightIdsRef.current.has(transfer.id)) return;
+
+    autoSaveInFlightIdsRef.current.add(transfer.id);
+    try {
+      let blob: Blob;
+      try {
+        blob = await downloadTransferBlob(transfer);
+      } catch (firstErr) {
+        // If a multi-chunk Cloud transfer is still finishing its last chunks, retry once more
+        if (transfer.transferMode === 'cloud') {
+          await new Promise((resolve) => setTimeout(resolve, 2_000));
+          blob = await downloadTransferBlob(transfer);
+        } else {
+          throw firstErr;
+        }
+      }
+
+      // Confirm Auto-Save wasn't turned off while downloading
+      const latestTarget = autoSaveTargetRef.current;
+      if (!latestTarget) return;
+
+      await saveTransferBlobToFolder(latestTarget, transfer, blob);
+
+      setSavedTransferIds((prev) => {
+        if (prev.has(transfer.id)) return prev;
+        const next = new Set(prev);
+        next.add(transfer.id);
+        persistSavedIds(next);
+        return next;
+      });
+    } catch (err) {
+      // If folder permission was revoked or lost, turn Auto-Save off gracefully
+      if (err instanceof DOMException && err.name === 'NotAllowedError') {
+        setAutoSaveTarget(null);
+        setAutoSaveError('Folder write permission ended. Click "Auto-Save Folder" to re-enable.');
+      }
+    } finally {
+      autoSaveInFlightIdsRef.current.delete(transfer.id);
+    }
+  }, []);
 
   // Ensure the shared "Main Site Office" document exists and sync its display name
   useEffect(() => {
@@ -151,6 +235,8 @@ function SiteDropWorkspace() {
           const withoutDup = prev.filter((item) => item.id !== transfer.id);
           return [transfer, ...withoutDup];
         });
+        // Immediately auto-save newly received Direct Wi-Fi files when Auto-Save is ON
+        void autoSaveTransferIfEligible(transfer);
       },
     });
 
@@ -167,7 +253,7 @@ function SiteDropWorkspace() {
     };
     // receivingPc updates are pushed via presenceControllerRef without restarting WebRTC receiver
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isDesktop]);
+  }, [isDesktop, autoSaveTransferIfEligible]);
 
   // Only subscribe to Office PC Inbox Cloud transfers on Desktop (>=900px)
   useEffect(() => {
@@ -249,6 +335,52 @@ function SiteDropWorkspace() {
     return merged;
   }, [cloudTransfers, wifiTransfers]);
 
+  // Automatically save newly arriving Cloud (or Wi-Fi) transfers while Auto-Save is ON
+  useEffect(() => {
+    if (!isDesktop || !autoSaveTarget) return;
+    for (const transfer of transfers) {
+      if (
+        matchesReceivingPc(transfer, receivingPc) &&
+        !autoSaveBaselineIdsRef.current.has(transfer.id) &&
+        !savedIdsRef.current.has(transfer.id) &&
+        !autoSaveInFlightIdsRef.current.has(transfer.id)
+      ) {
+        void autoSaveTransferIfEligible(transfer);
+      }
+    }
+  }, [isDesktop, autoSaveTarget, transfers, receivingPc, autoSaveTransferIfEligible]);
+
+  const handleToggleAutoSave = useCallback(async () => {
+    setAutoSaveError(null);
+
+    if (autoSaveTarget) {
+      setAutoSaveTarget(null);
+      return;
+    }
+
+    if (!isDirectoryPickerSupported()) {
+      setAutoSaveError('Auto-Save Folder requires Chrome or Edge on desktop.');
+      return;
+    }
+
+    try {
+      const target = await pickAutoSaveDirectory();
+      if (!target) return;
+
+      // Record currently existing inbox items so only newly arriving files are auto-saved
+      const existingIds = new Set<string>();
+      for (const item of transfers) {
+        existingIds.add(item.id);
+      }
+      autoSaveBaselineIdsRef.current = existingIds;
+      setAutoSaveTarget(target);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Could not access the selected folder.';
+      setAutoSaveError(message);
+    }
+  }, [autoSaveTarget, transfers]);
+
   const previewTransfer = useMemo(
     () => (isDesktop ? transfers.find((t) => t.id === previewTransferId) ?? null : null),
     [isDesktop, transfers, previewTransferId]
@@ -295,6 +427,9 @@ function SiteDropWorkspace() {
         activeView={activeView}
         receivingPc={receivingPc}
         onSelectReceivingPc={setReceivingPc}
+        autoSaveActive={Boolean(autoSaveTarget)}
+        autoSaveFolderName={autoSaveTarget?.rootName ?? null}
+        onToggleAutoSave={() => void handleToggleAutoSave()}
         onSelectView={setDesktopView}
       />
 
@@ -306,6 +441,9 @@ function SiteDropWorkspace() {
             officeName={officeName}
             receivingPc={receivingPc}
             transfers={transfers}
+            savedTransferIds={savedTransferIds}
+            autoSaveError={autoSaveError}
+            onDismissAutoSaveError={() => setAutoSaveError(null)}
             loading={transfersLoading}
             onRenameOffice={handleRenameOffice}
             onOpenPreview={(item) => setPreviewTransferId(item.id)}
