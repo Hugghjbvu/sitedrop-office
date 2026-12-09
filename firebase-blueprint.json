@@ -245,14 +245,14 @@
         "offerSdp": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 20000,
-          "description": "WebRTC SDP offer with bundled LAN ICE candidates."
+          "maxLength": 30000,
+          "description": "WebRTC SDP offer."
         },
         "answerSdp": {
           "type": "string",
           "minLength": 0,
-          "maxLength": 20000,
-          "description": "WebRTC SDP answer with bundled LAN ICE candidates."
+          "maxLength": 30000,
+          "description": "WebRTC SDP answer."
         },
         "createdAt": {
           "type": "string",
@@ -275,6 +275,49 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "IceCandidate": {
+      "title": "IceCandidate",
+      "description": "Ephemeral Trickle ICE candidate exchanged via Firestore for WebRTC Direct Wi-Fi.",
+      "type": "object",
+      "properties": {
+        "officeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent shared office document ID ('main-site-office')."
+        },
+        "signalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent WebRTC signal document ID."
+        },
+        "candidate": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "description": "ICE candidate string."
+        },
+        "sdpMid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "description": "Media stream identification tag."
+        },
+        "sdpMLineIndex": {
+          "type": "number",
+          "description": "Zero-based m-line index (0 to 16)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the ICE candidate was written."
+        }
+      },
+      "required": ["officeId", "signalId", "candidate", "sdpMid", "sdpMLineIndex", "createdAt"]
     }
   },
   "firestore": {
@@ -297,6 +340,14 @@
     "/offices/{officeId}/signals/{signalId}": {
       "schema": { "$ref": "#/entities/WebRtcSignal" },
       "description": "Ephemeral WebRTC offer/answer signaling documents for Direct Wi-Fi P2P transfers."
+    },
+    "/offices/{officeId}/signals/{signalId}/offerCandidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/IceCandidate" },
+      "description": "Trickle ICE candidates published by the sender (mobile/upload) for a WebRTC signal."
+    },
+    "/offices/{officeId}/signals/{signalId}/answerCandidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/IceCandidate" },
+      "description": "Trickle ICE candidates published by the receiving Office PC for a WebRTC signal."
     }
   }
 }

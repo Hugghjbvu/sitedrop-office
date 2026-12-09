@@ -1,4 +1,12 @@
-import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type DragEvent,
+  type FormEvent,
+} from 'react';
 import {
   CheckCircle2,
   Cloud,
@@ -18,6 +26,11 @@ import {
   getFileCategory,
   validateSelectedFile,
 } from '../lib/validation';
+import {
+  filterMatchingPeers,
+  subscribeOnlineOfficePeers,
+  type OnlineOfficePeer,
+} from '../lib/webrtcP2P';
 import {
   BLUEPRINT_LIMITS,
   SENDER_ROLES,
@@ -64,8 +77,19 @@ export function StaffUploadView() {
     targetPc: TargetPc;
     mode: TransferMode;
   } | null>(null);
+  const [onlinePeers, setOnlinePeers] = useState<OnlineOfficePeer[]>([]);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    return subscribeOnlineOfficePeers(setOnlinePeers);
+  }, []);
+
+  const matchingPeers = useMemo(
+    () => filterMatchingPeers(onlinePeers, targetPc),
+    [onlinePeers, targetPc]
+  );
+  const isDirectWifiReady = matchingPeers.length > 0;
 
   useEffect(() => {
     localStorage.setItem(SENDER_ROLE_STORAGE_KEY, senderRole);
@@ -154,6 +178,7 @@ export function StaffUploadView() {
           targetPc: sentTarget,
           taskTag,
           note,
+          knownPeers: matchingPeers,
         },
         (progress) => setUploadProgress(progress)
       );
@@ -268,9 +293,24 @@ export function StaffUploadView() {
 
         {/* 2. Send To */}
         <div>
-          <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-            Send To
-          </label>
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <label className="block text-xs font-semibold text-slate-700">
+              Send To
+            </label>
+            <span
+              className={`inline-flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap ${
+                isDirectWifiReady ? 'text-emerald-700' : 'text-slate-500'
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  isDirectWifiReady ? 'bg-emerald-500' : 'bg-slate-400'
+                }`}
+              />
+              <span>{isDirectWifiReady ? 'Direct Wi-Fi Ready' : 'Cloud Mode'}</span>
+            </span>
+          </div>
           <div className="grid grid-cols-4 gap-1.5" role="group" aria-label="Send to PC">
             {TARGET_PCS.map((pc) => {
               const active = targetPc === pc;

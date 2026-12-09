@@ -36,6 +36,10 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/offices/$(officeId)/transfers/$(transferId));
     }
 
+    function signalExists(officeId, signalId) {
+      return exists(/databases/$(database)/documents/offices/$(officeId)/signals/$(signalId));
+    }
+
     // =========================================================================
     // Validation Blueprints (Synchronized verbatim with firebase-blueprint.json)
     // =========================================================================
@@ -117,14 +121,27 @@ service cloud.firestore {
         isValidId(data.transferId) &&
         data.status is string && data.status.size() >= 1 && data.status.size() <= 16 &&
         data.status in ['offer', 'answer', 'done', 'failed'] &&
-        data.offerSdp is string && data.offerSdp.size() >= 1 && data.offerSdp.size() <= 20000 &&
-        data.answerSdp is string && data.answerSdp.size() >= 0 && data.answerSdp.size() <= 20000 &&
+        data.offerSdp is string && data.offerSdp.size() >= 1 && data.offerSdp.size() <= 30000 &&
+        data.answerSdp is string && data.answerSdp.size() >= 0 && data.answerSdp.size() <= 30000 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
+    function isValidIceCandidate(data, officeId, signalId) {
+      return data.keys().hasAll(['officeId', 'signalId', 'candidate', 'sdpMid', 'sdpMLineIndex', 'createdAt']) &&
+        data.keys().hasOnly(['officeId', 'signalId', 'candidate', 'sdpMid', 'sdpMLineIndex', 'createdAt']) &&
+        isValidId(data.officeId) &&
+        data.officeId == officeId &&
+        isValidId(data.signalId) &&
+        data.signalId == signalId &&
+        data.candidate is string && data.candidate.size() >= 1 && data.candidate.size() <= 2048 &&
+        data.sdpMid is string && data.sdpMid.size() >= 0 && data.sdpMid.size() <= 64 &&
+        data.sdpMLineIndex is number && data.sdpMLineIndex >= 0 && data.sdpMLineIndex <= 16 &&
+        data.createdAt is timestamp;
+    }
+
     // =========================================================================
-    // Collection Rules (Scoped strictly to /offices/main-site-office)
+    // Collection Rules (Scoped strictly to /offices/main-site-office, no login)
     // =========================================================================
 
     match /offices/{officeId} {
@@ -277,6 +294,56 @@ service cloud.firestore {
           );
 
         allow delete: if isSharedOffice(officeId) && isValidId(signalId);
+
+        // ---------------------------------------------------------------------
+        // Trickle ICE: /offices/main-site-office/signals/{signalId}/offerCandidates/{candidateId}
+        // ---------------------------------------------------------------------
+        match /offerCandidates/{candidateId} {
+          allow get: if isSharedOffice(officeId) &&
+            isValidId(signalId) &&
+            isValidId(candidateId);
+
+          allow list: if isSharedOffice(officeId) &&
+            resource.data.signalId == signalId;
+
+          allow create: if isSharedOffice(officeId) &&
+            isValidId(signalId) &&
+            isValidId(candidateId) &&
+            isValidIceCandidate(incoming(), officeId, signalId) &&
+            incoming().createdAt == request.time &&
+            signalExists(officeId, signalId);
+
+          allow update: if false;
+
+          allow delete: if isSharedOffice(officeId) &&
+            isValidId(signalId) &&
+            isValidId(candidateId);
+        }
+
+        // ---------------------------------------------------------------------
+        // Trickle ICE: /offices/main-site-office/signals/{signalId}/answerCandidates/{candidateId}
+        // ---------------------------------------------------------------------
+        match /answerCandidates/{candidateId} {
+          allow get: if isSharedOffice(officeId) &&
+            isValidId(signalId) &&
+            isValidId(candidateId);
+
+          allow list: if isSharedOffice(officeId) &&
+            resource.data.signalId == signalId;
+
+          allow create: if isSharedOffice(officeId) &&
+            isValidId(signalId) &&
+            isValidId(candidateId) &&
+            isValidIceCandidate(incoming(), officeId, signalId) &&
+            incoming().createdAt == request.time &&
+            signalExists(officeId, signalId);
+
+          allow update: if false;
+
+          allow delete: if isSharedOffice(officeId) &&
+            isValidId(signalId) &&
+            isValidId(candidateId);
+        }
       }
     }
   }

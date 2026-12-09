@@ -52,7 +52,8 @@ export const BLUEPRINT_LIMITS = {
   MAX_CHUNK_DATA_LENGTH: 700000,
   NOTE_MAX_LENGTH: 300,
   TARGET_PC_MAX_LENGTH: 30,
-  SIGNAL_SDP_MAX_LENGTH: 20000,
+  SIGNAL_SDP_MAX_LENGTH: 30000,
+  ICE_CANDIDATE_MAX_LENGTH: 2048,
 } as const;
 
 export const SENDER_ROLES: readonly SenderRole[] = ['CEO', 'Manager', 'Staff'] as const;

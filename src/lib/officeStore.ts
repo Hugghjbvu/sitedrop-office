@@ -38,7 +38,11 @@ import {
   validateCloudFileSize,
   validateSelectedFile,
 } from './validation';
-import { findOnlineTargetPeers, sendFileViaDirectWifi } from './webrtcP2P';
+import {
+  findOnlineTargetPeers,
+  sendFileViaDirectWifi,
+  type OnlineOfficePeer,
+} from './webrtcP2P';
 
 export async function ensureSharedOffice(): Promise<Office> {
   const officePath = `offices/${SHARED_OFFICE_ID}`;
@@ -115,6 +119,7 @@ export interface CreateTransferInput {
   targetPc: TargetPc;
   taskTag: TaskTag;
   note: string;
+  knownPeers?: OnlineOfficePeer[];
 }
 
 export interface UploadProgress {
@@ -152,8 +157,11 @@ export async function sendFileTransfer(
   await ensureSharedOffice();
   const transferId = generateTransferDocId();
 
-  // 1. Check for online target Office PCs and try Direct Wi-Fi WebRTC P2P first (4s timeout)
-  const onlinePeers = await findOnlineTargetPeers(cleanTargetPc);
+  // 1. Check for online target Office PCs and try Direct Wi-Fi WebRTC P2P first (10s timeout)
+  const onlinePeers =
+    input.knownPeers && input.knownPeers.length > 0
+      ? input.knownPeers
+      : await findOnlineTargetPeers(cleanTargetPc);
   if (onlinePeers.length > 0) {
     onProgress?.({
       mode: 'wifi',
