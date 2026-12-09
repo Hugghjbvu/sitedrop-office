@@ -216,6 +216,7 @@ export function MobileMessengerView({
   const recorderRef = useRef<ActiveVoiceRecorder | null>(null);
   const voiceAudioRef = useRef<HTMLAudioElement | null>(null);
   const voiceAudioUrlRef = useRef<string | null>(null);
+  const feedContainerRef = useRef<HTMLDivElement | null>(null);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
   const pcMenuRef = useRef<HTMLDivElement | null>(null);
 
@@ -396,10 +397,20 @@ export function MobileMessengerView({
     return entries;
   }, [localSentItems, sentReceipts, officeReturns]);
 
-  // Scroll to bottom when new chat messages arrive
+  // Auto-scroll ONLY the inner chat container to the bottom when new messages or PC replies arrive
+  const latestReplySignature = useMemo(
+    () =>
+      timeline
+        .map((e) => (e.kind === 'outgoing' ? `${e.id}:${e.pcReply.length}` : e.id))
+        .join('|'),
+    [timeline]
+  );
+
   useEffect(() => {
-    feedEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [timeline.length]);
+    const el = feedContainerRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+  }, [timeline.length, latestReplySignature]);
 
   const handleSaveProfile = (next: UserProfile) => {
     const saved = saveUserProfile(next);
@@ -749,7 +760,7 @@ export function MobileMessengerView({
   const displayName = profile.name.trim() || profile.role;
 
   return (
-    <div className="h-[100dvh] w-full flex flex-col bg-[#edf1f5] overflow-hidden">
+    <div className="h-[100dvh] w-full flex flex-col bg-[#edf1f5] overflow-hidden overscroll-none">
       {/* 1. WhatsApp-style Mobile Top Header (exact 56px height, 12px horizontal padding) */}
       <header className="h-[56px] shrink-0 bg-white border-b border-slate-200 px-[12px] flex items-center justify-between gap-2.5 z-30">
         {/* Left: Sender 36px Profile Avatar + Name (15px bold) & Role (12px muted) */}
@@ -896,8 +907,11 @@ export function MobileMessengerView({
         </div>
       )}
 
-      {/* 2. Chat Feed (Middle) */}
-      <div className="flex-1 overflow-y-auto px-3 py-3 space-y-2.5">
+      {/* 2. Chat Feed (Middle — ONLY this container scrolls) */}
+      <div
+        ref={feedContainerRef}
+        className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-3 space-y-2.5"
+      >
         {timeline.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center px-6 py-10">
             <div className="w-12 h-12 rounded-2xl bg-white border border-slate-200 flex items-center justify-center mb-3 shadow-xs">
@@ -1132,8 +1146,8 @@ export function MobileMessengerView({
         <div ref={feedEndRef} />
       </div>
 
-      {/* 3. Bottom WhatsApp-style Composer */}
-      <div className="shrink-0 bg-white border-t border-slate-200">
+      {/* 3. Bottom WhatsApp-style Composer (pinned above phone nav bar with safe-area padding) */}
+      <div className="shrink-0 bg-white border-t border-slate-200 pb-[env(safe-area-inset-bottom)]">
         {/* Upload Progress Bar */}
         {submitting && batchProgress && (
           <div className="px-3 pt-2 pb-1 space-y-1" aria-live="polite">
