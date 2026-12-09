@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <!-- Minimalist dark navy geometric document silhouette on transparent background -->
+  <path
+    d="M122 48C101.013 48 84 65.013 84 86V426C84 446.987 101.013 464 122 464H390C410.987 464 428 446.987 428 426V164L312 48H122Z"
+    fill="#0F172A"
+  />
+  <!-- Folded top-right corner in construction orange -->
+  <path
+    d="M312 48V138C312 152.359 323.641 164 338 164H428L312 48Z"
+    fill="#F97316"
+  />
+  <!-- Geometric upward upload arrow in construction orange -->
+  <path
+    d="M256 180L180 256H228V336H284V256H332L256 180Z"
+    fill="#F97316"
+  />
+  <!-- Clean base tray bar -->
+  <rect
+    x="168"
+    y="366"
+    width="176"
+    height="28"
+    rx="14"
+    fill="#F8FAFC"
+  />
+</svg>

@@ -1,5 +1,6 @@
 import { ArrowLeft, Upload } from 'lucide-react';
 import type { AppView } from '../types';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface TopBarProps {
   isDesktop: boolean;
@@ -19,13 +20,22 @@ export function TopBar({
           isDesktop ? 'max-w-7xl h-13' : 'max-w-lg h-12'
         }`}
       >
-        <span className="font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
-          SiteDrop
-        </span>
+        <div className="inline-flex items-center gap-2 shrink-0">
+          <img
+            src="./icon.svg"
+            alt=""
+            aria-hidden="true"
+            className="w-6 h-6 shrink-0"
+          />
+          <span className="font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
+            SiteDrop
+          </span>
+        </div>
 
-        {isDesktop && (
-          <div className="flex items-center shrink-0">
-            {activeView === 'inbox' ? (
+        <div className="flex items-center gap-2 shrink-0">
+          <PWAInstallButton />
+          {isDesktop &&
+            (activeView === 'inbox' ? (
               <button
                 type="button"
                 onClick={() => onSelectView('upload')}
@@ -43,9 +53,8 @@ export function TopBar({
                 <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
                 <span>Inbox</span>
               </button>
-            )}
-          </div>
-        )}
+            ))}
+        </div>
       </div>
     </header>
   );
