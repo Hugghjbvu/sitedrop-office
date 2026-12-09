@@ -1,0 +1,137 @@
+import { BLUEPRINT_LIMITS } from '../types';
+
+export const ACCEPTED_FILE_EXTENSIONS = [
+  'pdf',
+  'jpg',
+  'jpeg',
+  'png',
+  'webp',
+  'gif',
+  'heic',
+  'xls',
+  'xlsx',
+  'csv',
+  'doc',
+  'docx',
+] as const;
+
+export const EXT_TO_SAFE_MIME: Record<string, string> = {
+  pdf: 'application/pdf',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  heic: 'image/heic',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  csv: 'text/csv',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+};
+
+export const FILE_INPUT_ACCEPT =
+  '.pdf,.jpg,.jpeg,.png,.webp,.gif,.heic,.xls,.xlsx,.csv,.doc,.docx,application/pdf,image/*,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+export function isValidId(value: string): boolean {
+  return (
+    value.length >= 1 &&
+    value.length <= BLUEPRINT_LIMITS.ID_MAX_LENGTH &&
+    BLUEPRINT_LIMITS.ID_PATTERN.test(value)
+  );
+}
+
+export function sanitizeOfficeName(raw: string): string {
+  const trimmed = raw.trim().slice(0, BLUEPRINT_LIMITS.OFFICE_NAME_MAX_LENGTH);
+  return trimmed.length > 0 ? trimmed : 'Main Site Office';
+}
+
+export function sanitizeSenderName(raw: string): string {
+  return raw.trim().slice(0, BLUEPRINT_LIMITS.SENDER_NAME_MAX_LENGTH);
+}
+
+export function sanitizeNote(raw: string): string {
+  return raw.trim().slice(0, BLUEPRINT_LIMITS.NOTE_MAX_LENGTH);
+}
+
+export function sanitizeFileName(raw: string): string {
+  const cleaned = raw.replace(/[\r\n\0<>:"/\\|?*]+/g, '_').trim();
+  const safe = cleaned.length > 0 ? cleaned : 'file';
+  return safe.slice(0, BLUEPRINT_LIMITS.FILE_NAME_MAX_LENGTH);
+}
+
+export function extractSafeExtension(fileName: string): string {
+  const rawExt = fileName.includes('.') ? fileName.split('.').pop() || '' : '';
+  return rawExt.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, BLUEPRINT_LIMITS.FILE_EXT_MAX_LENGTH);
+}
+
+export function resolveSafeMimeType(ext: string): string {
+  return EXT_TO_SAFE_MIME[ext.toLowerCase()] || 'application/octet-stream';
+}
+
+export function validateSelectedFile(file: File): string | null {
+  if (!file || file.size < 1) {
+    return 'Selected file is empty.';
+  }
+  if (file.size > BLUEPRINT_LIMITS.FILE_SIZE_MAX_BYTES) {
+    return 'File is larger than 10 MB. Please choose a file under 10 MB.';
+  }
+  const ext = extractSafeExtension(file.name);
+  if (!ACCEPTED_FILE_EXTENSIONS.includes(ext as (typeof ACCEPTED_FILE_EXTENSIONS)[number])) {
+    return 'Supported files: PDF, Images (JPG/PNG/WebP/HEIC), Excel (XLS/XLSX/CSV), and Word (DOC/DOCX).';
+  }
+  return null;
+}
+
+/**
+ * Generates a reverse-chronological document ID matching ^[a-zA-Z0-9_-]+$
+ * so Firestore's default ascending __name__ ordering returns newest transfers first
+ * without requiring a composite index.
+ */
+export function generateTransferDocId(): string {
+  const reverseTs = Math.max(0, 9999999999999 - Date.now())
+    .toString()
+    .padStart(13, '0');
+  const randomBytes = new Uint8Array(6);
+  crypto.getRandomValues(randomBytes);
+  const suffix = Array.from(randomBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${reverseTs}_${suffix}`;
+}
+
+export function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function getFileCategory(ext: string): 'PDF' | 'Image' | 'Excel' | 'Word' {
+  const lower = ext.toLowerCase();
+  if (lower === 'pdf') return 'PDF';
+  if (['jpg', 'jpeg', 'png', 'webp', 'gif', 'heic'].includes(lower)) return 'Image';
+  if (['xls', 'xlsx', 'csv'].includes(lower)) return 'Excel';
+  return 'Word';
+}
+
+export function isPreviewableInBrowser(ext: string): boolean {
+  const category = getFileCategory(ext);
+  return category === 'PDF' || category === 'Image';
+}
+
+export function formatRelativeTime(date: Date | null): { clock: string; relative: string } {
+  if (!date) return { clock: '--:--', relative: 'Just now' };
+
+  const clock = date.toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+
+  const diffSec = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000));
+  if (diffSec < 45) return { clock, relative: 'Just now' };
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return { clock, relative: `${diffMin}m ago` };
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return { clock, relative: `${diffHr}h ago` };
+
+  const dateStr = date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  return { clock: `${dateStr}, ${clock}`, relative: `${Math.floor(diffHr / 24)}d ago` };
+}

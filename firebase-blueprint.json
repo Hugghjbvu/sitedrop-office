@@ -1,0 +1,172 @@
+{
+  "entities": {
+    "Office": {
+      "title": "Office",
+      "description": "Shared construction office desk workspace ('Main Site Office').",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name of the construction office desk."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the office desk was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the office desk was last updated."
+        }
+      },
+      "required": ["name", "createdAt", "updatedAt"]
+    },
+    "FileTransfer": {
+      "title": "FileTransfer",
+      "description": "Uploaded file dispatch metadata sent from mobile Staff Upload to the Office PC Inbox.",
+      "type": "object",
+      "properties": {
+        "officeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent shared office document ID ('main-site-office')."
+        },
+        "senderRole": {
+          "type": "string",
+          "enum": ["CEO", "Manager", "Staff"],
+          "description": "Sender role selected in the Staff Upload form."
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 60,
+          "description": "Optional short sender name or site identifier."
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180,
+          "description": "Sanitized original file name."
+        },
+        "fileExt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 12,
+          "pattern": "^[a-z0-9]+$",
+          "description": "Lowercase file extension without leading dot."
+        },
+        "mimeType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Validated MIME type of the uploaded file."
+        },
+        "fileSize": {
+          "type": "number",
+          "description": "Original file size in bytes (1 to 10485760, max 10 MB)."
+        },
+        "chunkCount": {
+          "type": "number",
+          "description": "Total number of Base64 chunks stored in the chunks subcollection (1 to 25)."
+        },
+        "taskTag": {
+          "type": "string",
+          "enum": ["Print", "Email", "Save"],
+          "description": "Requested office action tag."
+        },
+        "note": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Short handling instruction such as '2 copies'."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "done"],
+          "description": "Processing status in the Office PC Inbox."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the transfer was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the transfer was last updated."
+        }
+      },
+      "required": [
+        "officeId",
+        "senderRole",
+        "senderName",
+        "fileName",
+        "fileExt",
+        "mimeType",
+        "fileSize",
+        "chunkCount",
+        "taskTag",
+        "note",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FileChunk": {
+      "title": "FileChunk",
+      "description": "Ordered Base64 file slice under 700 KB stored in a transfer's chunks subcollection.",
+      "type": "object",
+      "properties": {
+        "officeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent shared office document ID."
+        },
+        "transferId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent transfer document ID."
+        },
+        "index": {
+          "type": "number",
+          "description": "Zero-based sequential chunk index (0 to 24)."
+        },
+        "data": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 700000,
+          "description": "Base64-encoded binary slice strictly under 700 KB."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the chunk was written."
+        }
+      },
+      "required": ["officeId", "transferId", "index", "data", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/offices/{officeId}": {
+      "schema": { "$ref": "#/entities/Office" },
+      "description": "Single shared construction office workspace ('main-site-office')."
+    },
+    "/offices/{officeId}/transfers/{transferId}": {
+      "schema": { "$ref": "#/entities/FileTransfer" },
+      "description": "File transfers dispatched from Staff Upload to Office PC Inbox."
+    },
+    "/offices/{officeId}/transfers/{transferId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/FileChunk" },
+      "description": "Ordered Base64 chunks (<700 KB each) containing the uploaded file contents."
+    }
+  }
+}

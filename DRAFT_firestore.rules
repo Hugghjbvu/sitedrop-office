@@ -1,0 +1,171 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default-Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Hardened Global Helpers (Single Shared Workspace: "main-site-office")
+    // =========================================================================
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSharedOffice(officeId) {
+      return officeId == 'main-site-office';
+    }
+
+    function officeExists(officeId) {
+      return exists(/databases/$(database)/documents/offices/$(officeId));
+    }
+
+    function transferExists(officeId, transferId) {
+      return exists(/databases/$(database)/documents/offices/$(officeId)/transfers/$(transferId));
+    }
+
+    // =========================================================================
+    // Validation Blueprints (Synchronized verbatim with firebase-blueprint.json)
+    // =========================================================================
+
+    function isValidOffice(data) {
+      return data.keys().hasAll(['name', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['name', 'createdAt', 'updatedAt']) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFileTransfer(data, officeId) {
+      return data.keys().hasAll([
+          'officeId', 'senderRole', 'senderName', 'fileName',
+          'fileExt', 'mimeType', 'fileSize', 'chunkCount', 'taskTag',
+          'note', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'officeId', 'senderRole', 'senderName', 'fileName',
+          'fileExt', 'mimeType', 'fileSize', 'chunkCount', 'taskTag',
+          'note', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.officeId) &&
+        data.officeId == officeId &&
+        data.senderRole is string && data.senderRole in ['CEO', 'Manager', 'Staff'] &&
+        data.senderName is string && data.senderName.size() >= 0 && data.senderName.size() <= 60 &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180 &&
+        data.fileExt is string && data.fileExt.size() >= 1 && data.fileExt.size() <= 12 && data.fileExt.matches('^[a-z0-9]+$') &&
+        data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 120 &&
+        data.fileSize is number && data.fileSize >= 1 && data.fileSize <= 10485760 &&
+        data.chunkCount is number && data.chunkCount >= 1 && data.chunkCount <= 25 &&
+        data.taskTag is string && data.taskTag in ['Print', 'Email', 'Save'] &&
+        data.note is string && data.note.size() >= 0 && data.note.size() <= 300 &&
+        data.status is string && data.status in ['pending', 'done'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFileChunk(data, officeId, transferId) {
+      return data.keys().hasAll(['officeId', 'transferId', 'index', 'data', 'createdAt']) &&
+        data.keys().hasOnly(['officeId', 'transferId', 'index', 'data', 'createdAt']) &&
+        isValidId(data.officeId) &&
+        data.officeId == officeId &&
+        isValidId(data.transferId) &&
+        data.transferId == transferId &&
+        data.index is number && data.index >= 0 && data.index < 25 &&
+        data.data is string && data.data.size() >= 1 && data.data.size() <= 700000 &&
+        data.createdAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection Rules (Scoped strictly to /offices/main-site-office)
+    // =========================================================================
+
+    match /offices/{officeId} {
+      allow get: if isSharedOffice(officeId);
+      allow list: if false;
+
+      allow create: if isSharedOffice(officeId) &&
+        isValidOffice(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSharedOffice(officeId) &&
+        isValidOffice(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']);
+
+      allow delete: if false;
+
+      // -----------------------------------------------------------------------
+      // Subcollection: /offices/main-site-office/transfers/{transferId}
+      // -----------------------------------------------------------------------
+      match /transfers/{transferId} {
+        allow get: if isSharedOffice(officeId) && isValidId(transferId);
+
+        allow list: if isSharedOffice(officeId) &&
+          resource.data.officeId == officeId;
+
+        allow create: if isSharedOffice(officeId) &&
+          isValidId(transferId) &&
+          isValidFileTransfer(incoming(), officeId) &&
+          incoming().status == 'pending' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          officeExists(officeId);
+
+        allow update: if isSharedOffice(officeId) &&
+          isValidId(transferId) &&
+          isValidFileTransfer(incoming(), officeId) &&
+          incoming().officeId == existing().officeId &&
+          incoming().chunkCount == existing().chunkCount &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            // Action 1: Toggle Pending <-> Done
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+            // Action 2: Update Note / Task Tag
+            incoming().diff(existing()).affectedKeys().hasOnly(['note', 'taskTag', 'updatedAt'])
+          );
+
+        allow delete: if isSharedOffice(officeId) && isValidId(transferId);
+
+        // ---------------------------------------------------------------------
+        // Subcollection: /offices/main-site-office/transfers/{transferId}/chunks/{chunkId}
+        // ---------------------------------------------------------------------
+        match /chunks/{chunkId} {
+          allow get: if isSharedOffice(officeId) &&
+            isValidId(transferId) &&
+            isValidId(chunkId);
+
+          allow list: if isSharedOffice(officeId) &&
+            resource.data.transferId == transferId;
+
+          allow create: if isSharedOffice(officeId) &&
+            isValidId(transferId) &&
+            isValidId(chunkId) &&
+            isValidFileChunk(incoming(), officeId, transferId) &&
+            incoming().createdAt == request.time &&
+            transferExists(officeId, transferId);
+
+          allow update: if false;
+
+          allow delete: if isSharedOffice(officeId) &&
+            isValidId(transferId) &&
+            isValidId(chunkId);
+        }
+      }
+    }
+  }
+}
