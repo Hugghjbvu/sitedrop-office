@@ -51,7 +51,11 @@ export function FilePreviewModal({
     let activeUrl: string | null = null;
 
     setLoading(true);
-    setLoadingLabel('Loading document from Firestore...');
+    setLoadingLabel(
+      transfer.transferMode === 'wifi'
+        ? 'Opening Direct Wi-Fi file...'
+        : 'Loading document from Cloud...'
+    );
     setErrorMsg(null);
     setZoomed(false);
 
@@ -184,7 +188,7 @@ export function FilePreviewModal({
               <p className="text-xs text-slate-500 mt-0.5 truncate">
                 <span className="font-semibold text-slate-700">{transfer.senderRole}</span>
                 {transfer.senderName ? ` (${transfer.senderName})` : ''} · To: {transfer.targetPc} ·{' '}
-                {transfer.taskTag} ·{' '}
+                {transfer.transferMode === 'wifi' ? 'Direct Wi-Fi' : 'Cloud'} · {transfer.taskTag} ·{' '}
                 <span className="font-mono tabular-nums">
                   {formatFileSize(transfer.fileSize)} · {time.clock}
                 </span>

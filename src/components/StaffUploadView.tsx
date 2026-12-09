@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
 import {
   CheckCircle2,
+  Cloud,
   FolderDown,
   Loader2,
   Mail,
   Printer,
   Send,
   Upload,
+  Wifi,
   X,
 } from 'lucide-react';
-import { sendFileTransfer } from '../lib/officeStore';
+import { sendFileTransfer, type UploadProgress } from '../lib/officeStore';
 import {
   FILE_INPUT_ACCEPT,
   formatFileSize,
@@ -24,6 +26,7 @@ import {
   type SenderRole,
   type TargetPc,
   type TaskTag,
+  type TransferMode,
 } from '../types';
 import { FileTypeIcon } from './FileTypeIcon';
 
@@ -53,16 +56,13 @@ export function StaffUploadView() {
   const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState<{
-    completedChunks: number;
-    totalChunks: number;
-    percent: number;
-  } | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [sentNotice, setSentNotice] = useState<{
     fileName: string;
     taskTag: TaskTag;
     targetPc: TargetPc;
+    mode: TransferMode;
   } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -146,7 +146,7 @@ export function StaffUploadView() {
       const sentName = selectedFile.name;
       const sentTag = taskTag;
       const sentTarget = targetPc;
-      await sendFileTransfer(
+      const result = await sendFileTransfer(
         {
           file: selectedFile,
           senderRole,
@@ -160,7 +160,12 @@ export function StaffUploadView() {
 
       setSelectedFile(null);
       setNote('');
-      setSentNotice({ fileName: sentName, taskTag: sentTag, targetPc: sentTarget });
+      setSentNotice({
+        fileName: sentName,
+        taskTag: sentTag,
+        targetPc: sentTarget,
+        mode: result.mode,
+      });
     } catch (error) {
       let msg = 'Could not send file. Please try again.';
       if (error instanceof Error) {
@@ -187,12 +192,33 @@ export function StaffUploadView() {
         {sentNotice && (
           <div
             role="status"
-            className="px-3.5 py-2.5 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center gap-2.5 text-sm text-emerald-900"
+            className="px-3.5 py-2.5 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-2 text-sm text-emerald-900"
           >
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-            <p className="min-w-0 truncate font-medium">
-              Sent to {sentNotice.targetPc} · {sentNotice.fileName} ({sentNotice.taskTag})
-            </p>
+            <div className="flex items-center gap-2 min-w-0">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <p className="min-w-0 truncate font-medium">
+                Sent to {sentNotice.targetPc} · {sentNotice.fileName} ({sentNotice.taskTag})
+              </p>
+            </div>
+            <span
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border whitespace-nowrap shrink-0 ${
+                sentNotice.mode === 'wifi'
+                  ? 'bg-emerald-100/80 border-emerald-300 text-emerald-800'
+                  : 'bg-sky-50 border-sky-200 text-sky-800'
+              }`}
+            >
+              {sentNotice.mode === 'wifi' ? (
+                <>
+                  <Wifi className="w-3 h-3 shrink-0" />
+                  <span>Direct Wi-Fi</span>
+                </>
+              ) : (
+                <>
+                  <Cloud className="w-3 h-3 shrink-0" />
+                  <span>Cloud</span>
+                </>
+              )}
+            </span>
           </div>
         )}
 
@@ -307,7 +333,7 @@ export function StaffUploadView() {
               <Upload className="w-5 h-5 text-slate-600 mb-1.5" />
               <p className="text-sm font-semibold text-slate-900">Choose file</p>
               <p className="text-xs text-slate-500 mt-0.5">
-                PDF, Image, Excel, Word · Max 10 MB
+                PDF, Image, Excel, Word · 100 MB Wi-Fi / 10 MB Cloud
               </p>
             </div>
           ) : (
@@ -408,8 +434,24 @@ export function StaffUploadView() {
           {submitting && uploadProgress && (
             <div className="space-y-1" aria-live="polite">
               <div className="flex items-center justify-between text-xs text-slate-600 font-mono tabular-nums">
-                <span>
-                  Part {uploadProgress.completedChunks}/{uploadProgress.totalChunks}
+                <span className="inline-flex items-center gap-1.5 font-sans font-medium">
+                  {uploadProgress.mode === 'wifi' ? (
+                    <>
+                      <Wifi className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span>
+                        {uploadProgress.stage === 'connecting'
+                          ? 'Connecting Direct Wi-Fi...'
+                          : 'Direct Wi-Fi'}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <Cloud className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                      <span>
+                        Cloud · Part {uploadProgress.completedChunks}/{uploadProgress.totalChunks}
+                      </span>
+                    </>
+                  )}
                 </span>
                 <span>{uploadProgress.percent}%</span>
               </div>
@@ -431,9 +473,13 @@ export function StaffUploadView() {
               <>
                 <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                 <span>
-                  {uploadProgress && uploadProgress.totalChunks > 1
-                    ? `Sending (${uploadProgress.percent}%)`
-                    : 'Sending...'}
+                  {uploadProgress?.mode === 'wifi'
+                    ? uploadProgress.stage === 'connecting'
+                      ? 'Connecting Direct Wi-Fi...'
+                      : `Direct Wi-Fi (${uploadProgress.percent}%)`
+                    : uploadProgress && uploadProgress.totalChunks > 1
+                      ? `Uploading Cloud (${uploadProgress.percent}%)`
+                      : 'Sending...'}
                 </span>
               </>
             ) : (

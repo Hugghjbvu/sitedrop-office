@@ -97,6 +97,13 @@
           "enum": ["All PCs", "Waqas", "NAC", "Laptop"],
           "description": "Target office PC that should receive this file transfer."
         },
+        "transferMode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16,
+          "enum": ["wifi", "cloud"],
+          "description": "Delivery transport used for this transfer ('wifi' Direct P2P or 'cloud' Firestore)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -121,6 +128,7 @@
         "note",
         "status",
         "targetPc",
+        "transferMode",
         "createdAt",
         "updatedAt"
       ]
@@ -161,6 +169,112 @@
         }
       },
       "required": ["officeId", "transferId", "index", "data", "createdAt"]
+    },
+    "OfficePresence": {
+      "title": "OfficePresence",
+      "description": "Live online presence heartbeat published every 15 seconds by open Office PC Inbox sessions.",
+      "type": "object",
+      "properties": {
+        "officeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent shared office document ID ('main-site-office')."
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique browser session ID for the open Office PC Inbox."
+        },
+        "receivingPc": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30,
+          "enum": ["All PCs", "Waqas", "NAC", "Laptop"],
+          "description": "Currently selected Receiving PC name on that office computer."
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest 15-second online heartbeat."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest presence write."
+        }
+      },
+      "required": ["officeId", "sessionId", "receivingPc", "lastSeenAt", "updatedAt"]
+    },
+    "WebRtcSignal": {
+      "title": "WebRtcSignal",
+      "description": "Ephemeral WebRTC SDP offer/answer signaling document for Direct Wi-Fi P2P transfers.",
+      "type": "object",
+      "properties": {
+        "officeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent shared office document ID ('main-site-office')."
+        },
+        "targetSessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Presence session ID of the receiving Office PC."
+        },
+        "transferId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Transfer identifier shared between phone and PC."
+        },
+        "status": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16,
+          "enum": ["offer", "answer", "done", "failed"],
+          "description": "Handshake state of the ephemeral WebRTC signal."
+        },
+        "offerSdp": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20000,
+          "description": "WebRTC SDP offer with bundled LAN ICE candidates."
+        },
+        "answerSdp": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 20000,
+          "description": "WebRTC SDP answer with bundled LAN ICE candidates."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the offer was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the signal was last updated."
+        }
+      },
+      "required": [
+        "officeId",
+        "targetSessionId",
+        "transferId",
+        "status",
+        "offerSdp",
+        "answerSdp",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -175,6 +289,14 @@
     "/offices/{officeId}/transfers/{transferId}/chunks/{chunkId}": {
       "schema": { "$ref": "#/entities/FileChunk" },
       "description": "Ordered Base64 chunks (<700 KB each) containing the uploaded file contents."
+    },
+    "/offices/{officeId}/presence/{sessionId}": {
+      "schema": { "$ref": "#/entities/OfficePresence" },
+      "description": "Live online presence heartbeat documents for open Office PC Inbox tabs."
+    },
+    "/offices/{officeId}/signals/{signalId}": {
+      "schema": { "$ref": "#/entities/WebRtcSignal" },
+      "description": "Ephemeral WebRTC offer/answer signaling documents for Direct Wi-Fi P2P transfers."
     }
   }
 }

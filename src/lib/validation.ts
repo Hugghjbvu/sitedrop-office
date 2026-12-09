@@ -1,4 +1,4 @@
-import { BLUEPRINT_LIMITS, TARGET_PCS, type TargetPc } from '../types';
+import { BLUEPRINT_LIMITS, TARGET_PCS, type TargetPc, type TransferMode } from '../types';
 
 export const ACCEPTED_FILE_EXTENSIONS = [
   'pdf',
@@ -61,6 +61,10 @@ export function sanitizeTargetPc(raw: unknown): TargetPc {
   return 'All PCs';
 }
 
+export function sanitizeTransferMode(raw: unknown): TransferMode {
+  return raw === 'wifi' ? 'wifi' : 'cloud';
+}
+
 export function sanitizeFileName(raw: string): string {
   const cleaned = raw.replace(/[\r\n\0<>:"/\\|?*]+/g, '_').trim();
   const safe = cleaned.length > 0 ? cleaned : 'file';
@@ -80,12 +84,19 @@ export function validateSelectedFile(file: File): string | null {
   if (!file || file.size < 1) {
     return 'Selected file is empty.';
   }
-  if (file.size > BLUEPRINT_LIMITS.FILE_SIZE_MAX_BYTES) {
-    return 'File is larger than 10 MB. Please choose a file under 10 MB.';
+  if (file.size > BLUEPRINT_LIMITS.WIFI_FILE_SIZE_MAX_BYTES) {
+    return 'File is larger than 100 MB. Maximum size is 100 MB on Direct Wi-Fi (10 MB via Cloud).';
   }
   const ext = extractSafeExtension(file.name);
   if (!ACCEPTED_FILE_EXTENSIONS.includes(ext as (typeof ACCEPTED_FILE_EXTENSIONS)[number])) {
     return 'Supported files: PDF, Images (JPG/PNG/WebP/HEIC), Excel (XLS/XLSX/CSV), and Word (DOC/DOCX).';
+  }
+  return null;
+}
+
+export function validateCloudFileSize(file: File): string | null {
+  if (file.size > BLUEPRINT_LIMITS.CLOUD_FILE_SIZE_MAX_BYTES) {
+    return 'Target PC is not reachable on Direct Wi-Fi. Files over 10 MB require Direct Wi-Fi (max 10 MB via Cloud fallback).';
   }
   return null;
 }

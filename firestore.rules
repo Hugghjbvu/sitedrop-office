@@ -57,7 +57,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'officeId', 'senderRole', 'senderName', 'fileName',
           'fileExt', 'mimeType', 'fileSize', 'chunkCount', 'taskTag',
-          'note', 'status', 'targetPc', 'createdAt', 'updatedAt'
+          'note', 'status', 'targetPc', 'transferMode', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.officeId) &&
         data.officeId == officeId &&
@@ -72,6 +72,7 @@ service cloud.firestore {
         data.note is string && data.note.size() >= 0 && data.note.size() <= 300 &&
         data.status is string && data.status in ['pending', 'done'] &&
         (!('targetPc' in data) || (data.targetPc is string && data.targetPc.size() >= 1 && data.targetPc.size() <= 30 && data.targetPc in ['All PCs', 'Waqas', 'NAC', 'Laptop'])) &&
+        (!('transferMode' in data) || (data.transferMode is string && data.transferMode.size() >= 1 && data.transferMode.size() <= 16 && data.transferMode in ['wifi', 'cloud'])) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -86,6 +87,40 @@ service cloud.firestore {
         data.index is number && data.index >= 0 && data.index < 25 &&
         data.data is string && data.data.size() >= 1 && data.data.size() <= 700000 &&
         data.createdAt is timestamp;
+    }
+
+    function isValidOfficePresence(data, officeId, sessionId) {
+      return data.keys().hasAll(['officeId', 'sessionId', 'receivingPc', 'lastSeenAt', 'updatedAt']) &&
+        data.keys().hasOnly(['officeId', 'sessionId', 'receivingPc', 'lastSeenAt', 'updatedAt']) &&
+        isValidId(data.officeId) &&
+        data.officeId == officeId &&
+        isValidId(data.sessionId) &&
+        data.sessionId == sessionId &&
+        data.receivingPc is string && data.receivingPc.size() >= 1 && data.receivingPc.size() <= 30 &&
+        data.receivingPc in ['All PCs', 'Waqas', 'NAC', 'Laptop'] &&
+        data.lastSeenAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWebRtcSignal(data, officeId) {
+      return data.keys().hasAll([
+          'officeId', 'targetSessionId', 'transferId', 'status',
+          'offerSdp', 'answerSdp', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'officeId', 'targetSessionId', 'transferId', 'status',
+          'offerSdp', 'answerSdp', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.officeId) &&
+        data.officeId == officeId &&
+        isValidId(data.targetSessionId) &&
+        isValidId(data.transferId) &&
+        data.status is string && data.status.size() >= 1 && data.status.size() <= 16 &&
+        data.status in ['offer', 'answer', 'done', 'failed'] &&
+        data.offerSdp is string && data.offerSdp.size() >= 1 && data.offerSdp.size() <= 20000 &&
+        data.answerSdp is string && data.answerSdp.size() >= 0 && data.answerSdp.size() <= 20000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
     }
 
     // =========================================================================
@@ -122,6 +157,7 @@ service cloud.firestore {
           isValidId(transferId) &&
           isValidFileTransfer(incoming(), officeId) &&
           'targetPc' in incoming() &&
+          'transferMode' in incoming() &&
           incoming().status == 'pending' &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
@@ -167,6 +203,80 @@ service cloud.firestore {
             isValidId(transferId) &&
             isValidId(chunkId);
         }
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: /offices/main-site-office/presence/{sessionId}
+      // -----------------------------------------------------------------------
+      match /presence/{sessionId} {
+        allow get: if isSharedOffice(officeId) && isValidId(sessionId);
+
+        allow list: if isSharedOffice(officeId) &&
+          resource.data.officeId == officeId;
+
+        allow create: if isSharedOffice(officeId) &&
+          isValidId(sessionId) &&
+          isValidOfficePresence(incoming(), officeId, sessionId) &&
+          incoming().lastSeenAt == request.time &&
+          incoming().updatedAt == request.time &&
+          officeExists(officeId);
+
+        allow update: if isSharedOffice(officeId) &&
+          isValidId(sessionId) &&
+          isValidOfficePresence(incoming(), officeId, sessionId) &&
+          incoming().officeId == existing().officeId &&
+          incoming().sessionId == existing().sessionId &&
+          incoming().lastSeenAt == request.time &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['receivingPc', 'lastSeenAt', 'updatedAt']);
+
+        allow delete: if isSharedOffice(officeId) && isValidId(sessionId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: /offices/main-site-office/signals/{signalId}
+      // -----------------------------------------------------------------------
+      match /signals/{signalId} {
+        allow get: if isSharedOffice(officeId) && isValidId(signalId);
+
+        allow list: if isSharedOffice(officeId) &&
+          resource.data.officeId == officeId;
+
+        allow create: if isSharedOffice(officeId) &&
+          isValidId(signalId) &&
+          isValidWebRtcSignal(incoming(), officeId) &&
+          incoming().status == 'offer' &&
+          incoming().answerSdp == '' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          officeExists(officeId);
+
+        allow update: if isSharedOffice(officeId) &&
+          isValidId(signalId) &&
+          isValidWebRtcSignal(incoming(), officeId) &&
+          incoming().officeId == existing().officeId &&
+          incoming().targetSessionId == existing().targetSessionId &&
+          incoming().transferId == existing().transferId &&
+          incoming().offerSdp == existing().offerSdp &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            // Action 1: Receiving PC answers WebRTC offer
+            (
+              existing().status == 'offer' &&
+              incoming().status == 'answer' &&
+              incoming().answerSdp.size() >= 1 &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['answerSdp', 'status', 'updatedAt'])
+            ) ||
+            // Action 2: Mark ephemeral handshake done or failed (terminal states)
+            (
+              existing().status in ['offer', 'answer'] &&
+              incoming().status in ['done', 'failed'] &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isSharedOffice(officeId) && isValidId(signalId);
       }
     }
   }

@@ -3,12 +3,14 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Cloud,
   FolderDown,
   Mail,
   Pencil,
   Printer,
   Search,
   Trash2,
+  Wifi,
   X,
 } from 'lucide-react';
 import {
@@ -440,9 +442,30 @@ export function OfficeInboxView({
                             >
                               {item.fileName}
                             </button>
-                            <p className="text-[11px] text-slate-500 font-mono tabular-nums">
-                              {getFileCategory(item.fileExt)} · {formatFileSize(item.fileSize)}
-                            </p>
+                            <div className="mt-0.5 flex items-center gap-1.5 flex-wrap">
+                              <span className="text-[11px] text-slate-500 font-mono tabular-nums">
+                                {getFileCategory(item.fileExt)} · {formatFileSize(item.fileSize)}
+                              </span>
+                              <span
+                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold leading-none border whitespace-nowrap ${
+                                  item.transferMode === 'wifi'
+                                    ? 'bg-emerald-50 border-emerald-200/80 text-emerald-700'
+                                    : 'bg-sky-50 border-sky-200/80 text-sky-700'
+                                }`}
+                              >
+                                {item.transferMode === 'wifi' ? (
+                                  <>
+                                    <Wifi className="w-2.5 h-2.5 shrink-0" />
+                                    <span>Direct Wi-Fi</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Cloud className="w-2.5 h-2.5 shrink-0" />
+                                    <span>Cloud</span>
+                                  </>
+                                )}
+                              </span>
+                            </div>
                           </div>
                         </div>
                       </td>
