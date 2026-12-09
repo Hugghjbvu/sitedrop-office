@@ -17,6 +17,7 @@ interface StoredWifiTransfer {
   officeId: string;
   senderRole: SenderRole;
   senderName: string;
+  senderAvatar?: string;
   senderDeviceId?: string;
   fileName: string;
   fileExt: string;
@@ -64,6 +65,7 @@ function toFileTransfer(rec: StoredWifiTransfer): FileTransfer {
     officeId: rec.officeId || SHARED_OFFICE_ID,
     senderRole: rec.senderRole,
     senderName: rec.senderName,
+    senderAvatar: rec.senderAvatar || '',
     senderDeviceId: rec.senderDeviceId || '',
     fileName: rec.fileName,
     fileExt: rec.fileExt,
@@ -88,6 +90,7 @@ export interface NewLocalWifiTransfer {
   id: string;
   senderRole: SenderRole;
   senderName: string;
+  senderAvatar?: string;
   senderDeviceId?: string;
   fileName: string;
   fileExt: string;
@@ -111,6 +114,7 @@ export async function saveLocalWifiTransfer(
     officeId: SHARED_OFFICE_ID,
     senderRole: input.senderRole,
     senderName: input.senderName,
+    senderAvatar: input.senderAvatar || '',
     senderDeviceId: input.senderDeviceId || '',
     fileName: input.fileName,
     fileExt: input.fileExt,

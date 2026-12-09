@@ -1,4 +1,11 @@
-import { FileSpreadsheet, FileText, Image as ImageIcon, MessageSquareText, Mic } from 'lucide-react';
+import {
+  FileSpreadsheet,
+  FileText,
+  Image as ImageIcon,
+  MessageSquareText,
+  Mic,
+  Presentation,
+} from 'lucide-react';
 import { getFileCategory } from '../lib/validation';
 
 interface FileTypeIconProps {
@@ -8,7 +15,7 @@ interface FileTypeIconProps {
 
 export function FileTypeIcon({ ext, size = 'md' }: FileTypeIconProps) {
   const category = getFileCategory(ext);
-  const boxClass = size === 'sm' ? 'w-8 h-8 rounded-md' : 'w-10 h-10 rounded-lg';
+  const boxClass = size === 'sm' ? 'w-9 h-9 rounded-lg' : 'w-10 h-10 rounded-lg';
   const iconClass = size === 'sm' ? 'w-4 h-4' : 'w-5 h-5';
 
   if (category === 'Voice') {
@@ -26,7 +33,7 @@ export function FileTypeIcon({ ext, size = 'md' }: FileTypeIconProps) {
     return (
       <div
         aria-hidden="true"
-        className={`${boxClass} bg-violet-50 border border-violet-200/80 text-violet-700 flex items-center justify-center shrink-0`}
+        className={`${boxClass} bg-slate-100 border border-slate-200 text-slate-700 flex items-center justify-center shrink-0`}
       >
         <MessageSquareText className={iconClass} />
       </div>
@@ -62,6 +69,17 @@ export function FileTypeIcon({ ext, size = 'md' }: FileTypeIconProps) {
         className={`${boxClass} bg-emerald-50 border border-emerald-200/80 text-emerald-700 flex items-center justify-center shrink-0`}
       >
         <FileSpreadsheet className={iconClass} />
+      </div>
+    );
+  }
+
+  if (category === 'PowerPoint') {
+    return (
+      <div
+        aria-hidden="true"
+        className={`${boxClass} bg-orange-50 border border-orange-200/80 text-orange-700 flex items-center justify-center shrink-0`}
+      >
+        <Presentation className={iconClass} />
       </div>
     );
   }

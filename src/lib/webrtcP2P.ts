@@ -28,6 +28,7 @@ import {
   resolveSafeMimeType,
   sanitizeFileName,
   sanitizeNote,
+  sanitizeSenderAvatar,
   sanitizeSenderName,
   sanitizeTargetPc,
 } from './validation';
@@ -317,6 +318,7 @@ interface WireMetaMessage {
   transferId: string;
   senderRole: SenderRole;
   senderName: string;
+  senderAvatar?: string;
   senderDeviceId?: string;
   targetPc: TargetPc;
   taskTag: TaskTag;
@@ -614,6 +616,7 @@ export function startWebRtcReceiver(options: {
                 id: currentMeta.transferId,
                 senderRole,
                 senderName: sanitizeSenderName(currentMeta.senderName || ''),
+                senderAvatar: sanitizeSenderAvatar(currentMeta.senderAvatar),
                 senderDeviceId:
                   typeof currentMeta.senderDeviceId === 'string'
                     ? currentMeta.senderDeviceId.slice(0, BLUEPRINT_LIMITS.ID_MAX_LENGTH)
@@ -799,6 +802,7 @@ export interface DirectWifiFilePayload {
   transferId: string;
   senderRole: SenderRole;
   senderName: string;
+  senderAvatar?: string;
   senderDeviceId?: string;
   targetPc: TargetPc;
   taskTag: TaskTag;
@@ -902,6 +906,7 @@ async function streamFileOverOpenChannel(
       transferId: input.transferId,
       senderRole: input.senderRole,
       senderName: sanitizeSenderName(input.senderName),
+      senderAvatar: sanitizeSenderAvatar(input.senderAvatar),
       senderDeviceId: input.senderDeviceId || '',
       targetPc: input.targetPc,
       taskTag: input.taskTag,

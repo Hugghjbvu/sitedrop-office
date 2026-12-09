@@ -29,6 +29,7 @@ export interface FileTransfer {
   officeId: string;
   senderRole: SenderRole;
   senderName: string;
+  senderAvatar?: string;
   senderDeviceId?: string;
   fileName: string;
   fileExt: string;
@@ -46,6 +47,30 @@ export interface FileTransfer {
   pcReply?: string;
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
+}
+
+export interface UserProfile {
+  role: SenderRole;
+  name: string;
+  avatar: string; // Small 96x96 data URL stored in localStorage
+}
+
+export interface LocalSentItem {
+  id: string;
+  fileName: string;
+  fileExt: string;
+  fileSize: number;
+  note: string;
+  taskTag: TaskTag;
+  targetPc: TargetPc;
+  transferMode: TransferMode;
+  isTextOnly?: boolean;
+  isVoiceOnly?: boolean;
+  imageThumbDataUrl?: string;
+  voiceNoteData?: string;
+  voiceNoteMimeType?: string;
+  voiceNoteDurationSec?: number;
+  createdAtMs: number;
 }
 
 export interface SentReceipt {
@@ -84,6 +109,7 @@ export const BLUEPRINT_LIMITS = {
   ID_MAX_LENGTH: 128,
   OFFICE_NAME_MAX_LENGTH: 80,
   SENDER_NAME_MAX_LENGTH: 60,
+  SENDER_AVATAR_MAX_LENGTH: 25000,
   FILE_NAME_MAX_LENGTH: 180,
   FILE_EXT_MAX_LENGTH: 12,
   FILE_EXT_PATTERN: /^[a-z0-9]+$/,

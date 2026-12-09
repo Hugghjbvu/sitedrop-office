@@ -40,6 +40,7 @@ import {
   sanitizeNote,
   sanitizeOfficeName,
   sanitizePcReply,
+  sanitizeSenderAvatar,
   sanitizeSenderName,
   sanitizeTargetPc,
   sanitizeTransferMode,
@@ -124,6 +125,7 @@ export interface CreateTransferInput {
   file: File;
   senderRole: SenderRole;
   senderName: string;
+  senderAvatar?: string;
   targetPc: TargetPc;
   taskTag: TaskTag;
   note: string;
@@ -136,6 +138,7 @@ export interface CreateTextMessageInput {
   note: string;
   senderRole: SenderRole;
   senderName: string;
+  senderAvatar?: string;
   targetPc: TargetPc;
   taskTag: TaskTag;
   voiceNote?: VoiceNoteAttachment | null;
@@ -148,6 +151,7 @@ export interface CreateVoiceNoteInput {
   note: string;
   senderRole: SenderRole;
   senderName: string;
+  senderAvatar?: string;
   targetPc: TargetPc;
   taskTag: TaskTag;
   knownPeers?: OnlineOfficePeer[];
@@ -246,6 +250,7 @@ export async function sendVoiceNoteTransfer(
       file: voiceFile,
       senderRole: input.senderRole,
       senderName: input.senderName,
+      senderAvatar: input.senderAvatar,
       targetPc: input.targetPc,
       taskTag: input.taskTag,
       note: input.note,
@@ -291,6 +296,7 @@ async function sendTransferCore(
     BLUEPRINT_LIMITS.MIME_TYPE_MAX_LENGTH
   );
   const cleanSenderName = sanitizeSenderName(input.senderName);
+  const cleanSenderAvatar = sanitizeSenderAvatar(input.senderAvatar);
   const cleanTargetPc = sanitizeTargetPc(input.targetPc);
   const cleanNote = sanitizeNote(input.note);
   const senderDeviceId = getOrCreateSenderDeviceId();
@@ -334,6 +340,7 @@ async function sendTransferCore(
           transferId,
           senderRole: input.senderRole,
           senderName: cleanSenderName,
+          senderAvatar: cleanSenderAvatar,
           senderDeviceId,
           targetPc: cleanTargetPc,
           taskTag: input.taskTag,
@@ -389,6 +396,7 @@ async function sendTransferCore(
           transferId,
           senderRole: input.senderRole,
           senderName: cleanSenderName,
+          senderAvatar: cleanSenderAvatar,
           senderDeviceId,
           targetPc: cleanTargetPc,
           taskTag: input.taskTag,
@@ -468,6 +476,10 @@ async function sendTransferCore(
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
+
+  if (cleanSenderAvatar) {
+    transferPayload.senderAvatar = cleanSenderAvatar;
+  }
 
   if (voiceData) {
     transferPayload.voiceNoteData = voiceData;
@@ -789,7 +801,7 @@ export function subscribeMySentReceipts(
         return a.id.localeCompare(b.id);
       });
 
-      onChange(items.slice(0, 5));
+      onChange(items.slice(0, 35));
     },
     () => {
       // Non-fatal: keep UI smooth if rules are still syncing
@@ -808,13 +820,47 @@ export interface SendOfficeReturnInput {
   note: string;
 }
 
+export async function sendOfficeReturnTextMessage(input: {
+  fromPc: TargetPc;
+  recipientRole: OfficeReturnRecipient;
+  note: string;
+}): Promise<string> {
+  const cleanNote = sanitizeNote(input.note);
+  if (!cleanNote) {
+    throw new Error('Type a message first.');
+  }
+  const textFile = new File([cleanNote], 'Office_Message.txt', {
+    type: 'text/plain',
+    lastModified: Date.now(),
+  });
+  return sendOfficeReturnCore(
+    {
+      file: textFile,
+      fromPc: input.fromPc,
+      recipientRole: input.recipientRole,
+      note: cleanNote,
+    },
+    true
+  );
+}
+
 export async function sendOfficeReturnFile(
   input: SendOfficeReturnInput,
   onProgress?: (percent: number) => void
 ): Promise<string> {
-  const validationError = validateSelectedFile(input.file);
-  if (validationError) {
-    throw new Error(validationError);
+  return sendOfficeReturnCore(input, false, onProgress);
+}
+
+async function sendOfficeReturnCore(
+  input: SendOfficeReturnInput,
+  isTextMessage: boolean,
+  onProgress?: (percent: number) => void
+): Promise<string> {
+  if (!isTextMessage) {
+    const validationError = validateSelectedFile(input.file);
+    if (validationError) {
+      throw new Error(validationError);
+    }
   }
   const cloudSizeError = validateCloudFileSize(input.file);
   if (cloudSizeError) {
@@ -824,7 +870,7 @@ export async function sendOfficeReturnFile(
   await ensureSharedOffice();
 
   const cleanFileName = sanitizeFileName(input.file.name);
-  const cleanFileExt = extractSafeExtension(cleanFileName);
+  const cleanFileExt = isTextMessage ? 'txt' : extractSafeExtension(cleanFileName);
   const cleanMimeType = resolveSafeMimeType(cleanFileExt).slice(
     0,
     BLUEPRINT_LIMITS.MIME_TYPE_MAX_LENGTH

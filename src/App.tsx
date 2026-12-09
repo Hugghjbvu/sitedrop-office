@@ -1,12 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { collection, doc, limit, onSnapshot, query, where } from 'firebase/firestore';
+import { DesktopMessengerView } from './components/DesktopMessengerView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FilePreviewModal } from './components/FilePreviewModal';
-import { FromOfficeDrawer } from './components/FromOfficeDrawer';
-import { OfficeInboxView } from './components/OfficeInboxView';
-import { SendToMobileModal } from './components/SendToMobileModal';
-import { StaffUploadView } from './components/StaffUploadView';
-import { TopBar } from './components/TopBar';
+import { MobileMessengerView } from './components/MobileMessengerView';
 import {
   isDirectoryPickerSupported,
   loadPersistedSavedIds,
@@ -41,10 +38,10 @@ import {
   savePcAlertsEnabled,
   unlockAlertAudio,
 } from './lib/pcAlerts';
-import { hasSharedQueryParam } from './lib/shareTarget';
 import {
   isTextOnlyTransfer,
   isVoiceOnlyTransfer,
+  sanitizeSenderAvatar,
   sanitizeTargetPc,
   sanitizeTransferMode,
 } from './lib/validation';
@@ -56,7 +53,6 @@ import {
 import {
   DEFAULT_OFFICE_NAME,
   SHARED_OFFICE_ID,
-  type AppView,
   type FileTransfer,
   type OfficeReturn,
   type SenderRole,
@@ -66,7 +62,6 @@ import {
 const DESKTOP_MEDIA_QUERY = '(min-width: 900px)';
 const RECEIVING_PC_STORAGE_KEY = 'sitedrop_receiving_pc';
 const SENDER_ROLE_STORAGE_KEY = 'sitedrop_sender_role';
-const OFFICE_RETURNS_SEEN_MS_KEY = 'sitedrop_office_returns_seen_ms';
 
 function useIsDesktop(): boolean {
   const [isDesktop, setIsDesktop] = useState<boolean>(() => {
@@ -92,9 +87,6 @@ function matchesReceivingPc(transfer: FileTransfer, receivingPc: TargetPc): bool
 
 function SiteDropWorkspace() {
   const isDesktop = useIsDesktop();
-  const [desktopView, setDesktopView] = useState<AppView>(() =>
-    hasSharedQueryParam() ? 'upload' : 'inbox'
-  );
   const [officeName, setOfficeName] = useState<string>(DEFAULT_OFFICE_NAME);
   const [receivingPc, setReceivingPc] = useState<TargetPc>(() => {
     if (typeof window === 'undefined') return 'All PCs';
@@ -120,9 +112,7 @@ function SiteDropWorkspace() {
     typeof window === 'undefined' ? true : loadPcAlertsEnabled()
   );
 
-  // PC -> Mobile reverse file send (Desktop modal + Mobile drawer)
-  const [sendToMobileOpen, setSendToMobileOpen] = useState(false);
-  const [fromOfficeOpen, setFromOfficeOpen] = useState(false);
+  // PC -> Mobile reverse files & messages (shared live across Desktop & Mobile)
   const [officeReturns, setOfficeReturns] = useState<OfficeReturn[]>([]);
   const [mobileSenderRole, setMobileSenderRole] = useState<SenderRole>(() => {
     if (typeof window === 'undefined') return 'Staff';
@@ -133,16 +123,6 @@ function SiteDropWorkspace() {
       // Ignore storage error
     }
     return 'Staff';
-  });
-  const [lastSeenOfficeReturnMs, setLastSeenOfficeReturnMs] = useState<number>(() => {
-    if (typeof window === 'undefined') return 0;
-    try {
-      const raw = localStorage.getItem(OFFICE_RETURNS_SEEN_MS_KEY);
-      const parsed = raw ? Number(raw) : 0;
-      return Number.isFinite(parsed) ? parsed : 0;
-    } catch {
-      return 0;
-    }
   });
 
   const presenceControllerRef = useRef<{
@@ -194,9 +174,6 @@ function SiteDropWorkspace() {
     localStorage.setItem(RECEIVING_PC_STORAGE_KEY, receivingPc);
     presenceControllerRef.current?.updateReceivingPc(receivingPc);
   }, [receivingPc]);
-
-  // Mobile (<900px) is strictly locked to Staff Upload; Desktop (>=900px) opens directly in Inbox
-  const activeView: AppView = isDesktop ? desktopView : 'upload';
 
   const autoSaveTransferIfEligible = useCallback(async (transfer: FileTransfer) => {
     const target = autoSaveTargetRef.current;
@@ -298,38 +275,16 @@ function SiteDropWorkspace() {
     };
   }, [isDesktop]);
 
-  // Subscribe to PC -> Mobile return files on Mobile
+  // Subscribe to PC -> Mobile return files & messages on both Desktop and Mobile
   useEffect(() => {
-    if (isDesktop) {
-      setFromOfficeOpen(false);
-      return;
-    }
     return subscribeOfficeReturns(setOfficeReturns);
-  }, [isDesktop]);
+  }, []);
 
   const visibleOfficeReturns = useMemo(() => {
     return officeReturns.filter(
       (item) => item.recipientRole === 'All' || item.recipientRole === mobileSenderRole
     );
   }, [officeReturns, mobileSenderRole]);
-
-  const officeReturnUnreadCount = useMemo(() => {
-    return visibleOfficeReturns.filter((item) => {
-      const createdMs = item.createdAt ? item.createdAt.toMillis() : Date.now();
-      return createdMs > lastSeenOfficeReturnMs;
-    }).length;
-  }, [visibleOfficeReturns, lastSeenOfficeReturnMs]);
-
-  const handleOpenFromOffice = useCallback(() => {
-    setFromOfficeOpen(true);
-    const nowMs = Date.now();
-    setLastSeenOfficeReturnMs(nowMs);
-    try {
-      localStorage.setItem(OFFICE_RETURNS_SEEN_MS_KEY, String(nowMs));
-    } catch {
-      // Ignore storage error
-    }
-  }, []);
 
   // Publish live online presence heartbeat every 15s & listen for Direct Wi-Fi P2P transfers on Desktop
   useEffect(() => {
@@ -403,6 +358,7 @@ function SiteDropWorkspace() {
                 ? data.senderRole
                 : 'Staff',
             senderName: String(data.senderName || ''),
+            senderAvatar: sanitizeSenderAvatar(data.senderAvatar),
             fileName: String(data.fileName || 'Untitled file'),
             fileExt: String(data.fileExt || 'bin'),
             mimeType: String(data.mimeType || 'application/octet-stream'),
@@ -612,11 +568,19 @@ function SiteDropWorkspace() {
     setOfficeName(saved);
   }, []);
 
+  if (!isDesktop) {
+    return (
+      <MobileMessengerView
+        officeReturns={visibleOfficeReturns}
+        onSenderRoleChange={setMobileSenderRole}
+      />
+    );
+  }
+
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
-      <TopBar
-        isDesktop={isDesktop}
-        activeView={activeView}
+    <>
+      <DesktopMessengerView
+        officeName={officeName}
         receivingPc={receivingPc}
         onSelectReceivingPc={setReceivingPc}
         autoSaveActive={Boolean(autoSaveTarget)}
@@ -624,56 +588,25 @@ function SiteDropWorkspace() {
         onToggleAutoSave={() => void handleToggleAutoSave()}
         alertsEnabled={alertsEnabled}
         onToggleAlerts={handleToggleAlerts}
-        onOpenSendToMobile={() => setSendToMobileOpen(true)}
-        officeReturnUnreadCount={officeReturnUnreadCount}
-        onOpenFromOffice={handleOpenFromOffice}
-        onSelectView={setDesktopView}
+        transfers={transfers}
+        officeReturns={officeReturns}
+        savedTransferIds={savedTransferIds}
+        autoSaveError={autoSaveError}
+        onDismissAutoSaveError={() => setAutoSaveError(null)}
+        loading={transfersLoading}
+        onRenameOffice={handleRenameOffice}
+        onOpenPreview={(item) => setPreviewTransferId(item.id)}
+        onToggleStatus={handleToggleStatus}
+        onSendReply={handleSendReply}
+        onDeleteTransfer={handleDeleteTransfer}
       />
 
-      <main className="flex-1">
-        {activeView === 'upload' ? (
-          <StaffUploadView onSenderRoleChange={setMobileSenderRole} />
-        ) : (
-          <OfficeInboxView
-            officeName={officeName}
-            receivingPc={receivingPc}
-            transfers={transfers}
-            savedTransferIds={savedTransferIds}
-            autoSaveError={autoSaveError}
-            onDismissAutoSaveError={() => setAutoSaveError(null)}
-            loading={transfersLoading}
-            onRenameOffice={handleRenameOffice}
-            onOpenPreview={(item) => setPreviewTransferId(item.id)}
-            onToggleStatus={handleToggleStatus}
-            onSendReply={handleSendReply}
-            onDeleteTransfer={handleDeleteTransfer}
-          />
-        )}
-      </main>
-
-      {isDesktop && (
-        <>
-          <FilePreviewModal
-            transfer={previewTransfer}
-            onClose={() => setPreviewTransferId(null)}
-            onToggleStatus={handleToggleStatus}
-          />
-          <SendToMobileModal
-            open={sendToMobileOpen}
-            fromPc={receivingPc}
-            onClose={() => setSendToMobileOpen(false)}
-          />
-        </>
-      )}
-
-      {!isDesktop && (
-        <FromOfficeDrawer
-          open={fromOfficeOpen}
-          items={visibleOfficeReturns}
-          onClose={() => setFromOfficeOpen(false)}
-        />
-      )}
-    </div>
+      <FilePreviewModal
+        transfer={previewTransfer}
+        onClose={() => setPreviewTransferId(null)}
+        onToggleStatus={handleToggleStatus}
+      />
+    </>
   );
 }
 

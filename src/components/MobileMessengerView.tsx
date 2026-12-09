@@ -1,0 +1,1458 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from 'react';
+import {
+  AlertTriangle,
+  Camera,
+  Check,
+  CheckCheck,
+  ChevronDown,
+  Cloud,
+  Download,
+  FolderDown,
+  Image as ImageIcon,
+  Loader2,
+  Mail,
+  Mic,
+  Paperclip,
+  Play,
+  Printer,
+  Send,
+  Square,
+  Wifi,
+  X,
+} from 'lucide-react';
+import { createChatThumbDataUrl, loadLocalSentItems, saveLocalSentItem } from '../lib/localSentStore';
+import {
+  downloadOfficeReturnBlob,
+  sendFileTransfer,
+  sendTextMessageTransfer,
+  sendVoiceNoteTransfer,
+  subscribeMySentReceipts,
+  type UploadProgress,
+} from '../lib/officeStore';
+import { loadUserProfile, saveUserProfile } from '../lib/profileStore';
+import {
+  clearSharedQueryParam,
+  consumeSharedFiles,
+  hasSharedQueryParam,
+} from '../lib/shareTarget';
+import {
+  DOCUMENT_INPUT_ACCEPT,
+  IMAGE_INPUT_ACCEPT,
+  formatFileSize,
+  formatRelativeTime,
+  getFileCategory,
+  getOrCreateSenderDeviceId,
+  isPreviewableInBrowser,
+  isTextOnlyTransfer,
+  sanitizeTargetPc,
+  validateSelectedFile,
+} from '../lib/validation';
+import {
+  base64AudioToBlob,
+  formatVoiceDuration,
+  isVoiceRecordingSupported,
+  startVoiceNoteRecording,
+  type ActiveVoiceRecorder,
+} from '../lib/voiceNote';
+import {
+  DirectWifiPreconnector,
+  filterMatchingPeers,
+  subscribeOnlineOfficePeers,
+  type OnlineOfficePeer,
+  type WifiLinkStatus,
+} from '../lib/webrtcP2P';
+import {
+  BLUEPRINT_LIMITS,
+  TARGET_PCS,
+  TASK_TAGS,
+  type LocalSentItem,
+  type OfficeReturn,
+  type SenderRole,
+  type SentReceipt,
+  type TargetPc,
+  type TaskTag,
+  type TransferMode,
+  type UserProfile,
+  type VoiceNoteAttachment,
+} from '../types';
+import { FileTypeIcon } from './FileTypeIcon';
+import { ProfileModal } from './ProfileModal';
+import { PWAInstallButton } from './PWAInstallButton';
+import { TransferImageThumb } from './TransferImageThumb';
+import { UserAvatar } from './UserAvatar';
+import { VoiceNotePlayer } from './VoiceNotePlayer';
+
+const TARGET_PC_STORAGE_KEY = 'sitedrop_target_pc';
+
+interface SelectedFileItem {
+  id: string;
+  file: File;
+  previewUrl: string | null;
+}
+
+interface BatchProgress {
+  currentIndex: number;
+  total: number;
+  fileProgress: UploadProgress | null;
+}
+
+interface MobileMessengerViewProps {
+  officeReturns: OfficeReturn[];
+  onSenderRoleChange?: (role: SenderRole) => void;
+}
+
+type TimelineEntry =
+  | {
+      kind: 'outgoing';
+      id: string;
+      createdAtMs: number;
+      fileName: string;
+      fileExt: string;
+      fileSize: number;
+      note: string;
+      taskTag: TaskTag;
+      targetPc: TargetPc;
+      transferMode: TransferMode;
+      status: 'pending' | 'done';
+      pcReply: string;
+      isTextOnly: boolean;
+      isVoiceOnly: boolean;
+      imageThumbDataUrl?: string;
+      voiceNoteData?: string;
+      voiceNoteMimeType?: string;
+      voiceNoteDurationSec?: number;
+    }
+  | {
+      kind: 'incoming';
+      id: string;
+      createdAtMs: number;
+      item: OfficeReturn;
+    };
+
+function createSelectedFileItem(file: File): SelectedFileItem {
+  const ext = file.name.split('.').pop()?.toLowerCase() || '';
+  const previewUrl =
+    getFileCategory(ext) === 'Image' && ext !== 'heic' ? URL.createObjectURL(file) : null;
+  return {
+    id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    file,
+    previewUrl,
+  };
+}
+
+function revokePreview(item: SelectedFileItem) {
+  if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+}
+
+function isSameFile(a: File, b: File): boolean {
+  return a.name === b.name && a.size === b.size && a.lastModified === b.lastModified;
+}
+
+function TaskMiniIcon({ tag }: { tag: TaskTag }) {
+  if (tag === 'Print') return <Printer className="w-3 h-3 shrink-0" />;
+  if (tag === 'Email') return <Mail className="w-3 h-3 shrink-0" />;
+  return <FolderDown className="w-3 h-3 shrink-0" />;
+}
+
+export function MobileMessengerView({
+  officeReturns,
+  onSenderRoleChange,
+}: MobileMessengerViewProps) {
+  const [profile, setProfile] = useState<UserProfile>(() => loadUserProfile());
+  const [profileOpen, setProfileOpen] = useState(false);
+
+  const [targetPc, setTargetPc] = useState<TargetPc>(() => {
+    try {
+      return sanitizeTargetPc(localStorage.getItem(TARGET_PC_STORAGE_KEY));
+    } catch {
+      return 'All PCs';
+    }
+  });
+  const [pcMenuOpen, setPcMenuOpen] = useState(false);
+
+  const [taskTag, setTaskTag] = useState<TaskTag>('Print');
+  const [urgent, setUrgent] = useState(false);
+  const [note, setNote] = useState('');
+  const [selectedItems, setSelectedItems] = useState<SelectedFileItem[]>([]);
+  const [submitting, setSubmitting] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<BatchProgress | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Live Direct Wi-Fi status
+  const [onlinePeers, setOnlinePeers] = useState<OnlineOfficePeer[]>([]);
+  const [presenceLoaded, setPresenceLoaded] = useState(false);
+  const [wifiStatus, setWifiStatus] = useState<WifiLinkStatus>('checking');
+
+  // Voice recording state
+  const voiceSupported = useMemo(() => isVoiceRecordingSupported(), []);
+  const [recording, setRecording] = useState(false);
+  const [recordingSec, setRecordingSec] = useState(0);
+  const [voiceNote, setVoiceNote] = useState<VoiceNoteAttachment | null>(null);
+  const [previewingVoice, setPreviewingVoice] = useState(false);
+
+  // Chat history state (local sent items + live Firestore status receipts)
+  const [localSentItems, setLocalSentItems] = useState<LocalSentItem[]>(() =>
+    loadLocalSentItems()
+  );
+  const [sentReceipts, setSentReceipts] = useState<SentReceipt[]>([]);
+  const [downloadingReturnId, setDownloadingReturnId] = useState<string | null>(null);
+  const [imageViewer, setImageViewer] = useState<{ name: string; url: string; blobUrl?: boolean } | null>(
+    null
+  );
+
+  const docInputRef = useRef<HTMLInputElement | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const preconnectorRef = useRef<DirectWifiPreconnector | null>(null);
+  const selectedItemsRef = useRef<SelectedFileItem[]>(selectedItems);
+  const recorderRef = useRef<ActiveVoiceRecorder | null>(null);
+  const voiceAudioRef = useRef<HTMLAudioElement | null>(null);
+  const voiceAudioUrlRef = useRef<string | null>(null);
+  const feedEndRef = useRef<HTMLDivElement | null>(null);
+  const pcMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    selectedItemsRef.current = selectedItems;
+  }, [selectedItems]);
+
+  useEffect(() => {
+    onSenderRoleChange?.(profile.role);
+  }, [profile.role, onSenderRoleChange]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(TARGET_PC_STORAGE_KEY, targetPc);
+    } catch {
+      // Ignore storage error
+    }
+  }, [targetPc]);
+
+  // Close Target PC dropdown on outside tap
+  useEffect(() => {
+    if (!pcMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (pcMenuRef.current && !pcMenuRef.current.contains(e.target as Node)) {
+        setPcMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, [pcMenuOpen]);
+
+  const stopVoicePreview = useCallback(() => {
+    if (voiceAudioRef.current) {
+      voiceAudioRef.current.pause();
+      voiceAudioRef.current = null;
+    }
+    if (voiceAudioUrlRef.current) {
+      URL.revokeObjectURL(voiceAudioUrlRef.current);
+      voiceAudioUrlRef.current = null;
+    }
+    setPreviewingVoice(false);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      for (const item of selectedItemsRef.current) revokePreview(item);
+      recorderRef.current?.cancel();
+      recorderRef.current = null;
+      stopVoicePreview();
+    };
+  }, [stopVoicePreview]);
+
+  // Direct Wi-Fi background preconnector
+  useEffect(() => {
+    const pool = new DirectWifiPreconnector(setWifiStatus);
+    preconnectorRef.current = pool;
+    return () => {
+      preconnectorRef.current = null;
+      pool.destroy();
+    };
+  }, []);
+
+  useEffect(() => {
+    return subscribeOnlineOfficePeers((peers, loaded) => {
+      setOnlinePeers(peers);
+      setPresenceLoaded(loaded);
+    });
+  }, []);
+
+  const matchingPeers = useMemo(
+    () => filterMatchingPeers(onlinePeers, targetPc),
+    [onlinePeers, targetPc]
+  );
+
+  useEffect(() => {
+    preconnectorRef.current?.syncTargetPeers(matchingPeers, presenceLoaded);
+  }, [matchingPeers, presenceLoaded]);
+
+  // Subscribe to this device's live sent status & PC replies
+  useEffect(() => {
+    const deviceId = getOrCreateSenderDeviceId();
+    return subscribeMySentReceipts(deviceId, setSentReceipts);
+  }, []);
+
+  const appendFiles = useCallback((incomingFiles: File[]) => {
+    if (incomingFiles.length === 0) return;
+    setErrorMsg(null);
+    const valid: File[] = [];
+    const errs: string[] = [];
+
+    for (const file of incomingFiles) {
+      const err = validateSelectedFile(file);
+      if (err) errs.push(`${file.name}: ${err}`);
+      else valid.push(file);
+    }
+
+    if (valid.length > 0) {
+      setSelectedItems((prev) => {
+        const next = [...prev];
+        for (const f of valid) {
+          if (!next.some((item) => isSameFile(item.file, f))) {
+            next.push(createSelectedFileItem(f));
+          }
+        }
+        return next;
+      });
+    }
+
+    if (errs.length === 1) setErrorMsg(errs[0]);
+    else if (errs.length > 1) setErrorMsg(`${errs.length} files skipped. ${errs[0]}`);
+  }, []);
+
+  // Consume Android Share Target files (?shared=1) into composer tray
+  useEffect(() => {
+    if (!hasSharedQueryParam()) return;
+    let cancelled = false;
+    clearSharedQueryParam();
+    void consumeSharedFiles().then((shared) => {
+      if (!cancelled && shared.length > 0) {
+        appendFiles(shared);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [appendFiles]);
+
+  // Build unified chronological WhatsApp timeline
+  const timeline = useMemo<TimelineEntry[]>(() => {
+    const localById = new Map(localSentItems.map((item) => [item.id, item]));
+    const receiptById = new Map(sentReceipts.map((r) => [r.transferId || r.id, r]));
+    const allSentIds = new Set<string>([...localById.keys(), ...receiptById.keys()]);
+
+    const entries: TimelineEntry[] = [];
+
+    for (const id of allSentIds) {
+      const local = localById.get(id);
+      const receipt = receiptById.get(id);
+      const createdAtMs =
+        local?.createdAtMs ?? (receipt?.createdAt ? receipt.createdAt.toMillis() : Date.now());
+      const fileName = local?.fileName || receipt?.fileName || 'Item';
+      const fileExt =
+        local?.fileExt ||
+        (fileName.includes('.') ? fileName.split('.').pop()?.toLowerCase() || 'txt' : 'txt');
+
+      entries.push({
+        kind: 'outgoing',
+        id,
+        createdAtMs,
+        fileName,
+        fileExt,
+        fileSize: local?.fileSize ?? 0,
+        note: local?.note ?? '',
+        taskTag: local?.taskTag ?? receipt?.taskTag ?? 'Print',
+        targetPc: local?.targetPc ?? receipt?.targetPc ?? 'All PCs',
+        transferMode: local?.transferMode ?? receipt?.transferMode ?? 'cloud',
+        status: receipt?.status ?? 'pending',
+        pcReply: receipt?.pcReply ?? '',
+        isTextOnly: local?.isTextOnly ?? (!local && !fileName.includes('.')),
+        isVoiceOnly: local?.isVoiceOnly ?? false,
+        imageThumbDataUrl: local?.imageThumbDataUrl,
+        voiceNoteData: local?.voiceNoteData,
+        voiceNoteMimeType: local?.voiceNoteMimeType,
+        voiceNoteDurationSec: local?.voiceNoteDurationSec,
+      });
+    }
+
+    for (const ret of officeReturns) {
+      entries.push({
+        kind: 'incoming',
+        id: `ret_${ret.id}`,
+        createdAtMs: ret.createdAt ? ret.createdAt.toMillis() : Date.now(),
+        item: ret,
+      });
+    }
+
+    entries.sort((a, b) => a.createdAtMs - b.createdAtMs);
+    return entries;
+  }, [localSentItems, sentReceipts, officeReturns]);
+
+  // Scroll to bottom when new chat messages arrive
+  useEffect(() => {
+    feedEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [timeline.length]);
+
+  const handleSaveProfile = (next: UserProfile) => {
+    const saved = saveUserProfile(next);
+    setProfile(saved);
+  };
+
+  const handleFilePick = (e: ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    appendFiles(files);
+    e.target.value = '';
+  };
+
+  const handleCameraCapture = (e: ChangeEvent<HTMLInputElement>) => {
+    const captured = e.target.files ? Array.from(e.target.files) : [];
+    if (captured.length > 0) {
+      const normalized = captured.map((rawFile) => {
+        const hasExt = rawFile.name.includes('.');
+        const alreadyInQueue = selectedItemsRef.current.some(
+          (item) => item.file.name === rawFile.name
+        );
+        if (!hasExt || alreadyInQueue || /^image\.(jpg|jpeg|png)$/i.test(rawFile.name)) {
+          const ext = rawFile.type === 'image/png' ? 'png' : 'jpg';
+          const stamp = new Date().toTimeString().slice(0, 8).replace(/:/g, '');
+          return new File([rawFile], `Photo_${stamp}.${ext}`, {
+            type: rawFile.type || 'image/jpeg',
+            lastModified: Date.now(),
+          });
+        }
+        return rawFile;
+      });
+      appendFiles(normalized);
+    }
+    e.target.value = '';
+  };
+
+  const removeFileById = (id: string) => {
+    setSelectedItems((prev) => {
+      const target = prev.find((item) => item.id === id);
+      if (target) revokePreview(target);
+      return prev.filter((item) => item.id !== id);
+    });
+  };
+
+  const handleStartVoiceRecord = async () => {
+    if (recording || submitting) return;
+    stopVoicePreview();
+    setErrorMsg(null);
+    try {
+      const active = await startVoiceNoteRecording({
+        onTick: (sec) => setRecordingSec(sec),
+        onAutoComplete: (attachment, err) => {
+          recorderRef.current = null;
+          setRecording(false);
+          if (err) setErrorMsg(err);
+          else if (attachment) setVoiceNote(attachment);
+        },
+      });
+      recorderRef.current = active;
+      setRecordingSec(0);
+      setRecording(true);
+    } catch (err) {
+      setRecording(false);
+      setErrorMsg(
+        err instanceof DOMException && err.name === 'NotAllowedError'
+          ? 'Allow microphone access to record a voice note.'
+          : err instanceof Error
+            ? err.message
+            : 'Could not start voice recording.'
+      );
+    }
+  };
+
+  const handleStopVoiceRecord = async () => {
+    const active = recorderRef.current;
+    if (!active) return;
+    recorderRef.current = null;
+    setRecording(false);
+    const attachment = await active.stop();
+    if (attachment) setVoiceNote(attachment);
+  };
+
+  const handleCancelVoiceRecord = () => {
+    const active = recorderRef.current;
+    recorderRef.current = null;
+    setRecording(false);
+    setRecordingSec(0);
+    active?.cancel();
+  };
+
+  const handleToggleVoicePreview = () => {
+    if (!voiceNote) return;
+    if (previewingVoice) {
+      stopVoicePreview();
+      return;
+    }
+    const blob = base64AudioToBlob(voiceNote.data, voiceNote.mimeType);
+    const url = URL.createObjectURL(blob);
+    const audio = new Audio(url);
+    voiceAudioRef.current = audio;
+    voiceAudioUrlRef.current = url;
+    audio.onended = () => stopVoicePreview();
+    audio.onerror = () => stopVoicePreview();
+    setPreviewingVoice(true);
+    void audio.play().catch(() => stopVoicePreview());
+  };
+
+  const buildFinalNote = (rawNote: string, isUrgentFlag: boolean): string => {
+    const trimmed = rawNote.trim();
+    if (!isUrgentFlag) return trimmed;
+    if (trimmed.toLowerCase().includes('urgent')) return trimmed;
+    return trimmed
+      ? `Urgent · ${trimmed}`.slice(0, BLUEPRINT_LIMITS.NOTE_MAX_LENGTH)
+      : 'Urgent';
+  };
+
+  const hasSendablePayload =
+    selectedItems.length > 0 || note.trim().length > 0 || Boolean(voiceNote);
+
+  const handleSend = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (submitting || recording || !hasSendablePayload) return;
+
+    stopVoicePreview();
+    const rawNote = note.trim();
+    const finalNote = buildFinalNote(rawNote, urgent);
+    const sentTag = taskTag;
+    const sentTarget = targetPc;
+
+    setSubmitting(true);
+    setErrorMsg(null);
+
+    // 1. Standalone Voice Note
+    if (selectedItems.length === 0 && !rawNote && voiceNote) {
+      setBatchProgress({ currentIndex: 1, total: 1, fileProgress: null });
+      try {
+        const result = await sendVoiceNoteTransfer(
+          {
+            voiceNote,
+            note: finalNote,
+            senderRole: profile.role,
+            senderName: profile.name,
+            senderAvatar: profile.avatar,
+            targetPc: sentTarget,
+            taskTag: sentTag,
+            knownPeers: matchingPeers,
+            preconnector: preconnectorRef.current,
+          },
+          (progress) => setBatchProgress({ currentIndex: 1, total: 1, fileProgress: progress })
+        );
+
+        const nextLocal = saveLocalSentItem({
+          id: result.transferId,
+          fileName: `Voice Note (${formatVoiceDuration(voiceNote.durationSec)})`,
+          fileExt: 'webm',
+          fileSize: 0,
+          note: finalNote,
+          taskTag: sentTag,
+          targetPc: sentTarget,
+          transferMode: result.mode,
+          isVoiceOnly: true,
+          voiceNoteData: voiceNote.data,
+          voiceNoteMimeType: voiceNote.mimeType,
+          voiceNoteDurationSec: voiceNote.durationSec,
+          createdAtMs: Date.now(),
+        });
+        setLocalSentItems(nextLocal);
+        setVoiceNote(null);
+        setUrgent(false);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Could not send voice note.');
+      } finally {
+        setSubmitting(false);
+        setBatchProgress(null);
+      }
+      return;
+    }
+
+    // 2. Quick Text Message (with optional voice note)
+    if (selectedItems.length === 0 && rawNote) {
+      setBatchProgress({ currentIndex: 1, total: 1, fileProgress: null });
+      try {
+        const result = await sendTextMessageTransfer(
+          {
+            note: finalNote,
+            senderRole: profile.role,
+            senderName: profile.name,
+            senderAvatar: profile.avatar,
+            targetPc: sentTarget,
+            taskTag: sentTag,
+            voiceNote,
+            knownPeers: matchingPeers,
+            preconnector: preconnectorRef.current,
+          },
+          (progress) => setBatchProgress({ currentIndex: 1, total: 1, fileProgress: progress })
+        );
+
+        const nextLocal = saveLocalSentItem({
+          id: result.transferId,
+          fileName: finalNote,
+          fileExt: 'txt',
+          fileSize: 0,
+          note: finalNote,
+          taskTag: sentTag,
+          targetPc: sentTarget,
+          transferMode: result.mode,
+          isTextOnly: true,
+          voiceNoteData: voiceNote?.data,
+          voiceNoteMimeType: voiceNote?.mimeType,
+          voiceNoteDurationSec: voiceNote?.durationSec,
+          createdAtMs: Date.now(),
+        });
+        setLocalSentItems(nextLocal);
+        setNote('');
+        setVoiceNote(null);
+        setUrgent(false);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Could not send message.');
+      } finally {
+        setSubmitting(false);
+        setBatchProgress(null);
+      }
+      return;
+    }
+
+    // 3. One or more files (uncompressed original bytes, Direct Wi-Fi or Cloud fallback)
+    const queue = [...selectedItems];
+    const total = queue.length;
+    const completedIds = new Set<string>();
+
+    try {
+      for (let i = 0; i < queue.length; i++) {
+        const item = queue[i];
+        setBatchProgress({ currentIndex: i + 1, total, fileProgress: null });
+
+        const itemVoice = i === 0 ? voiceNote : null;
+        const result = await sendFileTransfer(
+          {
+            file: item.file,
+            senderRole: profile.role,
+            senderName: profile.name,
+            senderAvatar: profile.avatar,
+            targetPc: sentTarget,
+            taskTag: sentTag,
+            note: finalNote,
+            voiceNote: itemVoice,
+            knownPeers: matchingPeers,
+            preconnector: preconnectorRef.current,
+          },
+          (progress) => setBatchProgress({ currentIndex: i + 1, total, fileProgress: progress })
+        );
+
+        const thumb = await createChatThumbDataUrl(item.file);
+        const ext = item.file.name.split('.').pop()?.toLowerCase() || 'file';
+        const nextLocal = saveLocalSentItem({
+          id: result.transferId,
+          fileName: item.file.name,
+          fileExt: ext,
+          fileSize: item.file.size,
+          note: i === 0 ? finalNote : '',
+          taskTag: sentTag,
+          targetPc: sentTarget,
+          transferMode: result.mode,
+          imageThumbDataUrl: thumb,
+          voiceNoteData: itemVoice?.data,
+          voiceNoteMimeType: itemVoice?.mimeType,
+          voiceNoteDurationSec: itemVoice?.durationSec,
+          createdAtMs: Date.now() + i,
+        });
+        setLocalSentItems(nextLocal);
+        completedIds.add(item.id);
+      }
+
+      for (const item of queue) revokePreview(item);
+      setSelectedItems([]);
+      setNote('');
+      setVoiceNote(null);
+      setUrgent(false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not send file.';
+      if (completedIds.size > 0) {
+        setSelectedItems((prev) => {
+          for (const item of prev) {
+            if (completedIds.has(item.id)) revokePreview(item);
+          }
+          return prev.filter((item) => !completedIds.has(item.id));
+        });
+        setErrorMsg(`Sent ${completedIds.size} of ${total} files. ${msg}`);
+      } else {
+        setErrorMsg(msg);
+      }
+    } finally {
+      setSubmitting(false);
+      setBatchProgress(null);
+    }
+  };
+
+  const handleDownloadReturn = async (ret: OfficeReturn) => {
+    setErrorMsg(null);
+    setDownloadingReturnId(ret.id);
+    try {
+      const blob = await downloadOfficeReturnBlob(ret);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = ret.fileName;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not download file from office.');
+    } finally {
+      setDownloadingReturnId(null);
+    }
+  };
+
+  const handlePreviewReturn = async (ret: OfficeReturn) => {
+    setErrorMsg(null);
+    setDownloadingReturnId(ret.id);
+    try {
+      const blob = await downloadOfficeReturnBlob(ret);
+      const url = URL.createObjectURL(blob);
+      setImageViewer((prev) => {
+        if (prev?.blobUrl) URL.revokeObjectURL(prev.url);
+        return { name: ret.fileName, url, blobUrl: true };
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not open preview.');
+    } finally {
+      setDownloadingReturnId(null);
+    }
+  };
+
+  const closeViewer = () => {
+    if (imageViewer?.blobUrl) URL.revokeObjectURL(imageViewer.url);
+    setImageViewer(null);
+  };
+
+  const overallPercent = useMemo(() => {
+    if (!batchProgress) return 0;
+    const pct = batchProgress.fileProgress?.percent ?? 0;
+    if (batchProgress.total <= 1) return pct;
+    return Math.min(100, Math.round((((batchProgress.currentIndex - 1) + pct / 100) / batchProgress.total) * 100));
+  }, [batchProgress]);
+
+  const displayName = profile.name.trim() || profile.role;
+
+  return (
+    <div className="h-[100dvh] w-full flex flex-col bg-[#edf1f5] overflow-hidden">
+      {/* 1. WhatsApp-style Mobile Top Header */}
+      <header className="h-14 shrink-0 bg-white border-b border-slate-200 px-3 flex items-center justify-between gap-2 z-30">
+        {/* Left: Target PC selector dropdown + live Wi-Fi/Cloud status */}
+        <div ref={pcMenuRef} className="relative min-w-0">
+          <button
+            type="button"
+            onClick={() => setPcMenuOpen((v) => !v)}
+            aria-expanded={pcMenuOpen}
+            aria-label="Select target office PC"
+            className="flex items-center gap-2.5 min-h-[44px] pr-2 py-1 rounded-xl hover:bg-slate-50 transition-colors cursor-pointer text-left max-w-[210px]"
+          >
+            <div className="relative shrink-0">
+              <img
+                src="./icon.svg"
+                alt=""
+                aria-hidden="true"
+                className="w-9 h-9 rounded-full bg-slate-900 p-1.5"
+              />
+              <span
+                aria-hidden="true"
+                className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-white ${
+                  wifiStatus === 'connected'
+                    ? 'bg-emerald-500'
+                    : wifiStatus === 'checking'
+                      ? 'bg-slate-300'
+                      : 'bg-sky-500'
+                }`}
+              />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1">
+                <span className="font-display text-sm font-bold text-slate-900 truncate">
+                  {targetPc}
+                </span>
+                <ChevronDown className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              </div>
+              <p
+                className={`text-[11px] font-medium leading-tight truncate ${
+                  wifiStatus === 'connected' ? 'text-emerald-600' : 'text-slate-500'
+                }`}
+              >
+                {wifiStatus === 'connected'
+                  ? 'Direct Wi-Fi'
+                  : wifiStatus === 'checking'
+                    ? 'Checking...'
+                    : 'Cloud'}
+              </p>
+            </div>
+          </button>
+
+          {pcMenuOpen && (
+            <div
+              role="menu"
+              className="absolute left-0 top-full mt-1.5 w-48 bg-white border border-slate-200 rounded-xl shadow-lg py-1 z-40"
+            >
+              <p className="px-3 py-1 text-[11px] font-semibold text-slate-400">
+                Send To Office PC
+              </p>
+              {TARGET_PCS.map((pc) => {
+                const active = targetPc === pc;
+                return (
+                  <button
+                    key={pc}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={active}
+                    onClick={() => {
+                      setTargetPc(pc);
+                      setPcMenuOpen(false);
+                    }}
+                    className={`w-full px-3 py-2.5 text-left text-sm flex items-center justify-between cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-slate-900 text-white font-semibold'
+                        : 'text-slate-800 hover:bg-slate-50 font-medium'
+                    }`}
+                  >
+                    <span>{pc}</span>
+                    {active && <Check className="w-4 h-4 shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Right: PWA Install (if available) + Profile Avatar & Name */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <PWAInstallButton />
+          <button
+            type="button"
+            onClick={() => setProfileOpen(true)}
+            aria-label="Edit profile"
+            className="min-h-[44px] pl-2 pr-1 py-1 rounded-full hover:bg-slate-100 transition-colors inline-flex items-center gap-2 cursor-pointer max-w-[155px]"
+          >
+            <div className="text-right min-w-0">
+              <p className="text-xs font-semibold text-slate-900 truncate leading-tight">
+                {displayName}
+              </p>
+              <p className="text-[10px] text-slate-500 leading-tight truncate">{profile.role}</p>
+            </div>
+            <UserAvatar
+              name={profile.name}
+              role={profile.role}
+              avatarUrl={profile.avatar}
+              size="sm"
+            />
+          </button>
+        </div>
+      </header>
+
+      {/* Error Banner */}
+      {errorMsg && (
+        <div
+          role="alert"
+          className="shrink-0 mx-3 mt-2 px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 flex items-center justify-between gap-2"
+        >
+          <span className="min-w-0 break-words">{errorMsg}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMsg(null)}
+            aria-label="Dismiss error"
+            className="p-1 text-red-500 hover:text-red-800 cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* 2. Chat Feed (Middle) */}
+      <div className="flex-1 overflow-y-auto px-3 py-3 space-y-2.5">
+        {timeline.length === 0 ? (
+          <div className="h-full flex flex-col items-center justify-center text-center px-6 py-10">
+            <div className="w-12 h-12 rounded-2xl bg-white border border-slate-200 flex items-center justify-center mb-3 shadow-xs">
+              <img src="./icon.svg" alt="" className="w-7 h-7" />
+            </div>
+            <p className="font-display text-sm font-bold text-slate-900">
+              Ready to send to {targetPc}
+            </p>
+            <p className="text-xs text-slate-500 mt-1 max-w-[260px] leading-relaxed">
+              Share photos, PDF, Excel, Word, PowerPoint, quick notes, or voice instructions below.
+            </p>
+          </div>
+        ) : (
+          timeline.map((entry) => {
+            const time = formatRelativeTime(new Date(entry.createdAtMs));
+
+            if (entry.kind === 'incoming') {
+              const ret = entry.item;
+              const isText = isTextOnlyTransfer(ret);
+              const isImg =
+                getFileCategory(ret.fileExt) === 'Image' && ret.fileExt.toLowerCase() !== 'heic';
+              const isPdf = ret.fileExt.toLowerCase() === 'pdf';
+              const isBusy = downloadingReturnId === ret.id;
+
+              return (
+                <div key={entry.id} className="flex items-end gap-2 max-w-[88%]">
+                  <UserAvatar name={ret.fromPc} role="Office" size="xs" />
+                  <div className="bg-white border border-slate-200/90 text-slate-900 rounded-2xl rounded-bl-sm px-3 py-2.5 shadow-2xs space-y-2 min-w-0">
+                    <div className="flex items-center justify-between gap-3 text-[11px]">
+                      <span className="font-semibold text-orange-700">
+                        {ret.fromPc === 'All PCs' ? 'Office PC' : `${ret.fromPc} · Office`}
+                      </span>
+                      <span className="text-slate-400 font-mono tabular-nums">{time.clock}</span>
+                    </div>
+
+                    {isText ? (
+                      <p className="text-sm text-slate-900 whitespace-pre-wrap break-words leading-snug">
+                        {ret.note || ret.fileName}
+                      </p>
+                    ) : (
+                      <>
+                        {isImg ? (
+                          <TransferImageThumb
+                            officeReturn={ret}
+                            onClick={() => void handlePreviewReturn(ret)}
+                          />
+                        ) : null}
+
+                        <div className="flex items-center gap-2.5 bg-slate-50 border border-slate-200/80 rounded-xl p-2">
+                          <FileTypeIcon ext={ret.fileExt} size="sm" />
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-semibold text-slate-900 truncate">
+                              {ret.fileName}
+                            </p>
+                            <p className="text-[11px] text-slate-500 font-mono tabular-nums">
+                              {getFileCategory(ret.fileExt)} · {formatFileSize(ret.fileSize)}
+                            </p>
+                          </div>
+                        </div>
+
+                        {ret.note && (
+                          <p className="text-sm text-slate-800 whitespace-pre-wrap break-words leading-snug">
+                            {ret.note}
+                          </p>
+                        )}
+
+                        <div className="flex items-center gap-1.5 pt-0.5">
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleDownloadReturn(ret)}
+                            className="min-h-[36px] flex-1 px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            {isBusy ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Download className="w-3.5 h-3.5" />
+                            )}
+                            <span>Download</span>
+                          </button>
+                          {(isPdf || isImg) && isPreviewableInBrowser(ret.fileExt) && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handlePreviewReturn(ret)}
+                              className="min-h-[36px] px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-lg cursor-pointer disabled:opacity-50"
+                            >
+                              View
+                            </button>
+                          )}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </div>
+              );
+            }
+
+            // Outgoing message (Right side)
+            const isUrgentMsg = entry.note.toLowerCase().includes('urgent');
+            const isDone = entry.status === 'done';
+
+            return (
+              <div key={entry.id} className="space-y-1.5">
+                <div className="flex justify-end">
+                  <div
+                    className={`max-w-[85%] rounded-2xl rounded-br-sm px-3 py-2.5 shadow-2xs space-y-2 ${
+                      isUrgentMsg
+                        ? 'bg-slate-900 text-white ring-1 ring-red-500/80'
+                        : 'bg-slate-900 text-white'
+                    }`}
+                  >
+                    {/* Image thumbnail preview */}
+                    {entry.imageThumbDataUrl && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setImageViewer({
+                            name: entry.fileName,
+                            url: entry.imageThumbDataUrl!,
+                          })
+                        }
+                        className="block w-full overflow-hidden rounded-xl bg-slate-800 cursor-pointer"
+                      >
+                        <img
+                          src={entry.imageThumbDataUrl}
+                          alt={entry.fileName}
+                          referrerPolicy="no-referrer"
+                          className="w-full max-h-[210px] object-cover"
+                        />
+                      </button>
+                    )}
+
+                    {/* Document card for non-text, non-voice, non-image-preview files */}
+                    {!entry.isTextOnly && !entry.isVoiceOnly && !entry.imageThumbDataUrl && (
+                      <div className="flex items-center gap-2.5 bg-white/10 rounded-xl p-2">
+                        <FileTypeIcon ext={entry.fileExt} size="sm" />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-semibold text-white truncate">
+                            {entry.fileName}
+                          </p>
+                          {entry.fileSize > 0 && (
+                            <p className="text-[11px] text-slate-300 font-mono tabular-nums">
+                              {getFileCategory(entry.fileExt)} · {formatFileSize(entry.fileSize)}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Inline voice note player */}
+                    {entry.voiceNoteData && (
+                      <VoiceNotePlayer
+                        base64Data={entry.voiceNoteData}
+                        mimeType={entry.voiceNoteMimeType}
+                        durationSec={entry.voiceNoteDurationSec}
+                        variant="outgoing"
+                      />
+                    )}
+
+                    {/* Text / Note body */}
+                    {entry.isTextOnly ? (
+                      <p className="text-sm text-white whitespace-pre-wrap break-words leading-snug">
+                        {entry.note || entry.fileName}
+                      </p>
+                    ) : entry.note ? (
+                      <p className="text-xs text-slate-200 whitespace-pre-wrap break-words leading-snug">
+                        {entry.note}
+                      </p>
+                    ) : null}
+
+                    {/* Compact WhatsApp-style footer: Task · Urgent · Transport · Time · Checkmarks */}
+                    <div className="flex items-center justify-between gap-3 pt-0.5 text-[10px] text-slate-300">
+                      <div className="flex items-center gap-1.5 min-w-0 truncate">
+                        <span className="inline-flex items-center gap-1 font-medium text-amber-300">
+                          <TaskMiniIcon tag={entry.taskTag} />
+                          <span>{entry.taskTag}</span>
+                        </span>
+                        {isUrgentMsg && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-bold text-red-400">Urgent</span>
+                          </>
+                        )}
+                        <span aria-hidden="true">·</span>
+                        <span className="inline-flex items-center gap-0.5 text-slate-400">
+                          {entry.transferMode === 'wifi' ? (
+                            <Wifi className="w-2.5 h-2.5 text-emerald-400" />
+                          ) : (
+                            <Cloud className="w-2.5 h-2.5 text-sky-400" />
+                          )}
+                          <span className="truncate">{entry.targetPc}</span>
+                        </span>
+                      </div>
+
+                      <div className="inline-flex items-center gap-1 shrink-0 font-mono tabular-nums">
+                        <span>{time.clock}</span>
+                        {isDone ? (
+                          <CheckCheck
+                            aria-label="Done"
+                            className="w-3.5 h-3.5 text-emerald-400 shrink-0"
+                          />
+                        ) : (
+                          <Check
+                            aria-label="Pending"
+                            className="w-3.5 h-3.5 text-slate-400 shrink-0"
+                          />
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Left-aligned Office PC Quick Reply bubble referencing this item */}
+                {entry.pcReply && (
+                  <div className="flex items-end gap-2 max-w-[85%]">
+                    <UserAvatar name={entry.targetPc} role="Office" size="xs" />
+                    <div className="bg-white border border-slate-200/90 text-slate-900 rounded-2xl rounded-bl-sm px-3 py-2 shadow-2xs space-y-1 min-w-0">
+                      <p className="text-[11px] text-slate-500 truncate bg-slate-50 rounded-md px-2 py-0.5">
+                        Re: {entry.fileName}
+                      </p>
+                      <p className="text-sm text-slate-900 font-medium break-words">
+                        {entry.pcReply}
+                      </p>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
+        <div ref={feedEndRef} />
+      </div>
+
+      {/* 3. Bottom WhatsApp-style Composer */}
+      <div className="shrink-0 bg-white border-t border-slate-200">
+        {/* Upload Progress Bar */}
+        {submitting && batchProgress && (
+          <div className="px-3 pt-2 pb-1 space-y-1" aria-live="polite">
+            <div className="flex items-center justify-between text-[11px] text-slate-600 font-mono tabular-nums">
+              <span className="font-sans font-medium truncate">
+                {batchProgress.fileProgress?.mode === 'wifi'
+                  ? batchProgress.total > 1
+                    ? `Sending ${batchProgress.currentIndex} of ${batchProgress.total} · Direct Wi-Fi`
+                    : 'Direct Wi-Fi'
+                  : batchProgress.total > 1
+                    ? `Sending ${batchProgress.currentIndex} of ${batchProgress.total} · Cloud`
+                    : 'Uploading via Cloud...'}
+              </span>
+              <span>{overallPercent}%</span>
+            </div>
+            <progress
+              value={overallPercent}
+              max={100}
+              className="w-full h-1 rounded-full overflow-hidden accent-orange-600"
+            />
+          </div>
+        )}
+
+        {/* Active Recording Strip */}
+        {recording && (
+          <div className="mx-3 mt-2 px-3 py-2 rounded-xl bg-red-50 border border-red-200 flex items-center justify-between gap-2 text-xs text-red-800">
+            <div className="inline-flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-red-600 animate-pulse" />
+              <span className="font-semibold font-mono tabular-nums">
+                Recording {formatVoiceDuration(recordingSec)} / 0:30
+              </span>
+            </div>
+            <div className="inline-flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void handleStopVoiceRecord()}
+                className="px-2.5 py-1 bg-red-600 hover:bg-red-700 text-white font-semibold rounded-lg cursor-pointer"
+              >
+                Done
+              </button>
+              <button
+                type="button"
+                onClick={handleCancelVoiceRecord}
+                aria-label="Cancel voice recording"
+                className="p-1 text-red-600 hover:text-red-900 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Recorded Voice Note Attachment Strip */}
+        {!recording && voiceNote && (
+          <div className="mx-3 mt-2 px-2.5 py-1.5 rounded-xl bg-rose-50 border border-rose-200 flex items-center justify-between gap-2 text-xs text-rose-900">
+            <div className="inline-flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={handleToggleVoicePreview}
+                className="min-h-[30px] px-2.5 py-1 rounded-lg bg-rose-600 text-white font-semibold inline-flex items-center gap-1 cursor-pointer"
+              >
+                {previewingVoice ? (
+                  <>
+                    <Square className="w-2.5 h-2.5 fill-current" />
+                    <span>Stop</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-2.5 h-2.5 fill-current" />
+                    <span>Play</span>
+                  </>
+                )}
+              </button>
+              <span className="font-medium truncate">
+                Voice note ·{' '}
+                <span className="font-mono tabular-nums">
+                  {formatVoiceDuration(voiceNote.durationSec)}
+                </span>
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => {
+                stopVoicePreview();
+                setVoiceNote(null);
+              }}
+              aria-label="Remove voice note"
+              className="p-1 text-rose-600 hover:text-rose-900 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {/* Queued Files / Photos Preview Strip */}
+        {selectedItems.length > 0 && (
+          <div className="px-3 pt-2 flex items-center gap-2 overflow-x-auto">
+            {selectedItems.map((item) => {
+              const ext = item.file.name.split('.').pop()?.toLowerCase() || 'file';
+              return (
+                <div
+                  key={item.id}
+                  className="relative shrink-0 rounded-xl border border-slate-200 bg-slate-50 p-1.5 flex items-center gap-2 max-w-[190px]"
+                >
+                  {item.previewUrl ? (
+                    <img
+                      src={item.previewUrl}
+                      alt={item.file.name}
+                      className="w-10 h-10 rounded-lg object-cover shrink-0"
+                    />
+                  ) : (
+                    <FileTypeIcon ext={ext} size="sm" />
+                  )}
+                  <div className="min-w-0 pr-4">
+                    <p className="text-[11px] font-semibold text-slate-900 truncate">
+                      {item.file.name}
+                    </p>
+                    <p className="text-[10px] text-slate-500 font-mono tabular-nums">
+                      {formatFileSize(item.file.size)}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => removeFileById(item.id)}
+                    aria-label={`Remove ${item.file.name}`}
+                    className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-slate-900 text-white flex items-center justify-center shadow-xs cursor-pointer disabled:opacity-40"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Thin Compact Task + Urgent Strip */}
+        <div className="px-3 pt-2 pb-1 flex items-center justify-between gap-2">
+          <div
+            role="group"
+            aria-label="Select task"
+            className="inline-flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg"
+          >
+            {TASK_TAGS.map((tag) => {
+              const active = taskTag === tag;
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => setTaskTag(tag)}
+                  className={`px-2.5 py-1 min-h-[30px] rounded-md text-xs font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer ${
+                    active
+                      ? 'bg-white text-slate-900 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <TaskMiniIcon tag={tag} />
+                  <span>{tag}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            disabled={submitting}
+            aria-pressed={urgent}
+            onClick={() => setUrgent((v) => !v)}
+            className={`px-2.5 py-1 min-h-[30px] rounded-lg text-xs font-semibold border inline-flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer ${
+              urgent
+                ? 'bg-red-600 border-red-600 text-white'
+                : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            <AlertTriangle className="w-3 h-3 shrink-0" />
+            <span>Urgent</span>
+          </button>
+        </div>
+
+        {/* Single Clean WhatsApp Input Bar */}
+        <form onSubmit={(e) => void handleSend(e)} className="px-2 pb-2.5 pt-1 flex items-center gap-1">
+          <input
+            ref={docInputRef}
+            type="file"
+            multiple
+            accept={DOCUMENT_INPUT_ACCEPT}
+            onChange={handleFilePick}
+            className="sr-only"
+          />
+          <input
+            ref={galleryInputRef}
+            type="file"
+            multiple
+            accept={IMAGE_INPUT_ACCEPT}
+            onChange={handleFilePick}
+            className="sr-only"
+          />
+          <input
+            ref={cameraInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            onChange={handleCameraCapture}
+            className="sr-only"
+          />
+
+          <div className="flex-1 min-w-0 flex items-center bg-slate-100 rounded-full px-1.5 min-h-[44px] border border-transparent focus-within:border-slate-300 focus-within:bg-white transition-colors">
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => docInputRef.current?.click()}
+              aria-label="Attach documents (PDF, Excel, Word, PowerPoint)"
+              title="Documents (PDF, Excel, Word, PPTX)"
+              className="w-9 h-9 rounded-full flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition-colors shrink-0 cursor-pointer disabled:opacity-40"
+            >
+              <Paperclip className="w-[18px] h-[18px]" />
+            </button>
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => galleryInputRef.current?.click()}
+              aria-label="Choose photos from gallery"
+              title="Photos / Gallery"
+              className="w-9 h-9 rounded-full flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition-colors shrink-0 cursor-pointer disabled:opacity-40"
+            >
+              <ImageIcon className="w-[18px] h-[18px]" />
+            </button>
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => cameraInputRef.current?.click()}
+              aria-label="Take a photo with camera"
+              title="Camera"
+              className="w-9 h-9 rounded-full flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition-colors shrink-0 cursor-pointer disabled:opacity-40"
+            >
+              <Camera className="w-[18px] h-[18px]" />
+            </button>
+
+            <input
+              type="text"
+              value={note}
+              disabled={submitting}
+              onChange={(e) => setNote(e.target.value)}
+              maxLength={BLUEPRINT_LIMITS.NOTE_MAX_LENGTH}
+              placeholder="Message or note..."
+              aria-label="Message or note"
+              className="flex-1 min-w-0 bg-transparent px-2 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none disabled:opacity-50"
+            />
+          </div>
+
+          {hasSendablePayload ? (
+            <button
+              type="submit"
+              disabled={submitting || recording}
+              aria-label="Send"
+              className="w-11 h-11 rounded-full bg-orange-600 hover:bg-orange-700 disabled:bg-slate-300 text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:cursor-not-allowed shadow-xs"
+            >
+              {submitting ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Send className="w-4 h-4" />
+              )}
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={submitting || !voiceSupported}
+              onClick={() =>
+                recording ? void handleStopVoiceRecord() : void handleStartVoiceRecord()
+              }
+              aria-label={recording ? 'Stop recording voice note' : 'Record voice note'}
+              className={`w-11 h-11 rounded-full flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-40 shadow-xs ${
+                recording
+                  ? 'bg-red-600 hover:bg-red-700 text-white'
+                  : 'bg-slate-900 hover:bg-slate-800 text-white'
+              }`}
+            >
+              {recording ? (
+                <Square className="w-4 h-4 fill-current" />
+              ) : (
+                <Mic className="w-4 h-4" />
+              )}
+            </button>
+          )}
+        </form>
+      </div>
+
+      {/* Profile Modal */}
+      <ProfileModal
+        open={profileOpen}
+        profile={profile}
+        onSave={handleSaveProfile}
+        onClose={() => setProfileOpen(false)}
+      />
+
+      {/* Fullscreen Media Viewer for tapped incoming/sent images & PDFs */}
+      {imageViewer && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={imageViewer.name}
+          className="fixed inset-0 z-50 bg-slate-950/85 flex flex-col"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeViewer();
+          }}
+        >
+          <div className="h-14 px-4 flex items-center justify-between gap-2 text-white border-b border-white/10 shrink-0">
+            <p className="text-sm font-semibold truncate">{imageViewer.name}</p>
+            <button
+              type="button"
+              onClick={closeViewer}
+              aria-label="Close preview"
+              className="w-10 h-10 rounded-full hover:bg-white/10 flex items-center justify-center cursor-pointer shrink-0"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+          <div className="flex-1 overflow-auto flex items-center justify-center p-3">
+            {imageViewer.name.toLowerCase().endsWith('.pdf') ? (
+              <iframe
+                src={imageViewer.url}
+                title={imageViewer.name}
+                className="w-full h-full bg-white rounded-xl border-0"
+              />
+            ) : (
+              <img
+                src={imageViewer.url}
+                alt={imageViewer.name}
+                className="max-w-full max-h-full object-contain rounded-xl"
+              />
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

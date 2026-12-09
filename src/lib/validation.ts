@@ -13,6 +13,8 @@ export const ACCEPTED_FILE_EXTENSIONS = [
   'csv',
   'doc',
   'docx',
+  'ppt',
+  'pptx',
 ] as const;
 
 export const EXT_TO_SAFE_MIME: Record<string, string> = {
@@ -28,14 +30,20 @@ export const EXT_TO_SAFE_MIME: Record<string, string> = {
   csv: 'text/csv',
   doc: 'application/msword',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   txt: 'text/plain',
   webm: 'audio/webm',
   m4a: 'audio/mp4',
   ogg: 'audio/ogg',
 };
 
-export const FILE_INPUT_ACCEPT =
-  '.pdf,.jpg,.jpeg,.png,.webp,.gif,.heic,.xls,.xlsx,.csv,.doc,.docx,application/pdf,image/*,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+export const DOCUMENT_INPUT_ACCEPT =
+  '.pdf,.xls,.xlsx,.csv,.doc,.docx,.ppt,.pptx,application/pdf,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation';
+
+export const IMAGE_INPUT_ACCEPT = 'image/*,.jpg,.jpeg,.png,.webp,.gif,.heic';
+
+export const FILE_INPUT_ACCEPT = `${DOCUMENT_INPUT_ACCEPT},${IMAGE_INPUT_ACCEPT}`;
 
 export function isValidId(value: string): boolean {
   return (
@@ -60,6 +68,14 @@ export function sanitizeNote(raw: string): string {
 
 export function sanitizePcReply(raw: string): string {
   return raw.trim().slice(0, BLUEPRINT_LIMITS.PC_REPLY_MAX_LENGTH);
+}
+
+export function sanitizeSenderAvatar(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('data:image/')) return '';
+  if (trimmed.length > BLUEPRINT_LIMITS.SENDER_AVATAR_MAX_LENGTH) return '';
+  return trimmed;
 }
 
 const SENDER_DEVICE_ID_STORAGE_KEY = 'sitedrop_sender_device_id';
@@ -116,7 +132,7 @@ export function validateSelectedFile(file: File): string | null {
   }
   const ext = extractSafeExtension(file.name);
   if (!ACCEPTED_FILE_EXTENSIONS.includes(ext as (typeof ACCEPTED_FILE_EXTENSIONS)[number])) {
-    return 'Supported files: PDF, Images (JPG/PNG/WebP/HEIC), Excel (XLS/XLSX/CSV), and Word (DOC/DOCX).';
+    return 'Supported files: PDF, Images (JPG/PNG/WebP/HEIC), Excel, Word, and PowerPoint (PPT/PPTX).';
   }
   return null;
 }
@@ -151,13 +167,14 @@ export function formatFileSize(bytes: number): string {
 
 export function getFileCategory(
   ext: string
-): 'PDF' | 'Image' | 'Excel' | 'Word' | 'Text' | 'Voice' {
+): 'PDF' | 'Image' | 'Excel' | 'Word' | 'PowerPoint' | 'Text' | 'Voice' {
   const lower = ext.toLowerCase();
   if (lower === 'txt') return 'Text';
   if (['webm', 'm4a', 'ogg', 'mp3', 'wav'].includes(lower)) return 'Voice';
   if (lower === 'pdf') return 'PDF';
   if (['jpg', 'jpeg', 'png', 'webp', 'gif', 'heic'].includes(lower)) return 'Image';
   if (['xls', 'xlsx', 'csv'].includes(lower)) return 'Excel';
+  if (['ppt', 'pptx'].includes(lower)) return 'PowerPoint';
   return 'Word';
 }
 
