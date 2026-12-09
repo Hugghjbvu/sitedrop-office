@@ -1,4 +1,4 @@
-import { FileSpreadsheet, FileText, Image as ImageIcon } from 'lucide-react';
+import { FileSpreadsheet, FileText, Image as ImageIcon, MessageSquareText, Mic } from 'lucide-react';
 import { getFileCategory } from '../lib/validation';
 
 interface FileTypeIconProps {
@@ -10,6 +10,28 @@ export function FileTypeIcon({ ext, size = 'md' }: FileTypeIconProps) {
   const category = getFileCategory(ext);
   const boxClass = size === 'sm' ? 'w-8 h-8 rounded-md' : 'w-10 h-10 rounded-lg';
   const iconClass = size === 'sm' ? 'w-4 h-4' : 'w-5 h-5';
+
+  if (category === 'Voice') {
+    return (
+      <div
+        aria-hidden="true"
+        className={`${boxClass} bg-rose-50 border border-rose-200/80 text-rose-700 flex items-center justify-center shrink-0`}
+      >
+        <Mic className={iconClass} />
+      </div>
+    );
+  }
+
+  if (category === 'Text') {
+    return (
+      <div
+        aria-hidden="true"
+        className={`${boxClass} bg-violet-50 border border-violet-200/80 text-violet-700 flex items-center justify-center shrink-0`}
+      >
+        <MessageSquareText className={iconClass} />
+      </div>
+    );
+  }
 
   if (category === 'PDF') {
     return (

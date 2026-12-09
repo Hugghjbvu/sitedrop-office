@@ -36,6 +36,10 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/offices/$(officeId)/transfers/$(transferId));
     }
 
+    function officeReturnExists(officeId, returnId) {
+      return exists(/databases/$(database)/documents/offices/$(officeId)/officeReturns/$(returnId));
+    }
+
     function signalExists(officeId, signalId) {
       return exists(/databases/$(database)/documents/offices/$(officeId)/signals/$(signalId));
     }
@@ -59,14 +63,17 @@ service cloud.firestore {
           'note', 'status', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'officeId', 'senderRole', 'senderName', 'fileName',
+          'officeId', 'senderRole', 'senderName', 'senderDeviceId', 'fileName',
           'fileExt', 'mimeType', 'fileSize', 'chunkCount', 'taskTag',
-          'note', 'status', 'targetPc', 'transferMode', 'createdAt', 'updatedAt'
+          'note', 'status', 'targetPc', 'transferMode',
+          'voiceNoteData', 'voiceNoteMimeType', 'voiceNoteDurationSec',
+          'pcReply', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.officeId) &&
         data.officeId == officeId &&
         data.senderRole is string && data.senderRole in ['CEO', 'Manager', 'Staff'] &&
         data.senderName is string && data.senderName.size() >= 0 && data.senderName.size() <= 60 &&
+        (!('senderDeviceId' in data) || (data.senderDeviceId is string && data.senderDeviceId.size() >= 0 && data.senderDeviceId.size() <= 128 && data.senderDeviceId.matches('^[a-zA-Z0-9_\\-]*$'))) &&
         data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180 &&
         data.fileExt is string && data.fileExt.size() >= 1 && data.fileExt.size() <= 12 && data.fileExt.matches('^[a-z0-9]+$') &&
         data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 120 &&
@@ -77,6 +84,10 @@ service cloud.firestore {
         data.status is string && data.status in ['pending', 'done'] &&
         (!('targetPc' in data) || (data.targetPc is string && data.targetPc.size() >= 1 && data.targetPc.size() <= 30 && data.targetPc in ['All PCs', 'Waqas', 'NAC', 'Laptop'])) &&
         (!('transferMode' in data) || (data.transferMode is string && data.transferMode.size() >= 1 && data.transferMode.size() <= 16 && data.transferMode in ['wifi', 'cloud'])) &&
+        (!('voiceNoteData' in data) || (data.voiceNoteData is string && data.voiceNoteData.size() >= 0 && data.voiceNoteData.size() <= 250000)) &&
+        (!('voiceNoteMimeType' in data) || (data.voiceNoteMimeType is string && data.voiceNoteMimeType.size() >= 0 && data.voiceNoteMimeType.size() <= 64)) &&
+        (!('voiceNoteDurationSec' in data) || (data.voiceNoteDurationSec is number && data.voiceNoteDurationSec >= 0 && data.voiceNoteDurationSec <= 35)) &&
+        (!('pcReply' in data) || (data.pcReply is string && data.pcReply.size() >= 0 && data.pcReply.size() <= 160)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -88,6 +99,71 @@ service cloud.firestore {
         data.officeId == officeId &&
         isValidId(data.transferId) &&
         data.transferId == transferId &&
+        data.index is number && data.index >= 0 && data.index < 25 &&
+        data.data is string && data.data.size() >= 1 && data.data.size() <= 700000 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSentReceipt(data, officeId, transferId) {
+      return data.keys().hasAll([
+          'officeId', 'transferId', 'senderDeviceId', 'senderRole',
+          'fileName', 'taskTag', 'targetPc', 'transferMode',
+          'status', 'pcReply', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'officeId', 'transferId', 'senderDeviceId', 'senderRole',
+          'fileName', 'taskTag', 'targetPc', 'transferMode',
+          'status', 'pcReply', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.officeId) &&
+        data.officeId == officeId &&
+        isValidId(data.transferId) &&
+        data.transferId == transferId &&
+        isValidId(data.senderDeviceId) &&
+        data.senderRole is string && data.senderRole in ['CEO', 'Manager', 'Staff'] &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180 &&
+        data.taskTag is string && data.taskTag in ['Print', 'Email', 'Save'] &&
+        data.targetPc is string && data.targetPc.size() >= 1 && data.targetPc.size() <= 30 &&
+        data.targetPc in ['All PCs', 'Waqas', 'NAC', 'Laptop'] &&
+        data.transferMode is string && data.transferMode.size() >= 1 && data.transferMode.size() <= 16 &&
+        data.transferMode in ['wifi', 'cloud'] &&
+        data.status is string && data.status in ['pending', 'done'] &&
+        data.pcReply is string && data.pcReply.size() >= 0 && data.pcReply.size() <= 160 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOfficeReturn(data, officeId) {
+      return data.keys().hasAll([
+          'officeId', 'fromPc', 'recipientRole', 'fileName', 'fileExt',
+          'mimeType', 'fileSize', 'chunkCount', 'note', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'officeId', 'fromPc', 'recipientRole', 'fileName', 'fileExt',
+          'mimeType', 'fileSize', 'chunkCount', 'note', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.officeId) &&
+        data.officeId == officeId &&
+        data.fromPc is string && data.fromPc.size() >= 1 && data.fromPc.size() <= 30 &&
+        data.fromPc in ['All PCs', 'Waqas', 'NAC', 'Laptop'] &&
+        data.recipientRole is string && data.recipientRole in ['All', 'CEO', 'Manager', 'Staff'] &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180 &&
+        data.fileExt is string && data.fileExt.size() >= 1 && data.fileExt.size() <= 12 && data.fileExt.matches('^[a-z0-9]+$') &&
+        data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 120 &&
+        data.fileSize is number && data.fileSize >= 1 && data.fileSize <= 10485760 &&
+        data.chunkCount is number && data.chunkCount >= 1 && data.chunkCount <= 25 &&
+        data.note is string && data.note.size() >= 0 && data.note.size() <= 300 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOfficeReturnChunk(data, officeId, returnId) {
+      return data.keys().hasAll(['officeId', 'returnId', 'index', 'data', 'createdAt']) &&
+        data.keys().hasOnly(['officeId', 'returnId', 'index', 'data', 'createdAt']) &&
+        isValidId(data.officeId) &&
+        data.officeId == officeId &&
+        isValidId(data.returnId) &&
+        data.returnId == returnId &&
         data.index is number && data.index >= 0 && data.index < 25 &&
         data.data is string && data.data.size() >= 1 && data.data.size() <= 700000 &&
         data.createdAt is timestamp;
@@ -191,7 +267,10 @@ service cloud.firestore {
             // Action 1: Toggle Pending <-> Done
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
             // Action 2: Update Note / Task Tag
-            incoming().diff(existing()).affectedKeys().hasOnly(['note', 'taskTag', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['note', 'taskTag', 'updatedAt']) ||
+            // Action 3: PC Quick Reply (optionally marking Done at the same time)
+            incoming().diff(existing()).affectedKeys().hasOnly(['pcReply', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['pcReply', 'status', 'updatedAt'])
           );
 
         allow delete: if isSharedOffice(officeId) && isValidId(transferId);
@@ -218,6 +297,85 @@ service cloud.firestore {
 
           allow delete: if isSharedOffice(officeId) &&
             isValidId(transferId) &&
+            isValidId(chunkId);
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: /offices/main-site-office/sentReceipts/{transferId}
+      // -----------------------------------------------------------------------
+      match /sentReceipts/{transferId} {
+        allow get: if isSharedOffice(officeId) && isValidId(transferId);
+
+        allow list: if isSharedOffice(officeId) &&
+          resource.data.officeId == officeId;
+
+        allow create: if isSharedOffice(officeId) &&
+          isValidId(transferId) &&
+          isValidSentReceipt(incoming(), officeId, transferId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          officeExists(officeId);
+
+        allow update: if isSharedOffice(officeId) &&
+          isValidId(transferId) &&
+          isValidSentReceipt(incoming(), officeId, transferId) &&
+          incoming().officeId == existing().officeId &&
+          incoming().transferId == existing().transferId &&
+          incoming().senderDeviceId == existing().senderDeviceId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['pcReply', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'pcReply', 'updatedAt'])
+          );
+
+        allow delete: if isSharedOffice(officeId) && isValidId(transferId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: /offices/main-site-office/officeReturns/{returnId}
+      // -----------------------------------------------------------------------
+      match /officeReturns/{returnId} {
+        allow get: if isSharedOffice(officeId) && isValidId(returnId);
+
+        allow list: if isSharedOffice(officeId) &&
+          resource.data.officeId == officeId;
+
+        allow create: if isSharedOffice(officeId) &&
+          isValidId(returnId) &&
+          isValidOfficeReturn(incoming(), officeId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          officeExists(officeId);
+
+        allow update: if false;
+
+        allow delete: if isSharedOffice(officeId) && isValidId(returnId);
+
+        // ---------------------------------------------------------------------
+        // Subcollection: /offices/main-site-office/officeReturns/{returnId}/chunks/{chunkId}
+        // ---------------------------------------------------------------------
+        match /chunks/{chunkId} {
+          allow get: if isSharedOffice(officeId) &&
+            isValidId(returnId) &&
+            isValidId(chunkId);
+
+          allow list: if isSharedOffice(officeId) &&
+            resource.data.returnId == returnId;
+
+          allow create: if isSharedOffice(officeId) &&
+            isValidId(returnId) &&
+            isValidId(chunkId) &&
+            isValidOfficeReturnChunk(incoming(), officeId, returnId) &&
+            incoming().createdAt == request.time &&
+            officeReturnExists(officeId, returnId);
+
+          allow update: if false;
+
+          allow delete: if isSharedOffice(officeId) &&
+            isValidId(returnId) &&
             isValidId(chunkId);
         }
       }

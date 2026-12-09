@@ -17,6 +17,7 @@ interface StoredWifiTransfer {
   officeId: string;
   senderRole: SenderRole;
   senderName: string;
+  senderDeviceId?: string;
   fileName: string;
   fileExt: string;
   mimeType: string;
@@ -25,6 +26,10 @@ interface StoredWifiTransfer {
   note: string;
   status: TransferStatus;
   targetPc: TargetPc;
+  voiceNoteData?: string;
+  voiceNoteMimeType?: string;
+  voiceNoteDurationSec?: number;
+  pcReply?: string;
   createdAtMs: number;
   updatedAtMs: number;
   blob: Blob;
@@ -59,6 +64,7 @@ function toFileTransfer(rec: StoredWifiTransfer): FileTransfer {
     officeId: rec.officeId || SHARED_OFFICE_ID,
     senderRole: rec.senderRole,
     senderName: rec.senderName,
+    senderDeviceId: rec.senderDeviceId || '',
     fileName: rec.fileName,
     fileExt: rec.fileExt,
     mimeType: rec.mimeType,
@@ -69,6 +75,10 @@ function toFileTransfer(rec: StoredWifiTransfer): FileTransfer {
     status: rec.status,
     targetPc: rec.targetPc,
     transferMode: 'wifi',
+    voiceNoteData: rec.voiceNoteData || '',
+    voiceNoteMimeType: rec.voiceNoteMimeType || '',
+    voiceNoteDurationSec: rec.voiceNoteDurationSec || 0,
+    pcReply: rec.pcReply || '',
     createdAt: Timestamp.fromMillis(rec.createdAtMs),
     updatedAt: Timestamp.fromMillis(rec.updatedAtMs),
   };
@@ -78,6 +88,7 @@ export interface NewLocalWifiTransfer {
   id: string;
   senderRole: SenderRole;
   senderName: string;
+  senderDeviceId?: string;
   fileName: string;
   fileExt: string;
   mimeType: string;
@@ -85,6 +96,9 @@ export interface NewLocalWifiTransfer {
   taskTag: TaskTag;
   note: string;
   targetPc: TargetPc;
+  voiceNoteData?: string;
+  voiceNoteMimeType?: string;
+  voiceNoteDurationSec?: number;
   blob: Blob;
 }
 
@@ -97,6 +111,7 @@ export async function saveLocalWifiTransfer(
     officeId: SHARED_OFFICE_ID,
     senderRole: input.senderRole,
     senderName: input.senderName,
+    senderDeviceId: input.senderDeviceId || '',
     fileName: input.fileName,
     fileExt: input.fileExt,
     mimeType: input.mimeType,
@@ -105,6 +120,10 @@ export async function saveLocalWifiTransfer(
     note: input.note,
     status: 'pending',
     targetPc: input.targetPc,
+    voiceNoteData: input.voiceNoteData || '',
+    voiceNoteMimeType: input.voiceNoteMimeType || '',
+    voiceNoteDurationSec: input.voiceNoteDurationSec || 0,
+    pcReply: '',
     createdAtMs: now,
     updatedAtMs: now,
     blob: input.blob,
@@ -216,6 +235,40 @@ export async function updateLocalWifiStatus(
   }
 
   return null;
+}
+
+export async function updateLocalWifiReply(
+  transferId: string,
+  pcReply: string,
+  markDone = false
+): Promise<FileTransfer | null> {
+  const existing = memoryStore.get(transferId);
+  if (!existing) return null;
+
+  const now = Date.now();
+  const updated: StoredWifiTransfer = {
+    ...existing,
+    pcReply,
+    status: markDone ? 'done' : existing.status,
+    updatedAtMs: now,
+  };
+  memoryStore.set(transferId, updated);
+
+  const db = await openDb();
+  if (db) {
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).put(updated);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+    db.close();
+  }
+  return toFileTransfer(updated);
 }
 
 export async function deleteLocalWifiTransfer(transferId: string): Promise<void> {

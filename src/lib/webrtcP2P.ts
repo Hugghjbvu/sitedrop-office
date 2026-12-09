@@ -317,6 +317,7 @@ interface WireMetaMessage {
   transferId: string;
   senderRole: SenderRole;
   senderName: string;
+  senderDeviceId?: string;
   targetPc: TargetPc;
   taskTag: TaskTag;
   note: string;
@@ -324,12 +325,15 @@ interface WireMetaMessage {
   fileExt: string;
   mimeType: string;
   fileSize: number;
+  voiceNoteMimeType?: string;
+  voiceNoteDurationSec?: number;
 }
 
 interface WireControlMessage {
-  type: 'eof' | 'ack' | 'error' | 'ping' | 'pong';
+  type: 'eof' | 'ack' | 'error' | 'ping' | 'pong' | 'voice_chunk';
   transferId?: string;
   message?: string;
+  data?: string;
 }
 
 function isWireMeta(value: unknown): value is WireMetaMessage {
@@ -502,6 +506,7 @@ export function startWebRtcReceiver(options: {
 
       let meta: WireMetaMessage | null = null;
       const binaryChunks: BlobPart[] = [];
+      const voiceChunks: string[] = [];
       let receivedBytes = 0;
       let chain: Promise<void> = Promise.resolve();
 
@@ -534,11 +539,17 @@ export function startWebRtcReceiver(options: {
             if (isWireMeta(parsed)) {
               meta = parsed;
               binaryChunks.length = 0;
+              voiceChunks.length = 0;
               receivedBytes = 0;
               return;
             }
 
             const ctrl = parsed as WireControlMessage;
+
+            if (ctrl.type === 'voice_chunk' && meta && typeof ctrl.data === 'string') {
+              voiceChunks.push(ctrl.data);
+              return;
+            }
 
             if (ctrl.type === 'ping') {
               try {
@@ -554,11 +565,16 @@ export function startWebRtcReceiver(options: {
             if (ctrl.type === 'eof' && meta) {
               const currentMeta = meta;
               const chunksToSave = binaryChunks.slice();
+              const voiceNoteData = voiceChunks.join('').slice(
+                0,
+                BLUEPRINT_LIMITS.VOICE_NOTE_MAX_BASE64_LENGTH
+              );
               const bytesGot = receivedBytes;
 
               // Reset immediately so the same open channel is ready for the next file
               meta = null;
               binaryChunks.length = 0;
+              voiceChunks.length = 0;
               receivedBytes = 0;
 
               if (bytesGot !== currentMeta.fileSize) {
@@ -598,6 +614,10 @@ export function startWebRtcReceiver(options: {
                 id: currentMeta.transferId,
                 senderRole,
                 senderName: sanitizeSenderName(currentMeta.senderName || ''),
+                senderDeviceId:
+                  typeof currentMeta.senderDeviceId === 'string'
+                    ? currentMeta.senderDeviceId.slice(0, BLUEPRINT_LIMITS.ID_MAX_LENGTH)
+                    : '',
                 fileName: safeName,
                 fileExt: safeExt,
                 mimeType: safeMime,
@@ -605,6 +625,18 @@ export function startWebRtcReceiver(options: {
                 taskTag,
                 note: sanitizeNote(currentMeta.note || ''),
                 targetPc: sanitizeTargetPc(currentMeta.targetPc),
+                voiceNoteData,
+                voiceNoteMimeType:
+                  typeof currentMeta.voiceNoteMimeType === 'string'
+                    ? currentMeta.voiceNoteMimeType.slice(
+                        0,
+                        BLUEPRINT_LIMITS.VOICE_NOTE_MIME_MAX_LENGTH
+                      )
+                    : '',
+                voiceNoteDurationSec:
+                  typeof currentMeta.voiceNoteDurationSec === 'number'
+                    ? currentMeta.voiceNoteDurationSec
+                    : 0,
                 blob,
               });
 
@@ -767,9 +799,13 @@ export interface DirectWifiFilePayload {
   transferId: string;
   senderRole: SenderRole;
   senderName: string;
+  senderDeviceId?: string;
   targetPc: TargetPc;
   taskTag: TaskTag;
   note: string;
+  voiceNoteData?: string;
+  voiceNoteMimeType?: string;
+  voiceNoteDurationSec?: number;
   onProgress?: (percent: number) => void;
 }
 
@@ -866,6 +902,7 @@ async function streamFileOverOpenChannel(
       transferId: input.transferId,
       senderRole: input.senderRole,
       senderName: sanitizeSenderName(input.senderName),
+      senderDeviceId: input.senderDeviceId || '',
       targetPc: input.targetPc,
       taskTag: input.taskTag,
       note: sanitizeNote(input.note),
@@ -873,9 +910,28 @@ async function streamFileOverOpenChannel(
       fileExt: cleanFileExt,
       mimeType: cleanMimeType,
       fileSize: input.file.size,
+      voiceNoteMimeType: input.voiceNoteMimeType || '',
+      voiceNoteDurationSec: input.voiceNoteDurationSec || 0,
     };
 
     channel.send(JSON.stringify(metaMsg));
+
+    // Stream optional voice note Base64 in safe 32 KB string frames
+    if (input.voiceNoteData && input.voiceNoteData.length > 0) {
+      const voiceSliceSize = 32_000;
+      for (let v = 0; v < input.voiceNoteData.length; v += voiceSliceSize) {
+        if (channel.readyState !== 'open') {
+          throw new Error('Direct Wi-Fi channel closed mid-transfer.');
+        }
+        channel.send(
+          JSON.stringify({
+            type: 'voice_chunk',
+            transferId: input.transferId,
+            data: input.voiceNoteData.slice(v, v + voiceSliceSize),
+          })
+        );
+      }
+    }
 
     let offset = 0;
     const totalBytes = input.file.size;

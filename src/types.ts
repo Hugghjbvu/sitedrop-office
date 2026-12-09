@@ -1,6 +1,7 @@
 import type { Timestamp } from 'firebase/firestore';
 
 export type SenderRole = 'CEO' | 'Manager' | 'Staff';
+export type OfficeReturnRecipient = 'All' | SenderRole;
 export type TaskTag = 'Print' | 'Email' | 'Save';
 export type TargetPc = 'All PCs' | 'Waqas' | 'NAC' | 'Laptop';
 export type TransferMode = 'wifi' | 'cloud';
@@ -17,11 +18,18 @@ export interface Office {
   updatedAt: Timestamp | null;
 }
 
+export interface VoiceNoteAttachment {
+  data: string; // Base64 audio payload
+  mimeType: string;
+  durationSec: number;
+}
+
 export interface FileTransfer {
   id: string;
   officeId: string;
   senderRole: SenderRole;
   senderName: string;
+  senderDeviceId?: string;
   fileName: string;
   fileExt: string;
   mimeType: string;
@@ -32,6 +40,41 @@ export interface FileTransfer {
   status: TransferStatus;
   targetPc: TargetPc;
   transferMode: TransferMode;
+  voiceNoteData?: string;
+  voiceNoteMimeType?: string;
+  voiceNoteDurationSec?: number;
+  pcReply?: string;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export interface SentReceipt {
+  id: string; // same as transferId
+  officeId: string;
+  transferId: string;
+  senderDeviceId: string;
+  senderRole: SenderRole;
+  fileName: string;
+  taskTag: TaskTag;
+  targetPc: TargetPc;
+  transferMode: TransferMode;
+  status: TransferStatus;
+  pcReply: string;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export interface OfficeReturn {
+  id: string;
+  officeId: string;
+  fromPc: TargetPc;
+  recipientRole: OfficeReturnRecipient;
+  fileName: string;
+  fileExt: string;
+  mimeType: string;
+  fileSize: number;
+  chunkCount: number;
+  note: string;
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
 }
@@ -51,11 +94,21 @@ export const BLUEPRINT_LIMITS = {
   MAX_CHUNK_COUNT: 25,
   MAX_CHUNK_DATA_LENGTH: 700000,
   NOTE_MAX_LENGTH: 300,
+  PC_REPLY_MAX_LENGTH: 160,
+  VOICE_NOTE_MAX_BASE64_LENGTH: 250000,
+  VOICE_NOTE_MIME_MAX_LENGTH: 64,
+  VOICE_NOTE_MAX_DURATION_SEC: 30,
   TARGET_PC_MAX_LENGTH: 30,
   SIGNAL_SDP_MAX_LENGTH: 30000,
   ICE_CANDIDATE_MAX_LENGTH: 2048,
 } as const;
 
 export const SENDER_ROLES: readonly SenderRole[] = ['CEO', 'Manager', 'Staff'] as const;
+export const OFFICE_RETURN_RECIPIENTS: readonly OfficeReturnRecipient[] = [
+  'Staff',
+  'Manager',
+  'CEO',
+  'All',
+] as const;
 export const TASK_TAGS: readonly TaskTag[] = ['Print', 'Email', 'Save'] as const;
 export const TARGET_PCS: readonly TargetPc[] = ['All PCs', 'Waqas', 'NAC', 'Laptop'] as const;

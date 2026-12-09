@@ -4,6 +4,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -17,11 +18,15 @@ import {
   SHARED_OFFICE_ID,
   type FileTransfer,
   type Office,
+  type OfficeReturn,
+  type OfficeReturnRecipient,
   type SenderRole,
+  type SentReceipt,
   type TargetPc,
   type TaskTag,
   type TransferMode,
   type TransferStatus,
+  type VoiceNoteAttachment,
 } from '../types';
 import { reassembleChunksToBlob, sliceFileToBase64Chunks } from './fileChunks';
 import { db, handleFirestoreError, OperationType } from './firebase';
@@ -29,15 +34,19 @@ import { getLocalWifiBlob } from './localWifiStore';
 import {
   extractSafeExtension,
   generateTransferDocId,
+  getOrCreateSenderDeviceId,
   resolveSafeMimeType,
   sanitizeFileName,
   sanitizeNote,
   sanitizeOfficeName,
+  sanitizePcReply,
   sanitizeSenderName,
   sanitizeTargetPc,
+  sanitizeTransferMode,
   validateCloudFileSize,
   validateSelectedFile,
 } from './validation';
+import { getAudioExtForMime } from './voiceNote';
 import {
   DirectWifiPreconnector,
   findOnlineTargetPeers,
@@ -72,7 +81,6 @@ export async function ensureSharedOffice(): Promise<Office> {
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
-    // Handle race condition if another device created the shared office simultaneously
     try {
       const retrySnap = await getDoc(officeRef);
       if (retrySnap.exists()) {
@@ -119,6 +127,29 @@ export interface CreateTransferInput {
   targetPc: TargetPc;
   taskTag: TaskTag;
   note: string;
+  voiceNote?: VoiceNoteAttachment | null;
+  knownPeers?: OnlineOfficePeer[];
+  preconnector?: DirectWifiPreconnector | null;
+}
+
+export interface CreateTextMessageInput {
+  note: string;
+  senderRole: SenderRole;
+  senderName: string;
+  targetPc: TargetPc;
+  taskTag: TaskTag;
+  voiceNote?: VoiceNoteAttachment | null;
+  knownPeers?: OnlineOfficePeer[];
+  preconnector?: DirectWifiPreconnector | null;
+}
+
+export interface CreateVoiceNoteInput {
+  voiceNote: VoiceNoteAttachment;
+  note: string;
+  senderRole: SenderRole;
+  senderName: string;
+  targetPc: TargetPc;
+  taskTag: TaskTag;
   knownPeers?: OnlineOfficePeer[];
   preconnector?: DirectWifiPreconnector | null;
 }
@@ -136,17 +167,125 @@ export interface SendTransferResult {
   mode: TransferMode;
 }
 
+async function writeSentReceiptBestEffort(params: {
+  transferId: string;
+  senderDeviceId: string;
+  senderRole: SenderRole;
+  displayLabel: string;
+  taskTag: TaskTag;
+  targetPc: TargetPc;
+  mode: TransferMode;
+}): Promise<void> {
+  try {
+    await ensureSharedOffice();
+    const receiptRef = doc(db, 'offices', SHARED_OFFICE_ID, 'sentReceipts', params.transferId);
+    await setDoc(receiptRef, {
+      officeId: SHARED_OFFICE_ID,
+      transferId: params.transferId,
+      senderDeviceId: params.senderDeviceId,
+      senderRole: params.senderRole,
+      fileName: sanitizeFileName(params.displayLabel),
+      taskTag: params.taskTag,
+      targetPc: params.targetPc,
+      transferMode: params.mode,
+      status: 'pending',
+      pcReply: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Best-effort receipt sync; never fails a delivered file transfer
+  }
+}
+
+export async function sendTextMessageTransfer(
+  input: CreateTextMessageInput,
+  onProgress?: (progress: UploadProgress) => void
+): Promise<SendTransferResult> {
+  const cleanNote = sanitizeNote(input.note);
+  if (!cleanNote) {
+    throw new Error('Type a message or select a file first.');
+  }
+  const textFile = new File([cleanNote], 'Quick Message.txt', {
+    type: 'text/plain',
+    lastModified: Date.now(),
+  });
+  return sendTransferCore(
+    {
+      ...input,
+      note: cleanNote,
+      file: textFile,
+    },
+    'text',
+    cleanNote,
+    onProgress
+  );
+}
+
+export async function sendVoiceNoteTransfer(
+  input: CreateVoiceNoteInput,
+  onProgress?: (progress: UploadProgress) => void
+): Promise<SendTransferResult> {
+  const ext = getAudioExtForMime(input.voiceNote.mimeType);
+  const stamp = new Date().toTimeString().slice(0, 8).replace(/:/g, '');
+  const binary = atob(input.voiceNote.data);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const voiceFile = new File([bytes], `Voice_Note_${stamp}.${ext}`, {
+    type: input.voiceNote.mimeType,
+    lastModified: Date.now(),
+  });
+  const displayLabel = input.note.trim()
+    ? `Voice Note (${input.voiceNote.durationSec}s) · ${input.note.trim()}`
+    : `Voice Note (${input.voiceNote.durationSec}s)`;
+
+  return sendTransferCore(
+    {
+      file: voiceFile,
+      senderRole: input.senderRole,
+      senderName: input.senderName,
+      targetPc: input.targetPc,
+      taskTag: input.taskTag,
+      note: input.note,
+      voiceNote: input.voiceNote,
+      knownPeers: input.knownPeers,
+      preconnector: input.preconnector,
+    },
+    'voice',
+    displayLabel,
+    onProgress
+  );
+}
+
 export async function sendFileTransfer(
   input: CreateTransferInput,
   onProgress?: (progress: UploadProgress) => void
 ): Promise<SendTransferResult> {
-  const validationError = validateSelectedFile(input.file);
-  if (validationError) {
-    throw new Error(validationError);
+  return sendTransferCore(input, 'file', input.file.name, onProgress);
+}
+
+async function sendTransferCore(
+  input: CreateTransferInput,
+  kind: 'file' | 'text' | 'voice',
+  receiptDisplayLabel: string,
+  onProgress?: (progress: UploadProgress) => void
+): Promise<SendTransferResult> {
+  if (kind === 'file') {
+    const validationError = validateSelectedFile(input.file);
+    if (validationError) {
+      throw new Error(validationError);
+    }
   }
 
   const cleanFileName = sanitizeFileName(input.file.name);
-  const cleanFileExt = extractSafeExtension(cleanFileName);
+  const cleanFileExt =
+    kind === 'text'
+      ? 'txt'
+      : kind === 'voice'
+        ? getAudioExtForMime(input.voiceNote?.mimeType || 'audio/webm')
+        : extractSafeExtension(cleanFileName);
   const cleanMimeType = resolveSafeMimeType(cleanFileExt).slice(
     0,
     BLUEPRINT_LIMITS.MIME_TYPE_MAX_LENGTH
@@ -154,10 +293,24 @@ export async function sendFileTransfer(
   const cleanSenderName = sanitizeSenderName(input.senderName);
   const cleanTargetPc = sanitizeTargetPc(input.targetPc);
   const cleanNote = sanitizeNote(input.note);
+  const senderDeviceId = getOrCreateSenderDeviceId();
+
+  const voiceData =
+    input.voiceNote &&
+    input.voiceNote.data.length > 0 &&
+    input.voiceNote.data.length <= BLUEPRINT_LIMITS.VOICE_NOTE_MAX_BASE64_LENGTH
+      ? input.voiceNote.data
+      : '';
+  const voiceMime = voiceData
+    ? input.voiceNote!.mimeType.slice(0, BLUEPRINT_LIMITS.VOICE_NOTE_MIME_MAX_LENGTH)
+    : '';
+  const voiceDurationSec = voiceData
+    ? Math.max(1, Math.min(35, Math.round(input.voiceNote!.durationSec)))
+    : 0;
 
   const transferId = generateTransferDocId();
 
-  // 1. Stream immediately over pre-connected Direct Wi-Fi DataChannel (0ms handshake & 0 Firestore reads!)
+  // 1. Stream immediately over pre-connected Direct Wi-Fi DataChannel (0ms handshake!)
   const preconnector = input.preconnector ?? null;
   if (preconnector) {
     const linkStatus = preconnector.getStatus();
@@ -181,9 +334,13 @@ export async function sendFileTransfer(
           transferId,
           senderRole: input.senderRole,
           senderName: cleanSenderName,
+          senderDeviceId,
           targetPc: cleanTargetPc,
           taskTag: input.taskTag,
           note: cleanNote,
+          voiceNoteData: voiceData,
+          voiceNoteMimeType: voiceMime,
+          voiceNoteDurationSec: voiceDurationSec,
           onProgress: (percent) => {
             onProgress?.({
               mode: 'wifi',
@@ -198,11 +355,19 @@ export async function sendFileTransfer(
       );
 
       if (deliveredViaWifi) {
+        void writeSentReceiptBestEffort({
+          transferId,
+          senderDeviceId,
+          senderRole: input.senderRole,
+          displayLabel: receiptDisplayLabel,
+          taskTag: input.taskTag,
+          targetPc: cleanTargetPc,
+          mode: 'wifi',
+        });
         return { transferId, mode: 'wifi' };
       }
     }
   } else {
-    // Fallback on-demand Direct Wi-Fi if called without a preconnector
     await ensureSharedOffice();
     const onlinePeers =
       input.knownPeers && input.knownPeers.length > 0
@@ -224,9 +389,13 @@ export async function sendFileTransfer(
           transferId,
           senderRole: input.senderRole,
           senderName: cleanSenderName,
+          senderDeviceId,
           targetPc: cleanTargetPc,
           taskTag: input.taskTag,
           note: cleanNote,
+          voiceNoteData: voiceData,
+          voiceNoteMimeType: voiceMime,
+          voiceNoteDurationSec: voiceDurationSec,
           onProgress: (percent) => {
             onProgress?.({
               mode: 'wifi',
@@ -238,6 +407,15 @@ export async function sendFileTransfer(
           },
         });
         if (delivered) {
+          void writeSentReceiptBestEffort({
+            transferId,
+            senderDeviceId,
+            senderRole: input.senderRole,
+            displayLabel: receiptDisplayLabel,
+            taskTag: input.taskTag,
+            targetPc: cleanTargetPc,
+            mode: 'wifi',
+          });
           return { transferId, mode: 'wifi' };
         }
       } finally {
@@ -271,24 +449,34 @@ export async function sendFileTransfer(
   const transferPath = `offices/${SHARED_OFFICE_ID}/transfers/${transferId}`;
   const transferRef = doc(db, 'offices', SHARED_OFFICE_ID, 'transfers', transferId);
 
+  const transferPayload: Record<string, unknown> = {
+    officeId: SHARED_OFFICE_ID,
+    senderRole: input.senderRole,
+    senderName: cleanSenderName,
+    senderDeviceId,
+    fileName: cleanFileName,
+    fileExt: cleanFileExt,
+    mimeType: cleanMimeType,
+    fileSize: input.file.size,
+    chunkCount: totalChunks,
+    taskTag: input.taskTag,
+    note: cleanNote,
+    status: 'pending',
+    targetPc: cleanTargetPc,
+    transferMode: 'cloud',
+    pcReply: '',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (voiceData) {
+    transferPayload.voiceNoteData = voiceData;
+    transferPayload.voiceNoteMimeType = voiceMime;
+    transferPayload.voiceNoteDurationSec = voiceDurationSec;
+  }
+
   try {
-    await setDoc(transferRef, {
-      officeId: SHARED_OFFICE_ID,
-      senderRole: input.senderRole,
-      senderName: cleanSenderName,
-      fileName: cleanFileName,
-      fileExt: cleanFileExt,
-      mimeType: cleanMimeType,
-      fileSize: input.file.size,
-      chunkCount: totalChunks,
-      taskTag: input.taskTag,
-      note: cleanNote,
-      status: 'pending',
-      targetPc: cleanTargetPc,
-      transferMode: 'cloud',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    await setDoc(transferRef, transferPayload);
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, transferPath);
   }
@@ -344,7 +532,6 @@ export async function sendFileTransfer(
       );
     }
   } catch (error) {
-    // Clean up partial transfer + chunks on failure
     try {
       const cleanupBatch = writeBatch(db);
       for (const chunkId of writtenChunkIds) {
@@ -359,6 +546,16 @@ export async function sendFileTransfer(
     }
     throw error;
   }
+
+  void writeSentReceiptBestEffort({
+    transferId,
+    senderDeviceId,
+    senderRole: input.senderRole,
+    displayLabel: receiptDisplayLabel,
+    taskTag: input.taskTag,
+    targetPc: cleanTargetPc,
+    mode: 'cloud',
+  });
 
   onProgress?.({
     mode: 'cloud',
@@ -414,9 +611,7 @@ export async function downloadTransferBlob(
     }
 
     if (attempt < maxAttempts) {
-      onStatus?.(
-        `Syncing file chunks (${chunks.length} of ${expectedCount})...`
-      );
+      onStatus?.(`Syncing file chunks (${chunks.length} of ${expectedCount})...`);
       await new Promise((resolve) => setTimeout(resolve, 900));
     } else if (chunks.length === 0) {
       throw new Error('File content is missing or was removed.');
@@ -428,6 +623,23 @@ export async function downloadTransferBlob(
   }
 
   throw new Error('Unable to load file chunks from Firestore.');
+}
+
+async function syncSentReceiptUpdateBestEffort(
+  transferId: string,
+  fields: { status?: TransferStatus; pcReply?: string }
+): Promise<void> {
+  try {
+    const receiptRef = doc(db, 'offices', SHARED_OFFICE_ID, 'sentReceipts', transferId);
+    const snap = await getDoc(receiptRef);
+    if (!snap.exists()) return;
+    await updateDoc(receiptRef, {
+      ...fields,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal if sender receipt was already pruned or doesn't exist
+  }
 }
 
 export async function setTransferStatus(
@@ -443,6 +655,58 @@ export async function setTransferStatus(
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
+  void syncSentReceiptUpdateBestEffort(transferId, { status });
+}
+
+export async function syncLocalWifiReceiptStatus(
+  transferId: string,
+  status: TransferStatus
+): Promise<void> {
+  await syncSentReceiptUpdateBestEffort(transferId, { status });
+}
+
+export async function sendCloudTransferReply(
+  transferId: string,
+  rawReply: string,
+  markDone = false
+): Promise<string> {
+  const cleanReply = sanitizePcReply(rawReply);
+  if (!cleanReply) return '';
+
+  const path = `offices/${SHARED_OFFICE_ID}/transfers/${transferId}`;
+  const updateFields: Record<string, unknown> = {
+    pcReply: cleanReply,
+    updatedAt: serverTimestamp(),
+  };
+  if (markDone) {
+    updateFields.status = 'done';
+  }
+
+  try {
+    await updateDoc(doc(db, 'offices', SHARED_OFFICE_ID, 'transfers', transferId), updateFields);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+
+  void syncSentReceiptUpdateBestEffort(transferId, {
+    pcReply: cleanReply,
+    ...(markDone ? { status: 'done' as TransferStatus } : {}),
+  });
+  return cleanReply;
+}
+
+export async function syncLocalWifiReceiptReply(
+  transferId: string,
+  rawReply: string,
+  markDone = false
+): Promise<string> {
+  const cleanReply = sanitizePcReply(rawReply);
+  if (!cleanReply) return '';
+  await syncSentReceiptUpdateBestEffort(transferId, {
+    pcReply: cleanReply,
+    ...(markDone ? { status: 'done' as TransferStatus } : {}),
+  });
+  return cleanReply;
 }
 
 export async function removeTransfer(transfer: FileTransfer): Promise<void> {
@@ -471,5 +735,308 @@ export async function removeTransfer(transfer: FileTransfer): Promise<void> {
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, transferPath);
+  }
+}
+
+/**
+ * Subscribes a mobile device to its last 5 sent items with live Pending/Done status & PC quick replies.
+ */
+export function subscribeMySentReceipts(
+  senderDeviceId: string,
+  onChange: (receipts: SentReceipt[]) => void
+): () => void {
+  const receiptsQuery = query(
+    collection(db, 'offices', SHARED_OFFICE_ID, 'sentReceipts'),
+    where('officeId', '==', SHARED_OFFICE_ID),
+    limit(50)
+  );
+
+  return onSnapshot(
+    receiptsQuery,
+    (snapshot) => {
+      const items: SentReceipt[] = snapshot.docs
+        .map((docSnap): SentReceipt => {
+          const data = docSnap.data();
+          const senderRole: SenderRole =
+            data.senderRole === 'CEO' || data.senderRole === 'Manager'
+              ? data.senderRole
+              : 'Staff';
+          const taskTag: TaskTag =
+            data.taskTag === 'Print' || data.taskTag === 'Email' ? data.taskTag : 'Save';
+          const status: TransferStatus = data.status === 'done' ? 'done' : 'pending';
+          return {
+            id: docSnap.id,
+            officeId: String(data.officeId || SHARED_OFFICE_ID),
+            transferId: String(data.transferId || docSnap.id),
+            senderDeviceId: String(data.senderDeviceId || ''),
+            senderRole,
+            fileName: String(data.fileName || 'Item'),
+            taskTag,
+            targetPc: sanitizeTargetPc(data.targetPc),
+            transferMode: sanitizeTransferMode(data.transferMode),
+            status,
+            pcReply: String(data.pcReply || ''),
+            createdAt: data.createdAt ?? null,
+            updatedAt: data.updatedAt ?? null,
+          };
+        })
+        .filter((item) => item.senderDeviceId === senderDeviceId);
+
+      items.sort((a, b) => {
+        const timeA = a.createdAt ? a.createdAt.toMillis() : Number.MAX_SAFE_INTEGER;
+        const timeB = b.createdAt ? b.createdAt.toMillis() : Number.MAX_SAFE_INTEGER;
+        if (timeB !== timeA) return timeB - timeA;
+        return a.id.localeCompare(b.id);
+      });
+
+      onChange(items.slice(0, 5));
+    },
+    () => {
+      // Non-fatal: keep UI smooth if rules are still syncing
+    }
+  );
+}
+
+// =============================================================================
+// PC -> Mobile Reverse File Send (OfficeReturns)
+// =============================================================================
+
+export interface SendOfficeReturnInput {
+  file: File;
+  fromPc: TargetPc;
+  recipientRole: OfficeReturnRecipient;
+  note: string;
+}
+
+export async function sendOfficeReturnFile(
+  input: SendOfficeReturnInput,
+  onProgress?: (percent: number) => void
+): Promise<string> {
+  const validationError = validateSelectedFile(input.file);
+  if (validationError) {
+    throw new Error(validationError);
+  }
+  const cloudSizeError = validateCloudFileSize(input.file);
+  if (cloudSizeError) {
+    throw new Error('Files sent to mobile can be up to 10 MB.');
+  }
+
+  await ensureSharedOffice();
+
+  const cleanFileName = sanitizeFileName(input.file.name);
+  const cleanFileExt = extractSafeExtension(cleanFileName);
+  const cleanMimeType = resolveSafeMimeType(cleanFileExt).slice(
+    0,
+    BLUEPRINT_LIMITS.MIME_TYPE_MAX_LENGTH
+  );
+  const cleanNote = sanitizeNote(input.note);
+  const cleanFromPc = sanitizeTargetPc(input.fromPc);
+
+  const chunks = await sliceFileToBase64Chunks(input.file);
+  if (chunks.length < 1 || chunks.length > BLUEPRINT_LIMITS.MAX_CHUNK_COUNT) {
+    throw new Error('File exceeds the 10 MB limit.');
+  }
+
+  const returnId = generateTransferDocId();
+  const returnPath = `offices/${SHARED_OFFICE_ID}/officeReturns/${returnId}`;
+  const returnRef = doc(db, 'offices', SHARED_OFFICE_ID, 'officeReturns', returnId);
+
+  onProgress?.(5);
+
+  try {
+    await setDoc(returnRef, {
+      officeId: SHARED_OFFICE_ID,
+      fromPc: cleanFromPc,
+      recipientRole: input.recipientRole,
+      fileName: cleanFileName,
+      fileExt: cleanFileExt,
+      mimeType: cleanMimeType,
+      fileSize: input.file.size,
+      chunkCount: chunks.length,
+      note: cleanNote,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, returnPath);
+  }
+
+  const writtenChunkIds: string[] = [];
+  let completed = 0;
+  const concurrency = 5;
+
+  try {
+    for (let start = 0; start < chunks.length; start += concurrency) {
+      const indices: number[] = [];
+      for (let i = start; i < Math.min(start + concurrency, chunks.length); i++) {
+        indices.push(i);
+      }
+
+      await Promise.all(
+        indices.map(async (index) => {
+          const chunkId = `chunk_${String(index).padStart(3, '0')}`;
+          const chunkPath = `${returnPath}/chunks/${chunkId}`;
+          const chunkRef = doc(
+            db,
+            'offices',
+            SHARED_OFFICE_ID,
+            'officeReturns',
+            returnId,
+            'chunks',
+            chunkId
+          );
+
+          try {
+            await setDoc(chunkRef, {
+              officeId: SHARED_OFFICE_ID,
+              returnId,
+              index,
+              data: chunks[index],
+              createdAt: serverTimestamp(),
+            });
+            writtenChunkIds.push(chunkId);
+            completed += 1;
+            onProgress?.(Math.min(99, Math.round((completed / chunks.length) * 95) + 5));
+          } catch (error) {
+            handleFirestoreError(error, OperationType.CREATE, chunkPath);
+          }
+        })
+      );
+    }
+  } catch (error) {
+    try {
+      const batch = writeBatch(db);
+      for (const chunkId of writtenChunkIds) {
+        batch.delete(
+          doc(db, 'offices', SHARED_OFFICE_ID, 'officeReturns', returnId, 'chunks', chunkId)
+        );
+      }
+      batch.delete(returnRef);
+      await batch.commit();
+    } catch {
+      // Best-effort cleanup
+    }
+    throw error;
+  }
+
+  onProgress?.(100);
+  return returnId;
+}
+
+export function subscribeOfficeReturns(
+  onChange: (items: OfficeReturn[]) => void
+): () => void {
+  const returnsQuery = query(
+    collection(db, 'offices', SHARED_OFFICE_ID, 'officeReturns'),
+    where('officeId', '==', SHARED_OFFICE_ID),
+    limit(25)
+  );
+
+  return onSnapshot(
+    returnsQuery,
+    (snapshot) => {
+      const list: OfficeReturn[] = snapshot.docs.map((docSnap) => {
+        const data = docSnap.data();
+        const role =
+          data.recipientRole === 'CEO' ||
+          data.recipientRole === 'Manager' ||
+          data.recipientRole === 'Staff'
+            ? data.recipientRole
+            : 'All';
+        return {
+          id: docSnap.id,
+          officeId: String(data.officeId || SHARED_OFFICE_ID),
+          fromPc: sanitizeTargetPc(data.fromPc),
+          recipientRole: role,
+          fileName: String(data.fileName || 'File'),
+          fileExt: String(data.fileExt || 'bin'),
+          mimeType: String(data.mimeType || 'application/octet-stream'),
+          fileSize: typeof data.fileSize === 'number' ? data.fileSize : 0,
+          chunkCount: typeof data.chunkCount === 'number' ? data.chunkCount : 1,
+          note: String(data.note || ''),
+          createdAt: data.createdAt ?? null,
+          updatedAt: data.updatedAt ?? null,
+        };
+      });
+
+      list.sort((a, b) => {
+        const timeA = a.createdAt ? a.createdAt.toMillis() : Number.MAX_SAFE_INTEGER;
+        const timeB = b.createdAt ? b.createdAt.toMillis() : Number.MAX_SAFE_INTEGER;
+        if (timeB !== timeA) return timeB - timeA;
+        return a.id.localeCompare(b.id);
+      });
+
+      onChange(list);
+    },
+    () => {
+      // Non-fatal
+    }
+  );
+}
+
+export async function downloadOfficeReturnBlob(item: OfficeReturn): Promise<Blob> {
+  const chunksPath = `offices/${SHARED_OFFICE_ID}/officeReturns/${item.id}/chunks`;
+  const expectedCount = Math.max(1, item.chunkCount);
+
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    let snap;
+    try {
+      const chunksQuery = query(
+        collection(db, 'offices', SHARED_OFFICE_ID, 'officeReturns', item.id, 'chunks'),
+        where('returnId', '==', item.id),
+        limit(30)
+      );
+      snap = await getDocs(chunksQuery);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, chunksPath);
+    }
+
+    const chunks = snap.docs
+      .map((docSnap) => {
+        const data = docSnap.data();
+        return {
+          index: typeof data.index === 'number' ? data.index : 0,
+          data: typeof data.data === 'string' ? data.data : '',
+        };
+      })
+      .filter((c) => c.data.length > 0);
+
+    if (chunks.length >= expectedCount) {
+      return reassembleChunksToBlob(chunks, item.mimeType);
+    }
+
+    if (attempt < 5) {
+      await new Promise((resolve) => setTimeout(resolve, 900));
+    }
+  }
+
+  throw new Error('File is still uploading from the office PC. Please try again in a moment.');
+}
+
+export async function deleteOfficeReturn(item: OfficeReturn): Promise<void> {
+  const returnPath = `offices/${SHARED_OFFICE_ID}/officeReturns/${item.id}`;
+  let chunkDocs;
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'offices', SHARED_OFFICE_ID, 'officeReturns', item.id, 'chunks'),
+        where('returnId', '==', item.id),
+        limit(30)
+      )
+    );
+    chunkDocs = snap.docs;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, `${returnPath}/chunks`);
+  }
+
+  try {
+    const batch = writeBatch(db);
+    for (const d of chunkDocs) {
+      batch.delete(d.ref);
+    }
+    batch.delete(doc(db, 'offices', SHARED_OFFICE_ID, 'officeReturns', item.id));
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, returnPath);
   }
 }

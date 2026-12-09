@@ -28,6 +28,10 @@ export const EXT_TO_SAFE_MIME: Record<string, string> = {
   csv: 'text/csv',
   doc: 'application/msword',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  txt: 'text/plain',
+  webm: 'audio/webm',
+  m4a: 'audio/mp4',
+  ogg: 'audio/ogg',
 };
 
 export const FILE_INPUT_ACCEPT =
@@ -52,6 +56,29 @@ export function sanitizeSenderName(raw: string): string {
 
 export function sanitizeNote(raw: string): string {
   return raw.trim().slice(0, BLUEPRINT_LIMITS.NOTE_MAX_LENGTH);
+}
+
+export function sanitizePcReply(raw: string): string {
+  return raw.trim().slice(0, BLUEPRINT_LIMITS.PC_REPLY_MAX_LENGTH);
+}
+
+const SENDER_DEVICE_ID_STORAGE_KEY = 'sitedrop_sender_device_id';
+
+export function getOrCreateSenderDeviceId(): string {
+  try {
+    const existing = localStorage.getItem(SENDER_DEVICE_ID_STORAGE_KEY);
+    if (existing && BLUEPRINT_LIMITS.ID_PATTERN.test(existing)) {
+      return existing;
+    }
+    const bytes = new Uint8Array(8);
+    crypto.getRandomValues(bytes);
+    const suffix = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    const created = `dev_${suffix}`;
+    localStorage.setItem(SENDER_DEVICE_ID_STORAGE_KEY, created);
+    return created;
+  } catch {
+    return `dev_${Date.now().toString(36)}`;
+  }
 }
 
 export function sanitizeTargetPc(raw: unknown): TargetPc {
@@ -122,17 +149,39 @@ export function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function getFileCategory(ext: string): 'PDF' | 'Image' | 'Excel' | 'Word' {
+export function getFileCategory(
+  ext: string
+): 'PDF' | 'Image' | 'Excel' | 'Word' | 'Text' | 'Voice' {
   const lower = ext.toLowerCase();
+  if (lower === 'txt') return 'Text';
+  if (['webm', 'm4a', 'ogg', 'mp3', 'wav'].includes(lower)) return 'Voice';
   if (lower === 'pdf') return 'PDF';
   if (['jpg', 'jpeg', 'png', 'webp', 'gif', 'heic'].includes(lower)) return 'Image';
   if (['xls', 'xlsx', 'csv'].includes(lower)) return 'Excel';
   return 'Word';
 }
 
+export function isTextOnlyTransfer(transfer: { fileExt: string; mimeType?: string }): boolean {
+  return transfer.fileExt.toLowerCase() === 'txt' || transfer.mimeType === 'text/plain';
+}
+
+export function isVoiceOnlyTransfer(transfer: { fileExt: string; mimeType?: string }): boolean {
+  const ext = transfer.fileExt.toLowerCase();
+  return (
+    ['webm', 'm4a', 'ogg'].includes(ext) ||
+    Boolean(transfer.mimeType && transfer.mimeType.toLowerCase().startsWith('audio/'))
+  );
+}
+
 export function isPreviewableInBrowser(ext: string): boolean {
   const category = getFileCategory(ext);
   return category === 'PDF' || category === 'Image';
+}
+
+export function isDirectlyPrintable(ext: string): boolean {
+  const lower = ext.toLowerCase();
+  const category = getFileCategory(lower);
+  return category === 'PDF' || (category === 'Image' && lower !== 'heic');
 }
 
 export function formatRelativeTime(date: Date | null): { clock: string; relative: string } {

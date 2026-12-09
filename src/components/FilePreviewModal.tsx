@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   Download,
   Loader2,
   Printer,
@@ -15,6 +17,7 @@ import {
   formatFileSize,
   formatRelativeTime,
   getFileCategory,
+  isTextOnlyTransfer,
 } from '../lib/validation';
 import type { FileTransfer } from '../types';
 import { FileTypeIcon } from './FileTypeIcon';
@@ -36,6 +39,7 @@ export function FilePreviewModal({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [zoomed, setZoomed] = useState(false);
   const [toggling, setToggling] = useState(false);
+  const [copied, setCopied] = useState(false);
 
   const pdfIframeRef = useRef<HTMLIFrameElement | null>(null);
 
@@ -44,6 +48,14 @@ export function FilePreviewModal({
       setObjectUrl(null);
       setErrorMsg(null);
       setZoomed(false);
+      return;
+    }
+
+    if (isTextOnlyTransfer(transfer)) {
+      setObjectUrl(null);
+      setLoading(false);
+      setErrorMsg(null);
+      setCopied(false);
       return;
     }
 
@@ -58,6 +70,7 @@ export function FilePreviewModal({
     );
     setErrorMsg(null);
     setZoomed(false);
+    setCopied(false);
 
     downloadTransferBlob(transfer, (statusMsg) => {
       if (!cancelled) setLoadingLabel(statusMsg);
@@ -101,13 +114,36 @@ export function FilePreviewModal({
 
   if (!transfer) return null;
 
+  const isText = isTextOnlyTransfer(transfer);
   const category = getFileCategory(transfer.fileExt);
-  const isPdf = category === 'PDF';
-  const isImage = category === 'Image' && transfer.fileExt !== 'heic';
+  const isPdf = !isText && category === 'PDF';
+  const isImage = !isText && category === 'Image' && transfer.fileExt !== 'heic';
   const isDone = transfer.status === 'done';
   const time = formatRelativeTime(
     transfer.createdAt ? transfer.createdAt.toDate() : null
   );
+
+  const handleCopyMessage = async () => {
+    const text = transfer.note.trim() || transfer.fileName;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const textarea = document.createElement('textarea');
+        textarea.value = text;
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand('copy');
+        document.body.removeChild(textarea);
+      }
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2_000);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
 
   const handlePrint = () => {
     if (!objectUrl) return;
@@ -180,17 +216,17 @@ export function FilePreviewModal({
         {/* Header Bar */}
         <div className="px-4 sm:px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 bg-white">
           <div className="flex items-center gap-3 min-w-0 flex-1">
-            <FileTypeIcon ext={transfer.fileExt} size="sm" />
+            <FileTypeIcon ext={isText ? 'txt' : transfer.fileExt} size="sm" />
             <div className="min-w-0">
               <h2 className="font-display text-base font-semibold text-slate-900 truncate">
-                {transfer.fileName}
+                {isText ? 'Quick Message' : transfer.fileName}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5 truncate">
                 <span className="font-semibold text-slate-700">{transfer.senderRole}</span>
                 {transfer.senderName ? ` (${transfer.senderName})` : ''} · To: {transfer.targetPc} ·{' '}
                 {transfer.transferMode === 'wifi' ? 'Direct Wi-Fi' : 'Cloud'} · {transfer.taskTag} ·{' '}
                 <span className="font-mono tabular-nums">
-                  {formatFileSize(transfer.fileSize)} · {time.clock}
+                  {isText ? 'Text' : formatFileSize(transfer.fileSize)} · {time.clock}
                 </span>
               </p>
             </div>
@@ -220,6 +256,30 @@ export function FilePreviewModal({
               )}
             </button>
 
+            {isText && (
+              <button
+                type="button"
+                onClick={() => void handleCopyMessage()}
+                className={`min-h-[40px] px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                  copied
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-slate-900 hover:bg-slate-800 text-white'
+                }`}
+              >
+                {copied ? (
+                  <>
+                    <Check className="w-4 h-4 shrink-0" />
+                    <span>Copied!</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-4 h-4 shrink-0" />
+                    <span>Copy</span>
+                  </>
+                )}
+              </button>
+            )}
+
             {(isPdf || isImage) && objectUrl && (
               <button
                 type="button"
@@ -231,7 +291,7 @@ export function FilePreviewModal({
               </button>
             )}
 
-            {objectUrl && (
+            {!isText && objectUrl && (
               <a
                 href={objectUrl}
                 download={transfer.fileName}
@@ -253,8 +313,8 @@ export function FilePreviewModal({
           </div>
         </div>
 
-        {/* Instruction Note Strip (if present) */}
-        {transfer.note && (
+        {/* Instruction Note Strip (for file transfers with a note) */}
+        {!isText && transfer.note && (
           <div className="px-4 sm:px-6 py-2.5 bg-amber-50/70 border-b border-amber-200/70 text-sm text-amber-950 flex items-center gap-2">
             <span className="font-semibold shrink-0">Note:</span>
             <span>{transfer.note}</span>
@@ -263,7 +323,40 @@ export function FilePreviewModal({
 
         {/* File Viewer Body */}
         <div className="flex-1 bg-slate-100 overflow-auto min-h-[360px] flex items-center justify-center relative">
-          {loading ? (
+          {isText ? (
+            <div className="max-w-lg w-full mx-auto bg-white border border-slate-200 rounded-xl p-6 m-6 space-y-4">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-violet-50 border border-violet-200 text-violet-700">
+                  Text
+                </span>
+                <span className="text-xs text-slate-500">Quick Message</span>
+              </div>
+              <p className="text-base text-slate-900 whitespace-pre-wrap break-words select-all leading-relaxed bg-slate-50 border border-slate-200 rounded-lg p-4">
+                {transfer.note || transfer.fileName}
+              </p>
+              <button
+                type="button"
+                onClick={() => void handleCopyMessage()}
+                className={`w-full min-h-[44px] px-4 py-2 text-sm font-semibold rounded-lg transition-colors inline-flex items-center justify-center gap-2 cursor-pointer ${
+                  copied
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-slate-900 hover:bg-slate-800 text-white'
+                }`}
+              >
+                {copied ? (
+                  <>
+                    <Check className="w-4 h-4 shrink-0" />
+                    <span>Copied!</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-4 h-4 shrink-0" />
+                    <span>Copy Message</span>
+                  </>
+                )}
+              </button>
+            </div>
+          ) : loading ? (
             <div className="flex flex-col items-center gap-2.5 text-slate-600 py-16">
               <Loader2 className="w-6 h-6 animate-spin text-amber-600" />
               <p className="text-sm font-medium">{loadingLabel}</p>

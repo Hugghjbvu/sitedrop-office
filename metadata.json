@@ -1,6 +1,6 @@
 {
   "name": "SiteDrop — Construction Office File Desk",
   "description": "Fast construction office file-sharing web app with mobile Staff Upload and desktop Office PC Inbox.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

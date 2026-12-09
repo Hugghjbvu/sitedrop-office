@@ -26,7 +26,7 @@
     },
     "FileTransfer": {
       "title": "FileTransfer",
-      "description": "Uploaded file dispatch metadata sent from mobile Staff Upload to the Office PC Inbox.",
+      "description": "Uploaded file, text, or voice dispatch metadata sent from mobile Staff Upload to the Office PC Inbox.",
       "type": "object",
       "properties": {
         "officeId": {
@@ -46,6 +46,13 @@
           "minLength": 0,
           "maxLength": 60,
           "description": "Optional short sender name or site identifier."
+        },
+        "senderDeviceId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "Optional persistent device ID for tracking live status in My Sent Status."
         },
         "fileName": {
           "type": "string",
@@ -83,7 +90,7 @@
           "type": "string",
           "minLength": 0,
           "maxLength": 300,
-          "description": "Short handling instruction such as '2 copies'."
+          "description": "Short handling instruction or quick text message."
         },
         "status": {
           "type": "string",
@@ -103,6 +110,28 @@
           "maxLength": 16,
           "enum": ["wifi", "cloud"],
           "description": "Delivery transport used for this transfer ('wifi' Direct P2P or 'cloud' Firestore)."
+        },
+        "voiceNoteData": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 250000,
+          "description": "Optional short voice instruction encoded as Base64 audio (max 30s)."
+        },
+        "voiceNoteMimeType": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "description": "MIME type of the optional short voice instruction (e.g. audio/webm, audio/mp4)."
+        },
+        "voiceNoteDurationSec": {
+          "type": "number",
+          "description": "Duration in seconds (0 to 35) of the optional voice note."
+        },
+        "pcReply": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160,
+          "description": "Optional 1-line quick reply sent back from the Office PC operator."
         },
         "createdAt": {
           "type": "string",
@@ -169,6 +198,218 @@
         }
       },
       "required": ["officeId", "transferId", "index", "data", "createdAt"]
+    },
+    "SentReceipt": {
+      "title": "SentReceipt",
+      "description": "Lightweight sender status and PC quick-reply receipt synced for both Direct Wi-Fi and Cloud transfers.",
+      "type": "object",
+      "properties": {
+        "officeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent shared office document ID."
+        },
+        "transferId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Corresponding transfer ID."
+        },
+        "senderDeviceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Persistent device ID of the sending staff phone."
+        },
+        "senderRole": {
+          "type": "string",
+          "enum": ["CEO", "Manager", "Staff"],
+          "description": "Role of the sender."
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180,
+          "description": "Display label (file name or quick message preview)."
+        },
+        "taskTag": {
+          "type": "string",
+          "enum": ["Print", "Email", "Save"],
+          "description": "Requested office task."
+        },
+        "targetPc": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30,
+          "enum": ["All PCs", "Waqas", "NAC", "Laptop"],
+          "description": "Target office PC."
+        },
+        "transferMode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16,
+          "enum": ["wifi", "cloud"],
+          "description": "Transport mode used."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "done"],
+          "description": "Live processing status updated by the Office PC."
+        },
+        "pcReply": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160,
+          "description": "1-line quick reply sent back from the Office PC."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when sent."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest status or reply update."
+        }
+      },
+      "required": [
+        "officeId",
+        "transferId",
+        "senderDeviceId",
+        "senderRole",
+        "fileName",
+        "taskTag",
+        "targetPc",
+        "transferMode",
+        "status",
+        "pcReply",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OfficeReturn": {
+      "title": "OfficeReturn",
+      "description": "File sent in reverse from the Office PC back to Staff, Manager, or CEO mobile devices.",
+      "type": "object",
+      "properties": {
+        "officeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent shared office document ID."
+        },
+        "fromPc": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30,
+          "enum": ["All PCs", "Waqas", "NAC", "Laptop"],
+          "description": "Office PC that sent the file."
+        },
+        "recipientRole": {
+          "type": "string",
+          "enum": ["All", "CEO", "Manager", "Staff"],
+          "description": "Intended mobile recipient role."
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180,
+          "description": "Sanitized original file name."
+        },
+        "fileExt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 12,
+          "pattern": "^[a-z0-9]+$",
+          "description": "Lowercase file extension."
+        },
+        "mimeType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Validated MIME type."
+        },
+        "fileSize": {
+          "type": "number",
+          "description": "Original file size in bytes (1 to 10485760)."
+        },
+        "chunkCount": {
+          "type": "number",
+          "description": "Total Base64 chunks stored in subcollection (1 to 25)."
+        },
+        "note": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Optional short note from the office operator."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when sent."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "officeId",
+        "fromPc",
+        "recipientRole",
+        "fileName",
+        "fileExt",
+        "mimeType",
+        "fileSize",
+        "chunkCount",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OfficeReturnChunk": {
+      "title": "OfficeReturnChunk",
+      "description": "Ordered Base64 chunk for a PC-to-Mobile file return.",
+      "type": "object",
+      "properties": {
+        "officeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent shared office document ID."
+        },
+        "returnId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent office return document ID."
+        },
+        "index": {
+          "type": "number",
+          "description": "Zero-based chunk index (0 to 24)."
+        },
+        "data": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 700000,
+          "description": "Base64-encoded binary slice under 700 KB."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when chunk was written."
+        }
+      },
+      "required": ["officeId", "returnId", "index", "data", "createdAt"]
     },
     "OfficePresence": {
       "title": "OfficePresence",
@@ -327,11 +568,23 @@
     },
     "/offices/{officeId}/transfers/{transferId}": {
       "schema": { "$ref": "#/entities/FileTransfer" },
-      "description": "File transfers dispatched from Staff Upload to Office PC Inbox."
+      "description": "File, text, and voice transfers dispatched from Staff Upload to Office PC Inbox."
     },
     "/offices/{officeId}/transfers/{transferId}/chunks/{chunkId}": {
       "schema": { "$ref": "#/entities/FileChunk" },
       "description": "Ordered Base64 chunks (<700 KB each) containing the uploaded file contents."
+    },
+    "/offices/{officeId}/sentReceipts/{transferId}": {
+      "schema": { "$ref": "#/entities/SentReceipt" },
+      "description": "Lightweight sender status & PC reply receipts synced back to staff phones."
+    },
+    "/offices/{officeId}/officeReturns/{returnId}": {
+      "schema": { "$ref": "#/entities/OfficeReturn" },
+      "description": "Files sent from the Office PC back to Staff, Manager, or CEO mobile devices."
+    },
+    "/offices/{officeId}/officeReturns/{returnId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/OfficeReturnChunk" },
+      "description": "Ordered Base64 chunks (<700 KB each) for PC-to-Mobile reverse file sends."
     },
     "/offices/{officeId}/presence/{sessionId}": {
       "schema": { "$ref": "#/entities/OfficePresence" },
