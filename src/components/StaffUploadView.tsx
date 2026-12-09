@@ -21,6 +21,11 @@ import {
 } from 'lucide-react';
 import { sendFileTransfer, type UploadProgress } from '../lib/officeStore';
 import {
+  clearSharedQueryParam,
+  consumeSharedFile,
+  hasSharedQueryParam,
+} from '../lib/shareTarget';
+import {
   FILE_INPUT_ACCEPT,
   formatFileSize,
   getFileCategory,
@@ -149,6 +154,23 @@ export function StaffUploadView() {
     }
     setSelectedFile(file);
   };
+
+  // Pull files shared from Android Gallery / WhatsApp via Web Share Target (?shared=1)
+  useEffect(() => {
+    if (!hasSharedQueryParam()) return;
+
+    let cancelled = false;
+    clearSharedQueryParam();
+
+    void consumeSharedFile().then((sharedFile) => {
+      if (cancelled || !sharedFile) return;
+      applyFile(sharedFile);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0] ?? null;

@@ -26,6 +26,7 @@ import {
   renameOffice,
   setTransferStatus,
 } from './lib/officeStore';
+import { hasSharedQueryParam } from './lib/shareTarget';
 import { sanitizeTargetPc, sanitizeTransferMode } from './lib/validation';
 import {
   getOrCreatePcSessionId,
@@ -67,7 +68,9 @@ function matchesReceivingPc(transfer: FileTransfer, receivingPc: TargetPc): bool
 
 function SiteDropWorkspace() {
   const isDesktop = useIsDesktop();
-  const [desktopView, setDesktopView] = useState<AppView>('inbox');
+  const [desktopView, setDesktopView] = useState<AppView>(() =>
+    hasSharedQueryParam() ? 'upload' : 'inbox'
+  );
   const [officeName, setOfficeName] = useState<string>(DEFAULT_OFFICE_NAME);
   const [receivingPc, setReceivingPc] = useState<TargetPc>(() => {
     if (typeof window === 'undefined') return 'All PCs';
