@@ -19,15 +19,28 @@ import {
   type FileTransfer,
 } from './types';
 
-function getInitialView(): AppView {
-  if (typeof window !== 'undefined' && window.innerWidth < 768) {
-    return 'upload';
-  }
-  return 'inbox';
+const DESKTOP_MEDIA_QUERY = '(min-width: 900px)';
+
+function useIsDesktop(): boolean {
+  const [isDesktop, setIsDesktop] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    return window.matchMedia(DESKTOP_MEDIA_QUERY).matches;
+  });
+
+  useEffect(() => {
+    const mq = window.matchMedia(DESKTOP_MEDIA_QUERY);
+    const onChange = (event: MediaQueryListEvent) => setIsDesktop(event.matches);
+    setIsDesktop(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  return isDesktop;
 }
 
 function SiteDropWorkspace() {
-  const [activeView, setActiveView] = useState<AppView>(getInitialView);
+  const isDesktop = useIsDesktop();
+  const [desktopView, setDesktopView] = useState<AppView>('inbox');
   const [officeName, setOfficeName] = useState<string>(DEFAULT_OFFICE_NAME);
 
   const [transfers, setTransfers] = useState<FileTransfer[]>([]);
@@ -39,6 +52,9 @@ function SiteDropWorkspace() {
   if (listenerError) {
     throw listenerError;
   }
+
+  // Mobile (<900px) is strictly locked to Staff Upload; Desktop (>=900px) opens directly in Inbox
+  const activeView: AppView = isDesktop ? desktopView : 'upload';
 
   // Ensure the shared "Main Site Office" document exists and sync its display name
   useEffect(() => {
@@ -80,8 +96,13 @@ function SiteDropWorkspace() {
     };
   }, []);
 
-  // Live bounded Firestore subscription to /offices/main-site-office/transfers
+  // Only subscribe to Office PC Inbox transfers on Desktop (>=900px)
   useEffect(() => {
+    if (!isDesktop) {
+      setPreviewTransferId(null);
+      return;
+    }
+
     setTransfersLoading(true);
     const transfersPath = `offices/${SHARED_OFFICE_ID}/transfers`;
     const transfersQuery = query(
@@ -139,16 +160,11 @@ function SiteDropWorkspace() {
     );
 
     return unsubscribe;
-  }, []);
-
-  const pendingCount = useMemo(
-    () => transfers.filter((t) => t.status === 'pending').length,
-    [transfers]
-  );
+  }, [isDesktop]);
 
   const previewTransfer = useMemo(
-    () => transfers.find((t) => t.id === previewTransferId) ?? null,
-    [transfers, previewTransferId]
+    () => (isDesktop ? transfers.find((t) => t.id === previewTransferId) ?? null : null),
+    [isDesktop, transfers, previewTransferId]
   );
 
   const handleToggleStatus = useCallback(async (transfer: FileTransfer) => {
@@ -174,19 +190,14 @@ function SiteDropWorkspace() {
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
       <TopBar
+        isDesktop={isDesktop}
         activeView={activeView}
-        pendingCount={pendingCount}
-        onSelectView={setActiveView}
+        onSelectView={setDesktopView}
       />
 
       <main className="flex-1">
         {activeView === 'upload' ? (
-          <StaffUploadView
-            officeName={officeName}
-            recentTransfers={transfers}
-            onSwitchToInbox={() => setActiveView('inbox')}
-            onOpenTransfer={(item) => setPreviewTransferId(item.id)}
-          />
+          <StaffUploadView />
         ) : (
           <OfficeInboxView
             officeName={officeName}
@@ -196,16 +207,17 @@ function SiteDropWorkspace() {
             onOpenPreview={(item) => setPreviewTransferId(item.id)}
             onToggleStatus={handleToggleStatus}
             onDeleteTransfer={handleDeleteTransfer}
-            onSwitchToUpload={() => setActiveView('upload')}
           />
         )}
       </main>
 
-      <FilePreviewModal
-        transfer={previewTransfer}
-        onClose={() => setPreviewTransferId(null)}
-        onToggleStatus={handleToggleStatus}
-      />
+      {isDesktop && (
+        <FilePreviewModal
+          transfer={previewTransfer}
+          onClose={() => setPreviewTransferId(null)}
+          onToggleStatus={handleToggleStatus}
+        />
+      )}
     </div>
   );
 }
