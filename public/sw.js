@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sitedrop-shell-v3';
+const CACHE_NAME = 'sitedrop-shell-v4';
 const SHARE_CACHE_NAME = 'sitedrop-share-target-v1';
 const APP_SHELL = ['./', './index.html', './manifest.json', './icon.svg', './icon-192.png', './icon-512.png'];
 
@@ -32,11 +32,12 @@ async function handleShareTarget(request) {
   try {
     const formData = await request.formData();
 
+    // Collect ALL shared files from formData.getAll('files')
     let sharedFiles = formData
       .getAll('files')
       .filter((entry) => entry instanceof Blob && entry.size > 0);
 
-    // Fallback in case an app posts the shared file under another multipart field name
+    // Fallback in case an app posts shared files under another multipart field name
     if (sharedFiles.length === 0) {
       for (const value of formData.values()) {
         if (value instanceof Blob && value.size > 0) {
@@ -46,39 +47,48 @@ async function handleShareTarget(request) {
     }
 
     if (sharedFiles.length > 0) {
-      const file = sharedFiles[0];
-      const fileName =
-        typeof file.name === 'string' && file.name.trim().length > 0
-          ? file.name.trim()
-          : 'shared_file';
-      const mimeType = file.type || 'application/octet-stream';
-
-      const fileCacheUrl = new URL('./__sitedrop_shared_file', scopeBase).href;
-      const metaCacheUrl = new URL('./__sitedrop_shared_meta', scopeBase).href;
-
       const cache = await caches.open(SHARE_CACHE_NAME);
       const existingKeys = await cache.keys();
       await Promise.all(existingKeys.map((key) => cache.delete(key)));
 
-      // Store original uncompressed bytes
-      await cache.put(
-        fileCacheUrl,
-        new Response(file, {
-          headers: {
-            'Content-Type': mimeType,
-          },
-        })
-      );
+      const sharedAt = Date.now();
+      const metaFiles = [];
 
-      // Store UTF-8 filename and MIME metadata separately so special characters are preserved
+      for (let i = 0; i < sharedFiles.length; i++) {
+        const file = sharedFiles[i];
+        const fileName =
+          typeof file.name === 'string' && file.name.trim().length > 0
+            ? file.name.trim()
+            : `shared_file_${i + 1}`;
+        const mimeType = file.type || 'application/octet-stream';
+        const fileCacheUrl = new URL(`./__sitedrop_shared_file_${i}`, scopeBase).href;
+
+        // Store original uncompressed bytes for every shared file
+        await cache.put(
+          fileCacheUrl,
+          new Response(file, {
+            headers: {
+              'Content-Type': mimeType,
+            },
+          })
+        );
+
+        metaFiles.push({
+          index: i,
+          name: fileName,
+          type: mimeType,
+          size: file.size,
+        });
+      }
+
+      const metaCacheUrl = new URL('./__sitedrop_shared_meta', scopeBase).href;
       await cache.put(
         metaCacheUrl,
         new Response(
           JSON.stringify({
-            name: fileName,
-            type: mimeType,
-            size: file.size,
-            sharedAt: Date.now(),
+            count: metaFiles.length,
+            sharedAt,
+            files: metaFiles,
           }),
           {
             headers: {

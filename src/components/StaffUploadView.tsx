@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -13,6 +14,7 @@ import {
   FolderDown,
   Loader2,
   Mail,
+  Plus,
   Printer,
   Send,
   Upload,
@@ -22,7 +24,7 @@ import {
 import { sendFileTransfer, type UploadProgress } from '../lib/officeStore';
 import {
   clearSharedQueryParam,
-  consumeSharedFile,
+  consumeSharedFiles,
   hasSharedQueryParam,
 } from '../lib/shareTarget';
 import {
@@ -54,6 +56,46 @@ const QUICK_NOTES = ['2 copies', 'Color', 'A3', 'Urgent'] as const;
 const SENDER_ROLE_STORAGE_KEY = 'sitedrop_sender_role';
 const SENDER_NAME_STORAGE_KEY = 'sitedrop_sender_name';
 
+interface SelectedFileItem {
+  id: string;
+  file: File;
+  previewUrl: string | null;
+}
+
+interface BatchProgress {
+  currentIndex: number; // 1-based index of file currently being sent
+  total: number;
+  currentFileId: string;
+  fileProgress: UploadProgress | null;
+}
+
+interface SentNotice {
+  count: number;
+  firstFileName: string;
+  taskTag: TaskTag;
+  targetPc: TargetPc;
+  wifiCount: number;
+  cloudCount: number;
+}
+
+function createSelectedFileItem(file: File): SelectedFileItem {
+  const ext = file.name.split('.').pop()?.toLowerCase() || '';
+  const previewUrl =
+    getFileCategory(ext) === 'Image' && ext !== 'heic' ? URL.createObjectURL(file) : null;
+  const id = `${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+  return { id, file, previewUrl };
+}
+
+function revokeItemPreview(item: SelectedFileItem) {
+  if (item.previewUrl) {
+    URL.revokeObjectURL(item.previewUrl);
+  }
+}
+
+function isSameFileSignature(a: File, b: File): boolean {
+  return a.name === b.name && a.size === b.size && a.lastModified === b.lastModified;
+}
+
 function TaskIcon({ tag }: { tag: TaskTag }) {
   if (tag === 'Print') return <Printer className="w-4 h-4 shrink-0" />;
   if (tag === 'Email') return <Mail className="w-4 h-4 shrink-0" />;
@@ -72,24 +114,33 @@ export function StaffUploadView() {
   const [targetPc, setTargetPc] = useState<TargetPc>('All PCs');
   const [taskTag, setTaskTag] = useState<TaskTag>('Print');
   const [note, setNote] = useState('');
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null);
+  const [selectedItems, setSelectedItems] = useState<SelectedFileItem[]>([]);
   const [isDragging, setIsDragging] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null);
+  const [batchProgress, setBatchProgress] = useState<BatchProgress | null>(null);
+  const [sentIdsInBatch, setSentIdsInBatch] = useState<Set<string>>(() => new Set());
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [sentNotice, setSentNotice] = useState<{
-    fileName: string;
-    taskTag: TaskTag;
-    targetPc: TargetPc;
-    mode: TransferMode;
-  } | null>(null);
+  const [sentNotice, setSentNotice] = useState<SentNotice | null>(null);
   const [onlinePeers, setOnlinePeers] = useState<OnlineOfficePeer[]>([]);
   const [presenceLoaded, setPresenceLoaded] = useState(false);
   const [wifiStatus, setWifiStatus] = useState<WifiLinkStatus>('checking');
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const preconnectorRef = useRef<DirectWifiPreconnector | null>(null);
+  const selectedItemsRef = useRef<SelectedFileItem[]>(selectedItems);
+
+  useEffect(() => {
+    selectedItemsRef.current = selectedItems;
+  }, [selectedItems]);
+
+  // Clean up any active thumbnail object URLs on unmount
+  useEffect(() => {
+    return () => {
+      for (const item of selectedItemsRef.current) {
+        revokeItemPreview(item);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const pool = new DirectWifiPreconnector(setWifiStatus);
@@ -125,56 +176,82 @@ export function StaffUploadView() {
     localStorage.setItem(SENDER_NAME_STORAGE_KEY, senderName);
   }, [senderName]);
 
-  useEffect(() => {
-    if (!selectedFile) {
-      setImagePreviewUrl(null);
-      return;
-    }
-    const ext = selectedFile.name.split('.').pop()?.toLowerCase() || '';
-    if (getFileCategory(ext) === 'Image' && ext !== 'heic') {
-      const url = URL.createObjectURL(selectedFile);
-      setImagePreviewUrl(url);
-      return () => URL.revokeObjectURL(url);
-    }
-    setImagePreviewUrl(null);
-  }, [selectedFile]);
-
-  const applyFile = (file: File | null) => {
+  const appendFiles = useCallback((incomingFiles: File[]) => {
+    if (incomingFiles.length === 0) return;
     setErrorMsg(null);
     setSentNotice(null);
-    if (!file) {
-      setSelectedFile(null);
-      return;
-    }
-    const validationError = validateSelectedFile(file);
-    if (validationError) {
-      setErrorMsg(validationError);
-      setSelectedFile(null);
-      return;
-    }
-    setSelectedFile(file);
-  };
 
-  // Pull files shared from Android Gallery / WhatsApp via Web Share Target (?shared=1)
+    const validFiles: File[] = [];
+    const errors: string[] = [];
+
+    for (const file of incomingFiles) {
+      const validationError = validateSelectedFile(file);
+      if (validationError) {
+        errors.push(`${file.name}: ${validationError}`);
+      } else {
+        validFiles.push(file);
+      }
+    }
+
+    if (validFiles.length > 0) {
+      setSelectedItems((prev) => {
+        const next = [...prev];
+        for (const file of validFiles) {
+          const alreadyExists = next.some((item) => isSameFileSignature(item.file, file));
+          if (!alreadyExists) {
+            next.push(createSelectedFileItem(file));
+          }
+        }
+        return next;
+      });
+    }
+
+    if (errors.length === 1) {
+      setErrorMsg(errors[0]);
+    } else if (errors.length > 1) {
+      setErrorMsg(`${errors.length} files skipped. ${errors[0]}`);
+    }
+  }, []);
+
+  const removeFileById = useCallback((id: string) => {
+    setErrorMsg(null);
+    setSelectedItems((prev) => {
+      const target = prev.find((item) => item.id === id);
+      if (target) revokeItemPreview(target);
+      return prev.filter((item) => item.id !== id);
+    });
+  }, []);
+
+  const clearAllFiles = useCallback(() => {
+    setErrorMsg(null);
+    setSelectedItems((prev) => {
+      for (const item of prev) {
+        revokeItemPreview(item);
+      }
+      return [];
+    });
+  }, []);
+
+  // Pull ALL files shared from Android Gallery / WhatsApp via Web Share Target (?shared=1)
   useEffect(() => {
     if (!hasSharedQueryParam()) return;
 
     let cancelled = false;
     clearSharedQueryParam();
 
-    void consumeSharedFile().then((sharedFile) => {
-      if (cancelled || !sharedFile) return;
-      applyFile(sharedFile);
+    void consumeSharedFiles().then((sharedFiles) => {
+      if (cancelled || sharedFiles.length === 0) return;
+      appendFiles(sharedFiles);
     });
 
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [appendFiles]);
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0] ?? null;
-    applyFile(file);
+    const incoming = e.target.files ? Array.from(e.target.files) : [];
+    appendFiles(incoming);
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
     }
@@ -183,8 +260,8 @@ export function StaffUploadView() {
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsDragging(false);
-    const file = e.dataTransfer.files?.[0] ?? null;
-    applyFile(file);
+    const incoming = e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
+    appendFiles(incoming);
   };
 
   const handleQuickNote = (preset: string) => {
@@ -199,41 +276,79 @@ export function StaffUploadView() {
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!selectedFile) {
+    if (selectedItems.length === 0) {
       setErrorMsg('Select a file first.');
       return;
     }
 
+    const queue = [...selectedItems];
+    const total = queue.length;
+    const sentTag = taskTag;
+    const sentTarget = targetPc;
+
     setSubmitting(true);
-    setUploadProgress(null);
     setErrorMsg(null);
     setSentNotice(null);
+    setSentIdsInBatch(new Set());
+
+    const completedIds = new Set<string>();
+    let wifiCount = 0;
+    let cloudCount = 0;
 
     try {
-      const sentName = selectedFile.name;
-      const sentTag = taskTag;
-      const sentTarget = targetPc;
-      const result = await sendFileTransfer(
-        {
-          file: selectedFile,
-          senderRole,
-          senderName,
-          targetPc: sentTarget,
-          taskTag,
-          note,
-          knownPeers: matchingPeers,
-          preconnector: preconnectorRef.current,
-        },
-        (progress) => setUploadProgress(progress)
-      );
+      for (let i = 0; i < queue.length; i++) {
+        const item = queue[i];
+        setBatchProgress({
+          currentIndex: i + 1,
+          total,
+          currentFileId: item.id,
+          fileProgress: null,
+        });
 
-      setSelectedFile(null);
+        const result = await sendFileTransfer(
+          {
+            file: item.file,
+            senderRole,
+            senderName,
+            targetPc: sentTarget,
+            taskTag: sentTag,
+            note,
+            knownPeers: matchingPeers,
+            preconnector: preconnectorRef.current,
+          },
+          (progress) => {
+            setBatchProgress({
+              currentIndex: i + 1,
+              total,
+              currentFileId: item.id,
+              fileProgress: progress,
+            });
+          }
+        );
+
+        if (result.mode === 'wifi') {
+          wifiCount += 1;
+        } else {
+          cloudCount += 1;
+        }
+
+        completedIds.add(item.id);
+        setSentIdsInBatch(new Set(completedIds));
+      }
+
+      // All files sent — clear queue and revoke preview URLs
+      for (const item of queue) {
+        revokeItemPreview(item);
+      }
+      setSelectedItems([]);
       setNote('');
       setSentNotice({
-        fileName: sentName,
+        count: total,
+        firstFileName: queue[0].file.name,
         taskTag: sentTag,
         targetPc: sentTarget,
-        mode: result.mode,
+        wifiCount,
+        cloudCount,
       });
     } catch (error) {
       let msg = 'Could not send file. Please try again.';
@@ -245,12 +360,35 @@ export function StaffUploadView() {
           msg = error.message;
         }
       }
-      setErrorMsg(msg);
+
+      // Remove already-delivered files from the queue so retrying only sends remaining files
+      if (completedIds.size > 0) {
+        setSelectedItems((prev) => {
+          for (const item of prev) {
+            if (completedIds.has(item.id)) revokeItemPreview(item);
+          }
+          return prev.filter((item) => !completedIds.has(item.id));
+        });
+        setErrorMsg(`Sent ${completedIds.size} of ${total} files. ${msg}`);
+      } else {
+        setErrorMsg(msg);
+      }
     } finally {
       setSubmitting(false);
-      setUploadProgress(null);
+      setBatchProgress(null);
+      setSentIdsInBatch(new Set());
     }
   };
+
+  const overallPercent = useMemo(() => {
+    if (!batchProgress) return 0;
+    const filePct = batchProgress.fileProgress?.percent ?? 0;
+    if (batchProgress.total <= 1) return filePct;
+    const doneFiles = Math.max(0, batchProgress.currentIndex - 1);
+    return Math.min(100, Math.round(((doneFiles + filePct / 100) / batchProgress.total) * 100));
+  }, [batchProgress]);
+
+  const currentProgressMode: TransferMode | null = batchProgress?.fileProgress?.mode ?? null;
 
   return (
     <div className="max-w-lg mx-auto px-4 py-4 sm:py-6">
@@ -266,25 +404,34 @@ export function StaffUploadView() {
             <div className="flex items-center gap-2 min-w-0">
               <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
               <p className="min-w-0 truncate font-medium">
-                Sent to {sentNotice.targetPc} · {sentNotice.fileName} ({sentNotice.taskTag})
+                {sentNotice.count === 1
+                  ? `Sent to ${sentNotice.targetPc} · ${sentNotice.firstFileName} (${sentNotice.taskTag})`
+                  : `Sent ${sentNotice.count} files to ${sentNotice.targetPc} (${sentNotice.taskTag})`}
               </p>
             </div>
             <span
               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border whitespace-nowrap shrink-0 ${
-                sentNotice.mode === 'wifi'
+                sentNotice.wifiCount > 0 && sentNotice.cloudCount === 0
                   ? 'bg-emerald-100/80 border-emerald-300 text-emerald-800'
                   : 'bg-sky-50 border-sky-200 text-sky-800'
               }`}
             >
-              {sentNotice.mode === 'wifi' ? (
+              {sentNotice.wifiCount > 0 && sentNotice.cloudCount === 0 ? (
                 <>
                   <Wifi className="w-3 h-3 shrink-0" />
                   <span>Direct Wi-Fi</span>
                 </>
-              ) : (
+              ) : sentNotice.wifiCount === 0 ? (
                 <>
                   <Cloud className="w-3 h-3 shrink-0" />
                   <span>Cloud</span>
+                </>
+              ) : (
+                <>
+                  <Wifi className="w-3 h-3 shrink-0" />
+                  <span>
+                    {sentNotice.wifiCount} Wi-Fi · {sentNotice.cloudCount} Cloud
+                  </span>
                 </>
               )}
             </span>
@@ -312,8 +459,9 @@ export function StaffUploadView() {
                 <button
                   key={role}
                   type="button"
+                  disabled={submitting}
                   onClick={() => setSenderRole(role)}
-                  className={`min-h-[44px] px-3 py-2 rounded-lg text-sm font-semibold border transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-600 ${
+                  className={`min-h-[44px] px-3 py-2 rounded-lg text-sm font-semibold border transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-600 ${
                     active
                       ? 'bg-slate-900 border-slate-900 text-white'
                       : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
@@ -327,11 +475,12 @@ export function StaffUploadView() {
           <input
             type="text"
             value={senderName}
+            disabled={submitting}
             onChange={(e) => setSenderName(e.target.value)}
             maxLength={BLUEPRINT_LIMITS.SENDER_NAME_MAX_LENGTH}
             placeholder="Name (optional)"
             aria-label="Sender name"
-            className="mt-2 w-full min-h-[42px] px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:border-amber-600 focus:ring-2 focus:ring-amber-600/15 transition-colors"
+            className="mt-2 w-full min-h-[42px] px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:border-amber-600 focus:ring-2 focus:ring-amber-600/15 transition-colors disabled:opacity-60"
           />
         </div>
 
@@ -372,9 +521,10 @@ export function StaffUploadView() {
                 <button
                   key={pc}
                   type="button"
+                  disabled={submitting}
                   onClick={() => setTargetPc(pc)}
                   aria-pressed={active}
-                  className={`min-h-[40px] px-2 py-1.5 rounded-full text-xs font-semibold border transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-600 ${
+                  className={`min-h-[40px] px-2 py-1.5 rounded-full text-xs font-semibold border transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-600 ${
                     active
                       ? 'bg-slate-900 border-slate-900 text-white'
                       : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
@@ -387,21 +537,46 @@ export function StaffUploadView() {
           </div>
         </div>
 
-        {/* 2. File Picker */}
+        {/* 3. File Picker (Multi-File) */}
         <div>
-          <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-            File
-          </label>
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <label className="block text-xs font-semibold text-slate-700">
+              {selectedItems.length > 1 ? `Files (${selectedItems.length})` : 'File'}
+            </label>
+            {selectedItems.length > 0 && !submitting && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700 hover:text-amber-800 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add</span>
+                </button>
+                {selectedItems.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={clearAllFiles}
+                    className="text-xs font-medium text-slate-500 hover:text-slate-800 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
           <input
             ref={fileInputRef}
             type="file"
+            multiple
             accept={FILE_INPUT_ACCEPT}
             onChange={handleFileChange}
             className="sr-only"
             id="sitedrop-file-input"
           />
 
-          {!selectedFile ? (
+          {selectedItems.length === 0 ? (
             <div
               onDragOver={(e) => {
                 e.preventDefault();
@@ -425,47 +600,86 @@ export function StaffUploadView() {
               }`}
             >
               <Upload className="w-5 h-5 text-slate-600 mb-1.5" />
-              <p className="text-sm font-semibold text-slate-900">Choose file</p>
+              <p className="text-sm font-semibold text-slate-900">Choose files</p>
               <p className="text-xs text-slate-500 mt-0.5">
                 PDF, Image, Excel, Word · 100 MB Wi-Fi / 10 MB Cloud
               </p>
             </div>
           ) : (
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 flex items-center gap-3">
-              {imagePreviewUrl ? (
-                <img
-                  src={imagePreviewUrl}
-                  alt={selectedFile.name}
-                  className="w-12 h-12 rounded-lg object-cover border border-slate-200 shrink-0 bg-white"
-                />
-              ) : (
-                <FileTypeIcon
-                  ext={selectedFile.name.split('.').pop()?.toLowerCase() || 'file'}
-                  size="sm"
-                />
-              )}
-              <div className="min-w-0 flex-1">
-                <p className="text-sm font-semibold text-slate-900 truncate">
-                  {selectedFile.name}
-                </p>
-                <p className="text-xs text-slate-500 font-mono tabular-nums">
-                  {getFileCategory(selectedFile.name.split('.').pop() || '')} ·{' '}
-                  {formatFileSize(selectedFile.size)}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => applyFile(null)}
-                aria-label="Remove file"
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 rounded-lg transition-colors cursor-pointer shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setIsDragging(true);
+              }}
+              onDragLeave={() => setIsDragging(false)}
+              onDrop={handleDrop}
+              className={`space-y-1.5 max-h-[240px] overflow-y-auto rounded-xl transition-colors ${
+                isDragging ? 'ring-2 ring-amber-500/60 bg-amber-50/30 p-1' : ''
+              }`}
+            >
+              {selectedItems.map((item) => {
+                const ext = item.file.name.split('.').pop()?.toLowerCase() || 'file';
+                const isDone = sentIdsInBatch.has(item.id);
+                const isSendingThis =
+                  submitting && batchProgress?.currentFileId === item.id;
+
+                return (
+                  <div
+                    key={item.id}
+                    className={`rounded-xl border px-2.5 py-2 flex items-center gap-2.5 transition-colors ${
+                      isDone
+                        ? 'border-emerald-200 bg-emerald-50/60'
+                        : isSendingThis
+                          ? 'border-amber-300 bg-amber-50/50'
+                          : 'border-slate-200 bg-slate-50'
+                    }`}
+                  >
+                    {item.previewUrl ? (
+                      <img
+                        src={item.previewUrl}
+                        alt={item.file.name}
+                        className="w-10 h-10 rounded-lg object-cover border border-slate-200 shrink-0 bg-white"
+                      />
+                    ) : (
+                      <FileTypeIcon ext={ext} size="sm" />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-semibold text-slate-900 truncate">
+                        {item.file.name}
+                      </p>
+                      <p className="text-xs text-slate-500 font-mono tabular-nums">
+                        {getFileCategory(ext)} · {formatFileSize(item.file.size)}
+                      </p>
+                    </div>
+                    {isDone ? (
+                      <CheckCircle2
+                        aria-label="Sent"
+                        className="w-4 h-4 text-emerald-600 shrink-0 mr-2"
+                      />
+                    ) : isSendingThis ? (
+                      <Loader2
+                        aria-label="Sending"
+                        className="w-4 h-4 text-amber-600 animate-spin shrink-0 mr-2"
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={() => removeFileById(item.id)}
+                        aria-label={`Remove ${item.file.name}`}
+                        className="min-h-[38px] min-w-[38px] flex items-center justify-center text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 rounded-lg transition-colors cursor-pointer shrink-0 disabled:opacity-40"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
 
-        {/* 3. Task */}
+        {/* 4. Task */}
         <div>
           <label className="block text-xs font-semibold text-slate-700 mb-1.5">
             Task
@@ -477,8 +691,9 @@ export function StaffUploadView() {
                 <button
                   key={tag}
                   type="button"
+                  disabled={submitting}
                   onClick={() => setTaskTag(tag)}
-                  className={`min-h-[44px] px-3 py-2 rounded-lg text-sm font-semibold border transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-600 ${
+                  className={`min-h-[44px] px-3 py-2 rounded-lg text-sm font-semibold border transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-600 ${
                     active
                       ? 'bg-amber-600 border-amber-600 text-white'
                       : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
@@ -492,7 +707,7 @@ export function StaffUploadView() {
           </div>
         </div>
 
-        {/* 4. Note */}
+        {/* 5. Note */}
         <div>
           <label
             htmlFor="sitedrop-note-input"
@@ -504,18 +719,20 @@ export function StaffUploadView() {
             id="sitedrop-note-input"
             type="text"
             value={note}
+            disabled={submitting}
             onChange={(e) => setNote(e.target.value)}
             maxLength={BLUEPRINT_LIMITS.NOTE_MAX_LENGTH}
             placeholder='e.g. "2 copies"'
-            className="w-full min-h-[44px] px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-amber-600 focus:ring-2 focus:ring-amber-600/15 transition-colors"
+            className="w-full min-h-[44px] px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-amber-600 focus:ring-2 focus:ring-amber-600/15 transition-colors disabled:opacity-60"
           />
           <div className="mt-2 flex flex-wrap gap-1.5">
             {QUICK_NOTES.map((preset) => (
               <button
                 key={preset}
                 type="button"
+                disabled={submitting}
                 onClick={() => handleQuickNote(preset)}
-                className="px-2.5 py-1 min-h-[34px] text-xs font-medium text-slate-600 bg-slate-50 hover:bg-slate-100 hover:text-slate-900 border border-slate-200 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+                className="px-2.5 py-1 min-h-[34px] text-xs font-medium text-slate-600 bg-slate-50 hover:bg-slate-100 hover:text-slate-900 border border-slate-200 rounded-md transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
               >
                 + {preset}
               </button>
@@ -523,34 +740,44 @@ export function StaffUploadView() {
           </div>
         </div>
 
-        {/* 5. Send */}
+        {/* 6. Send */}
         <div className="pt-1 space-y-2">
-          {submitting && uploadProgress && (
+          {submitting && batchProgress && (
             <div className="space-y-1" aria-live="polite">
               <div className="flex items-center justify-between text-xs text-slate-600 font-mono tabular-nums">
-                <span className="inline-flex items-center gap-1.5 font-sans font-medium">
-                  {uploadProgress.mode === 'wifi' ? (
+                <span className="inline-flex items-center gap-1.5 font-sans font-medium truncate">
+                  {currentProgressMode === 'wifi' ? (
                     <>
                       <Wifi className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                      <span>
-                        {uploadProgress.stage === 'connecting'
-                          ? 'Connecting Direct Wi-Fi...'
-                          : 'Direct Wi-Fi'}
+                      <span className="truncate">
+                        {batchProgress.total > 1
+                          ? `Sending ${batchProgress.currentIndex} of ${batchProgress.total} · Direct Wi-Fi`
+                          : batchProgress.fileProgress?.stage === 'connecting'
+                            ? 'Connecting Direct Wi-Fi...'
+                            : 'Direct Wi-Fi'}
+                      </span>
+                    </>
+                  ) : currentProgressMode === 'cloud' ? (
+                    <>
+                      <Cloud className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                      <span className="truncate">
+                        {batchProgress.total > 1
+                          ? `Sending ${batchProgress.currentIndex} of ${batchProgress.total} · Cloud`
+                          : `Cloud · Part ${batchProgress.fileProgress?.completedChunks ?? 0}/${batchProgress.fileProgress?.totalChunks ?? 1}`}
                       </span>
                     </>
                   ) : (
-                    <>
-                      <Cloud className="w-3.5 h-3.5 text-sky-600 shrink-0" />
-                      <span>
-                        Cloud · Part {uploadProgress.completedChunks}/{uploadProgress.totalChunks}
-                      </span>
-                    </>
+                    <span>
+                      {batchProgress.total > 1
+                        ? `Sending ${batchProgress.currentIndex} of ${batchProgress.total}...`
+                        : 'Sending...'}
+                    </span>
                   )}
                 </span>
-                <span>{uploadProgress.percent}%</span>
+                <span className="shrink-0">{overallPercent}%</span>
               </div>
               <progress
-                value={uploadProgress.percent}
+                value={overallPercent}
                 max={100}
                 aria-label="Upload progress"
                 className="w-full h-1.5 rounded-full overflow-hidden accent-amber-600"
@@ -560,26 +787,33 @@ export function StaffUploadView() {
 
           <button
             type="submit"
-            disabled={submitting || !selectedFile}
+            disabled={submitting || selectedItems.length === 0}
             className="w-full min-h-[48px] px-5 py-2.5 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 disabled:text-slate-500 text-white text-sm font-semibold rounded-xl transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
           >
             {submitting ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                 <span>
-                  {uploadProgress?.mode === 'wifi'
-                    ? uploadProgress.stage === 'connecting'
-                      ? 'Connecting Direct Wi-Fi...'
-                      : `Direct Wi-Fi (${uploadProgress.percent}%)`
-                    : uploadProgress && uploadProgress.totalChunks > 1
-                      ? `Uploading Cloud (${uploadProgress.percent}%)`
-                      : 'Sending...'}
+                  {batchProgress && batchProgress.total > 1
+                    ? `Sending ${batchProgress.currentIndex} of ${batchProgress.total}...`
+                    : currentProgressMode === 'wifi'
+                      ? batchProgress?.fileProgress?.stage === 'connecting'
+                        ? 'Connecting Direct Wi-Fi...'
+                        : `Direct Wi-Fi (${overallPercent}%)`
+                      : batchProgress?.fileProgress &&
+                          batchProgress.fileProgress.totalChunks > 1
+                        ? `Uploading Cloud (${overallPercent}%)`
+                        : 'Sending...'}
                 </span>
               </>
             ) : (
               <>
                 <Send className="w-4 h-4 shrink-0" />
-                <span>Send</span>
+                <span>
+                  {selectedItems.length > 1
+                    ? `Send ${selectedItems.length} Files`
+                    : 'Send'}
+                </span>
               </>
             )}
           </button>
