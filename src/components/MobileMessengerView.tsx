@@ -750,113 +750,131 @@ export function MobileMessengerView({
 
   return (
     <div className="h-[100dvh] w-full flex flex-col bg-[#edf1f5] overflow-hidden">
-      {/* 1. WhatsApp-style Mobile Top Header */}
-      <header className="h-14 shrink-0 bg-white border-b border-slate-200 px-3 flex items-center justify-between gap-2 z-30">
-        {/* Left: Target PC selector dropdown + live Wi-Fi/Cloud status */}
-        <div ref={pcMenuRef} className="relative min-w-0">
-          <button
-            type="button"
-            onClick={() => setPcMenuOpen((v) => !v)}
-            aria-expanded={pcMenuOpen}
-            aria-label="Select target office PC"
-            className="flex items-center gap-2.5 min-h-[44px] pr-2 py-1 rounded-xl hover:bg-slate-50 transition-colors cursor-pointer text-left max-w-[210px]"
-          >
-            <div className="relative shrink-0">
-              <img
-                src="./icon.svg"
-                alt=""
-                aria-hidden="true"
-                className="w-9 h-9 rounded-full bg-slate-900 p-1.5"
-              />
+      {/* 1. WhatsApp-style Mobile Top Header (exact 56px height, 12px horizontal padding) */}
+      <header className="h-[56px] shrink-0 bg-white border-b border-slate-200 px-[12px] flex items-center justify-between gap-2.5 z-30">
+        {/* Left: Sender 36px Profile Avatar + Name (15px bold) & Role (12px muted) */}
+        <button
+          type="button"
+          onClick={() => setProfileOpen(true)}
+          aria-label="Edit profile"
+          className="min-w-0 flex-1 h-[44px] -ml-1 pl-1 pr-2 rounded-xl hover:bg-slate-50 active:bg-slate-100 transition-colors flex items-center gap-2.5 cursor-pointer text-left"
+        >
+          <UserAvatar
+            name={profile.name}
+            role={profile.role}
+            avatarUrl={profile.avatar}
+            size="sm"
+          />
+          <div className="min-w-0 flex flex-col justify-center">
+            <span className="font-display text-[15px] font-bold text-slate-900 leading-[1.2] truncate">
+              {displayName}
+            </span>
+            <span className="text-[12px] font-medium text-slate-500 leading-[1.2] truncate mt-0.5">
+              {profile.role}
+            </span>
+          </div>
+        </button>
+
+        {/* Right: PWA Install (when available) + Compact Target PC Pill with inline status dot */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <PWAInstallButton />
+
+          <div ref={pcMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setPcMenuOpen((v) => !v)}
+              aria-expanded={pcMenuOpen}
+              aria-label={`Target PC: ${targetPc} (${
+                wifiStatus === 'connected'
+                  ? 'Direct Wi-Fi'
+                  : wifiStatus === 'checking'
+                    ? 'Checking'
+                    : 'Cloud'
+              })`}
+              title={
+                wifiStatus === 'connected'
+                  ? 'Direct Wi-Fi Connected'
+                  : wifiStatus === 'checking'
+                    ? 'Checking Direct Wi-Fi...'
+                    : 'Cloud Mode'
+              }
+              className="h-9 px-3 rounded-full bg-slate-100 hover:bg-slate-200/80 active:bg-slate-200 border border-slate-200/90 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+            >
               <span
                 aria-hidden="true"
-                className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-white ${
+                className={`w-2 h-2 rounded-full shrink-0 ${
                   wifiStatus === 'connected'
                     ? 'bg-emerald-500'
                     : wifiStatus === 'checking'
-                      ? 'bg-slate-300'
+                      ? 'bg-slate-400 animate-pulse'
                       : 'bg-sky-500'
                 }`}
               />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-1">
-                <span className="font-display text-sm font-bold text-slate-900 truncate">
-                  {targetPc}
-                </span>
-                <ChevronDown className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-              </div>
-              <p
-                className={`text-[11px] font-medium leading-tight truncate ${
-                  wifiStatus === 'connected' ? 'text-emerald-600' : 'text-slate-500'
-                }`}
-              >
-                {wifiStatus === 'connected'
-                  ? 'Direct Wi-Fi'
-                  : wifiStatus === 'checking'
-                    ? 'Checking...'
-                    : 'Cloud'}
-              </p>
-            </div>
-          </button>
+              <span className="text-[13px] font-semibold text-slate-800 leading-none whitespace-nowrap">
+                {targetPc}
+              </span>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+            </button>
 
-          {pcMenuOpen && (
-            <div
-              role="menu"
-              className="absolute left-0 top-full mt-1.5 w-48 bg-white border border-slate-200 rounded-xl shadow-lg py-1 z-40"
-            >
-              <p className="px-3 py-1 text-[11px] font-semibold text-slate-400">
-                Send To Office PC
-              </p>
-              {TARGET_PCS.map((pc) => {
-                const active = targetPc === pc;
-                return (
-                  <button
-                    key={pc}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={active}
-                    onClick={() => {
-                      setTargetPc(pc);
-                      setPcMenuOpen(false);
-                    }}
-                    className={`w-full px-3 py-2.5 text-left text-sm flex items-center justify-between cursor-pointer transition-colors ${
-                      active
-                        ? 'bg-slate-900 text-white font-semibold'
-                        : 'text-slate-800 hover:bg-slate-50 font-medium'
+            {pcMenuOpen && (
+              <div
+                role="menu"
+                className="absolute right-0 top-full mt-1.5 w-52 bg-white border border-slate-200 rounded-xl shadow-lg py-1 z-40"
+              >
+                <div className="px-3 py-1.5 border-b border-slate-100 flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-slate-400">Send To PC</span>
+                  <span
+                    className={`inline-flex items-center gap-1 text-[11px] font-semibold ${
+                      wifiStatus === 'connected'
+                        ? 'text-emerald-600'
+                        : wifiStatus === 'checking'
+                          ? 'text-slate-400'
+                          : 'text-sky-600'
                     }`}
                   >
-                    <span>{pc}</span>
-                    {active && <Check className="w-4 h-4 shrink-0" />}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        {/* Right: PWA Install (if available) + Profile Avatar & Name */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          <PWAInstallButton />
-          <button
-            type="button"
-            onClick={() => setProfileOpen(true)}
-            aria-label="Edit profile"
-            className="min-h-[44px] pl-2 pr-1 py-1 rounded-full hover:bg-slate-100 transition-colors inline-flex items-center gap-2 cursor-pointer max-w-[155px]"
-          >
-            <div className="text-right min-w-0">
-              <p className="text-xs font-semibold text-slate-900 truncate leading-tight">
-                {displayName}
-              </p>
-              <p className="text-[10px] text-slate-500 leading-tight truncate">{profile.role}</p>
-            </div>
-            <UserAvatar
-              name={profile.name}
-              role={profile.role}
-              avatarUrl={profile.avatar}
-              size="sm"
-            />
-          </button>
+                    <span
+                      aria-hidden="true"
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        wifiStatus === 'connected'
+                          ? 'bg-emerald-500'
+                          : wifiStatus === 'checking'
+                            ? 'bg-slate-400'
+                            : 'bg-sky-500'
+                      }`}
+                    />
+                    {wifiStatus === 'connected'
+                      ? 'Direct Wi-Fi'
+                      : wifiStatus === 'checking'
+                        ? 'Checking...'
+                        : 'Cloud'}
+                  </span>
+                </div>
+                {TARGET_PCS.map((pc) => {
+                  const active = targetPc === pc;
+                  return (
+                    <button
+                      key={pc}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={active}
+                      onClick={() => {
+                        setTargetPc(pc);
+                        setPcMenuOpen(false);
+                      }}
+                      className={`w-full px-3 py-2.5 text-left text-sm flex items-center justify-between cursor-pointer transition-colors ${
+                        active
+                          ? 'bg-slate-900 text-white font-semibold'
+                          : 'text-slate-800 hover:bg-slate-50 font-medium'
+                      }`}
+                    >
+                      <span>{pc}</span>
+                      {active && <Check className="w-4 h-4 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       </header>
 
