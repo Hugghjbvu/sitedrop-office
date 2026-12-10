@@ -1,26 +1,31 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
-  <!-- Minimalist dark navy geometric document silhouette on transparent background -->
-  <path
-    d="M122 48C101.013 48 84 65.013 84 86V426C84 446.987 101.013 464 122 464H390C410.987 464 428 446.987 428 426V164L312 48H122Z"
-    fill="#0F172A"
-  />
-  <!-- Folded top-right corner in construction orange -->
-  <path
-    d="M312 48V138C312 152.359 323.641 164 338 164H428L312 48Z"
-    fill="#F97316"
-  />
-  <!-- Geometric upward upload arrow in construction orange -->
-  <path
-    d="M256 180L180 256H228V336H284V256H332L256 180Z"
-    fill="#F97316"
-  />
-  <!-- Clean base tray bar -->
+  <defs>
+    <linearGradient id="sd-tile" x1="64" y1="32" x2="448" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E293B" />
+      <stop offset="100%" stop-color="#0F172A" />
+    </linearGradient>
+    <linearGradient id="sd-accent" x1="256" y1="104" x2="256" y2="312" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FB923C" />
+      <stop offset="100%" stop-color="#EA580C" />
+    </linearGradient>
+  </defs>
+  <!-- Crisp rounded-square tile snapped cleanly to 16px/32px pixel grids -->
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#sd-tile)" />
   <rect
-    x="168"
-    y="366"
-    width="176"
-    height="28"
-    rx="14"
-    fill="#F8FAFC"
+    x="22"
+    y="22"
+    width="468"
+    height="468"
+    rx="106"
+    stroke="#FFFFFF"
+    stroke-opacity="0.1"
+    stroke-width="12"
   />
+  <!-- Bold high-contrast orange upload arrow (razor-sharp at 16px-32px) -->
+  <path
+    d="M256 108L142 222C136 228 140 240 150 240H216V300C216 308.837 223.163 316 232 316H280C288.837 316 296 308.837 296 300V240H362C372 240 376 228 370 222L256 108Z"
+    fill="url(#sd-accent)"
+  />
+  <!-- Clean pure-white drop tray base -->
+  <rect x="128" y="348" width="256" height="48" rx="24" fill="#FFFFFF" />
 </svg>

@@ -4,10 +4,11 @@
   "short_name": "SiteDrop",
   "description": "Fast construction office file-sharing web app for mobile Staff Upload and desktop Office PC Inbox.",
   "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone"],
   "start_url": "/sitedrop-office/",
   "scope": "/sitedrop-office/",
-  "theme_color": "#0F172A",
-  "background_color": "#F8FAFC",
+  "theme_color": "#ffffff",
+  "background_color": "#ffffff",
   "icons": [
     {
       "src": "/sitedrop-office/icon-192.png",
