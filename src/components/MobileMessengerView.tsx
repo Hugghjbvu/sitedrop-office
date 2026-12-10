@@ -24,10 +24,8 @@ import {
   Monitor,
   Paperclip,
   Pencil,
-  Play,
   Printer,
   Send,
-  Square,
   Trash2,
   Upload,
   Wifi,
@@ -49,6 +47,7 @@ import {
 import {
   deleteOfficeReturn,
   downloadOfficeReturnBlob,
+  parseVoiceDurationFromFileName,
   removeTransferById,
   sendFileTransfer,
   sendTextMessageTransfer,
@@ -75,16 +74,12 @@ import {
   getOrCreateSenderDeviceId,
   isPreviewableInBrowser,
   isTextOnlyTransfer,
+  isVoiceOnlyTransfer,
   sanitizeTargetPc,
   validateSelectedFile,
 } from '../lib/validation';
-import {
-  base64AudioToBlob,
-  formatVoiceDuration,
-  isVoiceRecordingSupported,
-  startVoiceNoteRecording,
-  type ActiveVoiceRecorder,
-} from '../lib/voiceNote';
+import { formatVoiceDuration } from '../lib/voiceNote';
+import { useHoldToRecordVoice } from '../hooks/useHoldToRecordVoice';
 import {
   DirectWifiPreconnector,
   filterMatchingPeers,
@@ -242,13 +237,6 @@ export function MobileMessengerView({
     getInitialDisplayWifiStatus()
   );
 
-  // Voice recording state
-  const voiceSupported = useMemo(() => isVoiceRecordingSupported(), []);
-  const [recording, setRecording] = useState(false);
-  const [recordingSec, setRecordingSec] = useState(0);
-  const [voiceNote, setVoiceNote] = useState<VoiceNoteAttachment | null>(null);
-  const [previewingVoice, setPreviewingVoice] = useState(false);
-
   // Chat history state (local sent items + live Firestore status receipts + local-only hidden IDs)
   const [localSentItems, setLocalSentItems] = useState<LocalSentItem[]>(() =>
     loadLocalSentItems()
@@ -272,9 +260,6 @@ export function MobileMessengerView({
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const preconnectorRef = useRef<DirectWifiPreconnector | null>(null);
   const selectedItemsRef = useRef<SelectedFileItem[]>(selectedItems);
-  const recorderRef = useRef<ActiveVoiceRecorder | null>(null);
-  const voiceAudioRef = useRef<HTMLAudioElement | null>(null);
-  const voiceAudioUrlRef = useRef<string | null>(null);
   const feedContainerRef = useRef<HTMLDivElement | null>(null);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
   const pcMenuRef = useRef<HTMLDivElement | null>(null);
@@ -310,26 +295,11 @@ export function MobileMessengerView({
     return () => window.removeEventListener('pointerdown', onPointerDown);
   }, [pcMenuOpen]);
 
-  const stopVoicePreview = useCallback(() => {
-    if (voiceAudioRef.current) {
-      voiceAudioRef.current.pause();
-      voiceAudioRef.current = null;
-    }
-    if (voiceAudioUrlRef.current) {
-      URL.revokeObjectURL(voiceAudioUrlRef.current);
-      voiceAudioUrlRef.current = null;
-    }
-    setPreviewingVoice(false);
-  }, []);
-
   useEffect(() => {
     return () => {
       for (const item of selectedItemsRef.current) revokePreview(item);
-      recorderRef.current?.cancel();
-      recorderRef.current = null;
-      stopVoicePreview();
     };
-  }, [stopVoicePreview]);
+  }, []);
 
   // Listen to live Network Information API ("change"), online, offline, and visibilitychange events
   useEffect(() => {
@@ -568,69 +538,6 @@ export function MobileMessengerView({
     });
   };
 
-  const handleStartVoiceRecord = async () => {
-    if (recording || submitting) return;
-    stopVoicePreview();
-    setErrorMsg(null);
-    try {
-      const active = await startVoiceNoteRecording({
-        onTick: (sec) => setRecordingSec(sec),
-        onAutoComplete: (attachment, err) => {
-          recorderRef.current = null;
-          setRecording(false);
-          if (err) setErrorMsg(err);
-          else if (attachment) setVoiceNote(attachment);
-        },
-      });
-      recorderRef.current = active;
-      setRecordingSec(0);
-      setRecording(true);
-    } catch (err) {
-      setRecording(false);
-      setErrorMsg(
-        err instanceof DOMException && err.name === 'NotAllowedError'
-          ? 'Allow microphone access to record a voice note.'
-          : err instanceof Error
-            ? err.message
-            : 'Could not start voice recording.'
-      );
-    }
-  };
-
-  const handleStopVoiceRecord = async () => {
-    const active = recorderRef.current;
-    if (!active) return;
-    recorderRef.current = null;
-    setRecording(false);
-    const attachment = await active.stop();
-    if (attachment) setVoiceNote(attachment);
-  };
-
-  const handleCancelVoiceRecord = () => {
-    const active = recorderRef.current;
-    recorderRef.current = null;
-    setRecording(false);
-    setRecordingSec(0);
-    active?.cancel();
-  };
-
-  const handleToggleVoicePreview = () => {
-    if (!voiceNote) return;
-    if (previewingVoice) {
-      stopVoicePreview();
-      return;
-    }
-    const blob = base64AudioToBlob(voiceNote.data, voiceNote.mimeType);
-    const url = URL.createObjectURL(blob);
-    const audio = new Audio(url);
-    voiceAudioRef.current = audio;
-    voiceAudioUrlRef.current = url;
-    audio.onended = () => stopVoicePreview();
-    audio.onerror = () => stopVoicePreview();
-    setPreviewingVoice(true);
-    void audio.play().catch(() => stopVoicePreview());
-  };
-
   const buildFinalNote = (rawNote: string, isUrgentFlag: boolean): string => {
     const trimmed = rawNote.trim();
     if (!isUrgentFlag) return trimmed;
@@ -640,29 +547,21 @@ export function MobileMessengerView({
       : 'Urgent';
   };
 
-  const hasSendablePayload =
-    selectedItems.length > 0 || note.trim().length > 0 || Boolean(voiceNote);
+  const handleAutoSendVoiceNote = useCallback(
+    async (recordedVoice: VoiceNoteAttachment) => {
+      if (submitting) return;
+      const finalNote = buildFinalNote('', urgent);
+      const sentTag = taskTag;
+      const sentTarget = targetPc;
 
-  const handleSend = async (e?: FormEvent) => {
-    e?.preventDefault();
-    if (submitting || recording || !hasSendablePayload) return;
-
-    stopVoicePreview();
-    const rawNote = note.trim();
-    const finalNote = buildFinalNote(rawNote, urgent);
-    const sentTag = taskTag;
-    const sentTarget = targetPc;
-
-    setSubmitting(true);
-    setErrorMsg(null);
-
-    // 1. Standalone Voice Note
-    if (selectedItems.length === 0 && !rawNote && voiceNote) {
+      setSubmitting(true);
+      setErrorMsg(null);
       setBatchProgress({ currentIndex: 1, total: 1, fileProgress: null });
+
       try {
         const result = await sendVoiceNoteTransfer(
           {
-            voiceNote,
+            voiceNote: recordedVoice,
             note: finalNote,
             senderRole: profile.role,
             senderName: profile.name,
@@ -677,7 +576,7 @@ export function MobileMessengerView({
 
         const nextLocal = saveLocalSentItem({
           id: result.transferId,
-          fileName: `Voice Note (${formatVoiceDuration(voiceNote.durationSec)})`,
+          fileName: `Voice Note (${formatVoiceDuration(recordedVoice.durationSec)})`,
           fileExt: 'webm',
           fileSize: 0,
           note: finalNote,
@@ -685,13 +584,12 @@ export function MobileMessengerView({
           targetPc: sentTarget,
           transferMode: result.mode,
           isVoiceOnly: true,
-          voiceNoteData: voiceNote.data,
-          voiceNoteMimeType: voiceNote.mimeType,
-          voiceNoteDurationSec: voiceNote.durationSec,
+          voiceNoteData: recordedVoice.data,
+          voiceNoteMimeType: recordedVoice.mimeType,
+          voiceNoteDurationSec: recordedVoice.durationSec,
           createdAtMs: Date.now(),
         });
         setLocalSentItems(nextLocal);
-        setVoiceNote(null);
         setUrgent(false);
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : 'Could not send voice note.');
@@ -699,10 +597,38 @@ export function MobileMessengerView({
         setSubmitting(false);
         setBatchProgress(null);
       }
-      return;
-    }
+    },
+    [matchingPeers, profile.avatar, profile.name, profile.role, submitting, targetPc, taskTag, urgent]
+  );
 
-    // 2. Quick Text Message (with optional voice note)
+  const {
+    voiceSupported,
+    isRecording: recording,
+    recordingSec,
+    dragLeftPx,
+    hintText: voiceHintText,
+    micButtonHandlers,
+  } = useHoldToRecordVoice({
+    disabled: submitting,
+    onSendVoiceNote: handleAutoSendVoiceNote,
+    onError: setErrorMsg,
+  });
+
+  const hasSendablePayload = selectedItems.length > 0 || note.trim().length > 0;
+
+  const handleSend = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (submitting || recording || !hasSendablePayload) return;
+
+    const rawNote = note.trim();
+    const finalNote = buildFinalNote(rawNote, urgent);
+    const sentTag = taskTag;
+    const sentTarget = targetPc;
+
+    setSubmitting(true);
+    setErrorMsg(null);
+
+    // 1. Quick Text Message
     if (selectedItems.length === 0 && rawNote) {
       setBatchProgress({ currentIndex: 1, total: 1, fileProgress: null });
       try {
@@ -714,7 +640,7 @@ export function MobileMessengerView({
             senderAvatar: profile.avatar,
             targetPc: sentTarget,
             taskTag: sentTag,
-            voiceNote,
+            voiceNote: null,
             knownPeers: matchingPeers,
             preconnector: preconnectorRef.current,
           },
@@ -731,14 +657,10 @@ export function MobileMessengerView({
           targetPc: sentTarget,
           transferMode: result.mode,
           isTextOnly: true,
-          voiceNoteData: voiceNote?.data,
-          voiceNoteMimeType: voiceNote?.mimeType,
-          voiceNoteDurationSec: voiceNote?.durationSec,
           createdAtMs: Date.now(),
         });
         setLocalSentItems(nextLocal);
         setNote('');
-        setVoiceNote(null);
         setUrgent(false);
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : 'Could not send message.');
@@ -783,7 +705,6 @@ export function MobileMessengerView({
 
         const results = await Promise.allSettled(
           queue.map(async (item, i) => {
-            const itemVoice = i === 0 ? voiceNote : null;
             const result = await sendFileTransfer(
               {
                 file: item.file,
@@ -793,7 +714,7 @@ export function MobileMessengerView({
                 targetPc: sentTarget,
                 taskTag: sentTag,
                 note: finalNote,
-                voiceNote: itemVoice,
+                voiceNote: null,
                 knownPeers: matchingPeers,
                 preconnector: preconnectorRef.current,
               },
@@ -819,9 +740,6 @@ export function MobileMessengerView({
               targetPc: sentTarget,
               transferMode: result.mode,
               imageThumbDataUrl: thumb,
-              voiceNoteData: itemVoice?.data,
-              voiceNoteMimeType: itemVoice?.mimeType,
-              voiceNoteDurationSec: itemVoice?.durationSec,
               createdAtMs: Date.now() + i,
             });
             setLocalSentItems(nextLocal);
@@ -842,7 +760,6 @@ export function MobileMessengerView({
           const item = queue[i];
           setBatchProgress({ currentIndex: i + 1, total, fileProgress: null });
 
-          const itemVoice = i === 0 ? voiceNote : null;
           const result = await sendFileTransfer(
             {
               file: item.file,
@@ -852,7 +769,7 @@ export function MobileMessengerView({
               targetPc: sentTarget,
               taskTag: sentTag,
               note: finalNote,
-              voiceNote: itemVoice,
+              voiceNote: null,
               knownPeers: matchingPeers,
               preconnector: preconnectorRef.current,
             },
@@ -871,9 +788,6 @@ export function MobileMessengerView({
             targetPc: sentTarget,
             transferMode: result.mode,
             imageThumbDataUrl: thumb,
-            voiceNoteData: itemVoice?.data,
-            voiceNoteMimeType: itemVoice?.mimeType,
-            voiceNoteDurationSec: itemVoice?.durationSec,
             createdAtMs: Date.now() + i,
           });
           setLocalSentItems(nextLocal);
@@ -884,7 +798,6 @@ export function MobileMessengerView({
       for (const item of queue) revokePreview(item);
       setSelectedItems([]);
       setNote('');
-      setVoiceNote(null);
       setUrgent(false);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not send file.';
@@ -1420,8 +1333,11 @@ export function MobileMessengerView({
             if (entry.kind === 'incoming') {
               const ret = entry.item;
               const isText = isTextOnlyTransfer(ret);
+              const isVoice = isVoiceOnlyTransfer(ret) && Boolean(ret.fileUrl);
               const isImg =
-                getFileCategory(ret.fileExt) === 'Image' && ret.fileExt.toLowerCase() !== 'heic';
+                !isVoice &&
+                getFileCategory(ret.fileExt) === 'Image' &&
+                ret.fileExt.toLowerCase() !== 'heic';
               const isPdf = ret.fileExt.toLowerCase() === 'pdf';
               const isBusy = downloadingReturnId === ret.id;
 
@@ -1450,7 +1366,14 @@ export function MobileMessengerView({
                       </div>
                     </div>
 
-                    {isText ? (
+                    {isVoice && ret.fileUrl ? (
+                      <VoiceNotePlayer
+                        audioUrl={ret.fileUrl}
+                        mimeType={ret.mimeType}
+                        durationSec={parseVoiceDurationFromFileName(ret.fileName)}
+                        variant="incoming"
+                      />
+                    ) : isText ? (
                       <p className="text-sm text-slate-900 whitespace-pre-wrap break-words leading-snug">
                         {ret.note || ret.fileName}
                       </p>
@@ -1685,79 +1608,6 @@ export function MobileMessengerView({
           </div>
         )}
 
-        {/* Active Recording Strip */}
-        {recording && (
-          <div className="mx-3 mt-2 px-3 py-2 rounded-xl bg-red-50 border border-red-200 flex items-center justify-between gap-2 text-xs text-red-800">
-            <div className="inline-flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-red-600 animate-pulse" />
-              <span className="font-semibold font-mono tabular-nums">
-                Recording {formatVoiceDuration(recordingSec)} / 0:30
-              </span>
-            </div>
-            <div className="inline-flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => void handleStopVoiceRecord()}
-                className="px-2.5 py-1 bg-red-600 hover:bg-red-700 text-white font-semibold rounded-lg cursor-pointer"
-              >
-                Done
-              </button>
-              <button
-                type="button"
-                onClick={handleCancelVoiceRecord}
-                aria-label="Cancel voice recording"
-                className="p-1 text-red-600 hover:text-red-900 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Recorded Voice Note Attachment Strip */}
-        {!recording && voiceNote && (
-          <div className="mx-3 mt-2 px-2.5 py-1.5 rounded-xl bg-rose-50 border border-rose-200 flex items-center justify-between gap-2 text-xs text-rose-900">
-            <div className="inline-flex items-center gap-2 min-w-0">
-              <button
-                type="button"
-                disabled={submitting}
-                onClick={handleToggleVoicePreview}
-                className="min-h-[30px] px-2.5 py-1 rounded-lg bg-rose-600 text-white font-semibold inline-flex items-center gap-1 cursor-pointer"
-              >
-                {previewingVoice ? (
-                  <>
-                    <Square className="w-2.5 h-2.5 fill-current" />
-                    <span>Stop</span>
-                  </>
-                ) : (
-                  <>
-                    <Play className="w-2.5 h-2.5 fill-current" />
-                    <span>Play</span>
-                  </>
-                )}
-              </button>
-              <span className="font-medium truncate">
-                Voice note ·{' '}
-                <span className="font-mono tabular-nums">
-                  {formatVoiceDuration(voiceNote.durationSec)}
-                </span>
-              </span>
-            </div>
-            <button
-              type="button"
-              disabled={submitting}
-              onClick={() => {
-                stopVoicePreview();
-                setVoiceNote(null);
-              }}
-              aria-label="Remove voice note"
-              className="p-1 text-rose-600 hover:text-rose-900 cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        )}
-
         {/* Queued Files / Photos Preview Strip */}
         {selectedItems.length > 0 && (
           <div className="px-3 pt-2 flex items-center gap-2 overflow-x-auto">
@@ -1871,54 +1721,76 @@ export function MobileMessengerView({
             className="sr-only"
           />
 
-          <div className="flex-1 min-w-0 flex items-center bg-slate-100 rounded-full px-1.5 min-h-[44px] border border-transparent focus-within:border-slate-300 focus-within:bg-white transition-colors">
-            <button
-              type="button"
-              disabled={submitting}
-              onClick={() => docInputRef.current?.click()}
-              aria-label="Attach documents (PDF, Excel, Word, PowerPoint)"
-              title="Documents (PDF, Excel, Word, PPTX)"
-              className="w-9 h-9 rounded-full flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition-colors shrink-0 cursor-pointer disabled:opacity-40"
-            >
-              <Paperclip className="w-[18px] h-[18px]" />
-            </button>
-            <button
-              type="button"
-              disabled={submitting}
-              onClick={() => galleryInputRef.current?.click()}
-              aria-label="Choose photos from gallery"
-              title="Photos / Gallery"
-              className="w-9 h-9 rounded-full flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition-colors shrink-0 cursor-pointer disabled:opacity-40"
-            >
-              <ImageIcon className="w-[18px] h-[18px]" />
-            </button>
-            <button
-              type="button"
-              disabled={submitting}
-              onClick={() => cameraInputRef.current?.click()}
-              aria-label="Take a photo with camera"
-              title="Camera"
-              className="md:hidden w-9 h-9 rounded-full flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition-colors shrink-0 cursor-pointer disabled:opacity-40"
-            >
-              <Camera className="w-[18px] h-[18px]" />
-            </button>
+          {recording ? (
+            <div className="flex-1 min-w-0 flex items-center justify-between gap-2 bg-red-50/90 border border-red-200 rounded-full px-3.5 min-h-[44px] select-none overflow-hidden">
+              <div className="inline-flex items-center gap-2 shrink-0">
+                <span className="w-2.5 h-2.5 rounded-full bg-red-600 animate-pulse shrink-0" />
+                <span className="font-mono tabular-nums text-sm font-semibold text-red-700">
+                  {formatVoiceDuration(recordingSec)}
+                </span>
+              </div>
+              <span
+                className={`text-xs truncate transition-all ${
+                  dragLeftPx >= 45
+                    ? 'text-red-600 font-semibold -translate-x-2'
+                    : dragLeftPx >= 20
+                      ? 'text-slate-500 font-medium -translate-x-1'
+                      : 'text-slate-400 font-medium'
+                }`}
+              >
+                ‹ Slide left to cancel
+              </span>
+            </div>
+          ) : (
+            <div className="flex-1 min-w-0 flex items-center bg-slate-100 rounded-full px-1.5 min-h-[44px] border border-transparent focus-within:border-slate-300 focus-within:bg-white transition-colors">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => docInputRef.current?.click()}
+                aria-label="Attach documents (PDF, Excel, Word, PowerPoint)"
+                title="Documents (PDF, Excel, Word, PPTX)"
+                className="w-9 h-9 rounded-full flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition-colors shrink-0 cursor-pointer disabled:opacity-40"
+              >
+                <Paperclip className="w-[18px] h-[18px]" />
+              </button>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => galleryInputRef.current?.click()}
+                aria-label="Choose photos from gallery"
+                title="Photos / Gallery"
+                className="w-9 h-9 rounded-full flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition-colors shrink-0 cursor-pointer disabled:opacity-40"
+              >
+                <ImageIcon className="w-[18px] h-[18px]" />
+              </button>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => cameraInputRef.current?.click()}
+                aria-label="Take a photo with camera"
+                title="Camera"
+                className="md:hidden w-9 h-9 rounded-full flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition-colors shrink-0 cursor-pointer disabled:opacity-40"
+              >
+                <Camera className="w-[18px] h-[18px]" />
+              </button>
 
-            <input
-              type="text"
-              value={note}
-              disabled={submitting}
-              onChange={(e) => setNote(e.target.value)}
-              maxLength={BLUEPRINT_LIMITS.NOTE_MAX_LENGTH}
-              placeholder="Type a message..."
-              aria-label="Message or note"
-              className="flex-1 min-w-0 bg-transparent px-2 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none disabled:opacity-50"
-            />
-          </div>
+              <input
+                type="text"
+                value={note}
+                disabled={submitting}
+                onChange={(e) => setNote(e.target.value)}
+                maxLength={BLUEPRINT_LIMITS.NOTE_MAX_LENGTH}
+                placeholder="Type a message..."
+                aria-label="Message or note"
+                className="flex-1 min-w-0 bg-transparent px-2 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none disabled:opacity-50"
+              />
+            </div>
+          )}
 
-          {hasSendablePayload ? (
+          {hasSendablePayload && !recording ? (
             <button
               type="submit"
-              disabled={submitting || recording}
+              disabled={submitting}
               aria-label="Send"
               className="w-11 h-11 rounded-full bg-orange-600 hover:bg-orange-700 disabled:bg-slate-300 text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:cursor-not-allowed shadow-xs"
             >
@@ -1929,25 +1801,30 @@ export function MobileMessengerView({
               )}
             </button>
           ) : (
-            <button
-              type="button"
-              disabled={submitting || !voiceSupported}
-              onClick={() =>
-                recording ? void handleStopVoiceRecord() : void handleStartVoiceRecord()
-              }
-              aria-label={recording ? 'Stop recording voice note' : 'Record voice note'}
-              className={`w-11 h-11 rounded-full flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-40 shadow-xs ${
-                recording
-                  ? 'bg-red-600 hover:bg-red-700 text-white'
-                  : 'bg-slate-900 hover:bg-slate-800 text-white'
-              }`}
-            >
-              {recording ? (
-                <Square className="w-4 h-4 fill-current" />
-              ) : (
-                <Mic className="w-4 h-4" />
+            <div className="relative shrink-0">
+              {voiceHintText && (
+                <div
+                  role="status"
+                  className="absolute right-0 bottom-full mb-2 px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-medium whitespace-nowrap shadow-md pointer-events-none"
+                >
+                  {voiceHintText}
+                </div>
               )}
-            </button>
+              <button
+                type="button"
+                disabled={submitting || !voiceSupported}
+                {...micButtonHandlers}
+                aria-label="Hold to record voice note"
+                title="Hold to record, release to send, slide left to cancel"
+                className={`w-11 h-11 rounded-full flex items-center justify-center shrink-0 touch-none select-none transition-all cursor-pointer disabled:opacity-40 shadow-xs ${
+                  recording
+                    ? 'bg-red-600 text-white scale-110 ring-4 ring-red-500/25 shadow-md'
+                    : 'bg-slate-900 hover:bg-slate-800 text-white'
+                }`}
+              >
+                <Mic className="w-4 h-4 pointer-events-none" />
+              </button>
+            </div>
           )}
         </form>
       </div>

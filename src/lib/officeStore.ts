@@ -885,6 +885,41 @@ export interface SendOfficeReturnInput {
   note: string;
 }
 
+export function parseVoiceDurationFromFileName(fileName: string): number {
+  const match = fileName.match(/^Voice_Note_(\d+)s_/i);
+  if (!match) return 0;
+  const parsed = Number.parseInt(match[1], 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+export async function sendOfficeReturnVoiceNote(input: {
+  fromPc: TargetPc;
+  recipientRole: OfficeReturnRecipient;
+  voiceNote: VoiceNoteAttachment;
+}): Promise<string> {
+  const ext = getAudioExtForMime(input.voiceNote.mimeType);
+  const durationSec = Math.max(1, Math.min(35, Math.round(input.voiceNote.durationSec)));
+  const stamp = new Date().toTimeString().slice(0, 8).replace(/:/g, '');
+  const binary = atob(input.voiceNote.data);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const voiceFile = new File([bytes], `Voice_Note_${durationSec}s_${stamp}.${ext}`, {
+    type: input.voiceNote.mimeType || 'audio/webm',
+    lastModified: Date.now(),
+  });
+  return sendOfficeReturnCore(
+    {
+      file: voiceFile,
+      fromPc: input.fromPc,
+      recipientRole: input.recipientRole,
+      note: '',
+    },
+    'voice'
+  );
+}
+
 export async function sendOfficeReturnTextMessage(input: {
   fromPc: TargetPc;
   recipientRole: OfficeReturnRecipient;
@@ -905,7 +940,7 @@ export async function sendOfficeReturnTextMessage(input: {
       recipientRole: input.recipientRole,
       note: cleanNote,
     },
-    true
+    'text'
   );
 }
 
@@ -913,15 +948,15 @@ export async function sendOfficeReturnFile(
   input: SendOfficeReturnInput,
   onProgress?: (percent: number) => void
 ): Promise<string> {
-  return sendOfficeReturnCore(input, false, onProgress);
+  return sendOfficeReturnCore(input, 'file', onProgress);
 }
 
 async function sendOfficeReturnCore(
   input: SendOfficeReturnInput,
-  isTextMessage: boolean,
+  kind: 'file' | 'text' | 'voice',
   onProgress?: (percent: number) => void
 ): Promise<string> {
-  if (!isTextMessage) {
+  if (kind === 'file') {
     const validationError = validateSelectedFile(input.file);
     if (validationError) {
       throw new Error(validationError);
@@ -935,7 +970,12 @@ async function sendOfficeReturnCore(
   await ensureSharedOffice();
 
   const cleanFileName = sanitizeFileName(input.file.name);
-  const cleanFileExt = isTextMessage ? 'txt' : extractSafeExtension(cleanFileName);
+  const cleanFileExt =
+    kind === 'text'
+      ? 'txt'
+      : kind === 'voice'
+        ? getAudioExtForMime(input.file.type || 'audio/webm')
+        : extractSafeExtension(cleanFileName);
   const cleanMimeType = resolveSafeMimeType(cleanFileExt).slice(
     0,
     BLUEPRINT_LIMITS.MIME_TYPE_MAX_LENGTH
@@ -952,7 +992,7 @@ async function sendOfficeReturnCore(
   let uploadedFileUrl = '';
   let uploadedStoragePath = '';
 
-  if (!isTextMessage) {
+  if (kind !== 'text') {
     const targetStoragePath = buildStoragePath('returns', returnId, cleanFileName);
     const uploaded = await uploadFileToSupabaseStorage(
       input.file,

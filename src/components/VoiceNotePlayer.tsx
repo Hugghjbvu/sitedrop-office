@@ -3,7 +3,8 @@ import { Mic, Pause, Play } from 'lucide-react';
 import { base64AudioToBlob, formatVoiceDuration } from '../lib/voiceNote';
 
 interface VoiceNotePlayerProps {
-  base64Data: string;
+  base64Data?: string;
+  audioUrl?: string;
   mimeType?: string;
   durationSec?: number;
   variant?: 'outgoing' | 'incoming';
@@ -13,6 +14,7 @@ const WAVE_BARS = [35, 65, 90, 50, 80, 100, 60, 45, 85, 70, 40, 95, 55, 75, 45, 
 
 export function VoiceNotePlayer({
   base64Data,
+  audioUrl,
   mimeType = 'audio/webm',
   durationSec = 0,
   variant = 'incoming',
@@ -20,8 +22,15 @@ export function VoiceNotePlayer({
   const [playing, setPlaying] = useState(false);
   const [progress, setProgress] = useState(0); // 0..1
   const [currentSec, setCurrentSec] = useState(0);
+  const [resolvedDurationSec, setResolvedDurationSec] = useState(durationSec);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const urlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (durationSec > 0) {
+      setResolvedDurationSec(durationSec);
+    }
+  }, [durationSec]);
 
   const cleanup = useCallback(() => {
     if (audioRef.current) {
@@ -56,14 +65,30 @@ export function VoiceNotePlayer({
     }
 
     try {
-      const blob = base64AudioToBlob(base64Data, mimeType);
-      const url = URL.createObjectURL(blob);
-      const audio = new Audio(url);
-      audioRef.current = audio;
-      urlRef.current = url;
+      let srcUrl = '';
+      if (base64Data && base64Data.length > 0) {
+        const blob = base64AudioToBlob(base64Data, mimeType);
+        srcUrl = URL.createObjectURL(blob);
+        urlRef.current = srcUrl;
+      } else if (audioUrl) {
+        srcUrl = audioUrl;
+      } else {
+        return;
+      }
 
+      const audio = new Audio(srcUrl);
+      audioRef.current = audio;
+
+      audio.onloadedmetadata = () => {
+        if (Number.isFinite(audio.duration) && audio.duration > 0) {
+          setResolvedDurationSec(Math.max(1, Math.round(audio.duration)));
+        }
+      };
       audio.ontimeupdate = () => {
-        const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : durationSec || 1;
+        const dur =
+          Number.isFinite(audio.duration) && audio.duration > 0
+            ? audio.duration
+            : resolvedDurationSec || 1;
         setCurrentSec(audio.currentTime);
         setProgress(Math.min(1, audio.currentTime / dur));
       };
@@ -133,7 +158,9 @@ export function VoiceNotePlayer({
             isOutgoing ? 'text-slate-300' : 'text-slate-500'
           }`}
         >
-          <span>{playing ? formatVoiceDuration(currentSec) : formatVoiceDuration(durationSec)}</span>
+          <span>
+            {playing ? formatVoiceDuration(currentSec) : formatVoiceDuration(resolvedDurationSec)}
+          </span>
           <Mic className="w-2.5 h-2.5 opacity-70" />
         </div>
       </div>
