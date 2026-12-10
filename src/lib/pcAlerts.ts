@@ -224,59 +224,39 @@ async function dispatchNativeNotification(
 
   const url = window.location.href;
 
-  const buildSwOptions = (icon: string): NotificationOptions & { renotify?: boolean } => ({
-    body,
-    icon,
-    badge: defaultIconUrl,
-    tag,
-    renotify: true,
-    requireInteraction: urgent,
-    silent: false,
-    data: {
-      transferId: messageId,
-      url,
-    },
-  });
+  // 1. ALWAYS try window `new Notification(...)` FIRST (works natively in Electron .exe & Desktop Chrome/Edge)
+  try {
+    const notification = new Notification(title, {
+      body,
+      icon: iconUrl,
+      tag,
+      silent: false,
+    });
+    notification.onclick = () => {
+      window.focus();
+      notification.close();
+    };
+    return;
+  } catch {
+    // Fall through to Service Worker registration.showNotification (e.g. Android Chrome)
+  }
 
-  const fallbackToWindowNotification = (icon: string = iconUrl) => {
-    try {
-      const notification = new Notification(title, {
-        body,
-        icon,
-        tag,
-        requireInteraction: urgent,
-        silent: false,
-        data: {
-          transferId: messageId,
-          url,
-        },
-      });
-      notification.onclick = () => {
-        window.focus();
-        notification.close();
-      };
-    } catch {
-      if (icon !== defaultIconUrl) {
-        try {
-          const notification = new Notification(title, {
-            body,
-            icon: defaultIconUrl,
-            tag,
-            requireInteraction: urgent,
-            silent: false,
-          });
-          notification.onclick = () => {
-            window.focus();
-            notification.close();
-          };
-        } catch {
-          // Ignore if browser restricts window Notification constructor
-        }
-      }
-    }
-  };
-
+  // 2. Fallback to Service Worker `registration.showNotification` only if `new Notification` threw
   if ('serviceWorker' in navigator) {
+    const buildSwOptions = (icon: string): NotificationOptions & { renotify?: boolean } => ({
+      body,
+      icon,
+      badge: defaultIconUrl,
+      tag,
+      renotify: true,
+      requireInteraction: urgent,
+      silent: false,
+      data: {
+        transferId: messageId,
+        url,
+      },
+    });
+
     try {
       let reg: ServiceWorkerRegistration | undefined;
       if (typeof navigator.serviceWorker.getRegistration === 'function') {
@@ -289,20 +269,16 @@ async function dispatchNativeNotification(
       if (reg && reg.active && typeof reg.showNotification === 'function') {
         try {
           await reg.showNotification(title, buildSwOptions(iconUrl));
-          return;
         } catch {
           if (iconUrl !== defaultIconUrl) {
             await reg.showNotification(title, buildSwOptions(defaultIconUrl));
-            return;
           }
         }
       }
     } catch {
-      // Fall through to window Notification API
+      // Ignore if neither notification path is permitted
     }
   }
-
-  fallbackToWindowNotification();
 }
 
 export function showDesktopTransferNotification(

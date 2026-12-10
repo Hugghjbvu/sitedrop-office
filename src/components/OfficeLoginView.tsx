@@ -57,14 +57,9 @@ export function OfficeLoginView() {
             draggable={false}
             className="w-[38px] h-[38px] rounded-[9px] shrink-0 select-none shadow-2xs"
           />
-          <div className="min-w-0">
-            <h1 className="font-display text-lg font-bold tracking-[-0.02em] text-slate-900 leading-tight">
-              Office Desk Login
-            </h1>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Sign in to access the office inbox and PC sharing.
-            </p>
-          </div>
+          <h1 className="font-display text-lg font-bold tracking-[-0.02em] text-slate-900 leading-tight">
+            Site Drop
+          </h1>
         </div>
 
         {errorMsg && (
@@ -82,7 +77,7 @@ export function OfficeLoginView() {
               htmlFor="office-login-email"
               className="block text-xs font-semibold text-slate-700"
             >
-              Office Email
+              Email
             </label>
             <div className="relative">
               <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -97,7 +92,7 @@ export function OfficeLoginView() {
                   setEmail(e.target.value);
                   if (errorMsg) setErrorMsg(null);
                 }}
-                placeholder="name@company.com"
+                placeholder="Email"
                 disabled={submitting}
                 className="w-full h-11 pl-10 pr-3.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-slate-900 focus:outline-none transition-colors disabled:opacity-60"
               />
@@ -123,7 +118,7 @@ export function OfficeLoginView() {
                   setPassword(e.target.value);
                   if (errorMsg) setErrorMsg(null);
                 }}
-                placeholder="Enter office password"
+                placeholder="Password"
                 disabled={submitting}
                 className="w-full h-11 pl-10 pr-10 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-slate-900 focus:outline-none transition-colors disabled:opacity-60"
               />
@@ -149,10 +144,7 @@ export function OfficeLoginView() {
                 <span>Signing in...</span>
               </>
             ) : (
-              <>
-                <span>Open Office Desk</span>
-                <ArrowRight className="w-4 h-4" />
-              </>
+              <span>Sign In</span>
             )}
           </button>
         </form>
@@ -205,7 +197,7 @@ export function OfficePcIdentityPicker({
   return (
     <div className="min-h-[100dvh] w-full bg-[#F1F5F9] flex items-center justify-center p-4">
       <div className="w-full max-w-[420px] bg-white border border-slate-200/90 rounded-2xl shadow-sm p-7 space-y-5">
-        <div className="flex items-start justify-between gap-3">
+        <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <img
               src="./icon.svg"
@@ -215,14 +207,9 @@ export function OfficePcIdentityPicker({
               draggable={false}
               className="w-[38px] h-[38px] rounded-[9px] shrink-0 select-none shadow-2xs"
             />
-            <div className="min-w-0">
-              <h1 className="font-display text-lg font-bold tracking-[-0.02em] text-slate-900 leading-tight">
-                Select This PC
-              </h1>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Choose which office computer you are using.
-              </p>
-            </div>
+            <h1 className="font-display text-lg font-bold tracking-[-0.02em] text-slate-900 leading-tight truncate">
+              Select This PC
+            </h1>
           </div>
 
           <button
@@ -312,10 +299,6 @@ export function OfficePcIdentityPicker({
             <span>Add PC</span>
           </button>
         )}
-
-        <p className="text-[11px] text-slate-400 text-center">
-          Saved on this computer · Switch PC anytime from the sidebar.
-        </p>
       </div>
     </div>
   );

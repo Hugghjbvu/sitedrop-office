@@ -281,6 +281,15 @@ function OfficeDeskWorkspace({
       };
     }
 
+    if (getDesktopNotificationPermission() === 'default') {
+      void requestDesktopNotificationPermission().then((result) => {
+        setNotificationPermission(result);
+        if (result === 'denied') {
+          setBlockedHintDismissed(false);
+        }
+      });
+    }
+
     const unlock = () => unlockAlertAudio();
     window.addEventListener('pointerdown', unlock, { passive: true, once: true });
     window.addEventListener('keydown', unlock, { passive: true, once: true });
