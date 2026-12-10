@@ -73,7 +73,6 @@ interface PcDirectChatPaneProps {
   onDismissAutoSaveError: () => void;
   onOpenPreview: (transfer: FileTransfer) => void;
   onLocalWifiMessageSent: (message: PcDirectMessage) => void;
-  onLocalWifiMessagesDeleted?: (ids: string[]) => void;
   onHideIdsLocally: (ids: string[]) => void;
 }
 

@@ -16,7 +16,6 @@ import {
 import { db, handleFirestoreError, OperationType } from './lib/firebase';
 import { loadLocalPcWifiMessages } from './lib/localPcWifiStore';
 import {
-  deleteLocalWifiTransfer,
   loadLocalWifiTransfers,
   updateLocalWifiReply,
   updateLocalWifiStatus,
@@ -40,10 +39,8 @@ import {
   subscribeOfficePcs,
 } from './lib/officePcsStore';
 import {
-  deleteSentReceiptBestEffort,
   downloadTransferBlob,
   ensureSharedOffice,
-  removeTransfer,
   sendCloudTransferReply,
   setTransferStatus,
   subscribeOfficeReturns,
@@ -239,9 +236,6 @@ function OfficeDeskWorkspace({
   const alertedIdsRef = useRef<Set<string>>(new Set());
   const knownCloudIdsRef = useRef<Set<string>>(new Set());
   const hasLoadedCloudSnapshotRef = useRef<boolean>(false);
-  const wifiTransfersLoadedRef = useRef<boolean>(false);
-  const initialReceiptSyncRef = useRef<{ ids: Set<string>; complete: boolean } | null>(null);
-  const hasReconciledInitialWifiRef = useRef<boolean>(false);
 
   if (listenerError) {
     throw listenerError;
@@ -392,39 +386,11 @@ function OfficeDeskWorkspace({
     });
   }, []);
 
-  // Helper: remove any locally stored Wi-Fi transfers (>15s old) whose receipt was deleted while PC was offline
-  const pruneOfflineDeletedWifiTransfers = useCallback((items: FileTransfer[]): FileTransfer[] => {
-    const sync = initialReceiptSyncRef.current;
-    if (!sync || !sync.complete || hasReconciledInitialWifiRef.current) {
-      return items;
-    }
-    hasReconciledInitialWifiRef.current = true;
-    const nowMs = Date.now();
-    const staleIds = new Set<string>();
-
-    for (const item of items) {
-      const createdAtMs = item.createdAt ? item.createdAt.toMillis() : null;
-      if (createdAtMs !== null && nowMs - createdAtMs > 15_000 && !sync.ids.has(item.id)) {
-        staleIds.add(item.id);
-      }
-    }
-
-    if (staleIds.size === 0) return items;
-
-    for (const id of staleIds) {
-      void deleteLocalWifiTransfer(id);
-    }
-    setPreviewItem((cur) => (cur && staleIds.has(cur.id) ? null : cur));
-    return items.filter((item) => !staleIds.has(item.id));
-  }, []);
-
   // Load locally saved Direct Wi-Fi Staff files & PC-to-PC files from IndexedDB
   useEffect(() => {
     let cancelled = false;
     void loadLocalWifiTransfers().then((items) => {
-      if (cancelled) return;
-      wifiTransfersLoadedRef.current = true;
-      setWifiTransfers(pruneOfflineDeletedWifiTransfers(items));
+      if (!cancelled) setWifiTransfers(items);
     });
     void loadLocalPcWifiMessages().then((items) => {
       if (!cancelled) setWifiPcMessages(items);
@@ -432,58 +398,7 @@ function OfficeDeskWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [pruneOfflineDeletedWifiTransfers]);
-
-  // Sync "Delete for Everyone" in real time (and on startup) for Direct Wi-Fi Staff transfers via sentReceipts
-  useEffect(() => {
-    const RECEIPTS_LIMIT = 250;
-    const receiptsPath = `offices/${SHARED_OFFICE_ID}/sentReceipts`;
-    const receiptsQuery = query(
-      collection(db, 'offices', SHARED_OFFICE_ID, 'sentReceipts'),
-      where('officeId', '==', SHARED_OFFICE_ID),
-      limit(RECEIPTS_LIMIT)
-    );
-
-    const unsubscribe = onSnapshot(
-      receiptsQuery,
-      (snapshot) => {
-        if (!initialReceiptSyncRef.current) {
-          initialReceiptSyncRef.current = {
-            ids: new Set(snapshot.docs.map((docSnap) => docSnap.id)),
-            complete: snapshot.docs.length < RECEIPTS_LIMIT,
-          };
-          if (wifiTransfersLoadedRef.current) {
-            setWifiTransfers((prev) => pruneOfflineDeletedWifiTransfers(prev));
-          }
-          return;
-        }
-
-        const removedIds = new Set<string>();
-        for (const change of snapshot.docChanges()) {
-          if (change.type === 'removed') {
-            removedIds.add(change.doc.id);
-          }
-        }
-
-        if (removedIds.size > 0) {
-          for (const id of removedIds) {
-            void deleteLocalWifiTransfer(id);
-          }
-          setWifiTransfers((prev) => prev.filter((item) => !removedIds.has(item.id)));
-          setPreviewItem((cur) => (cur && removedIds.has(cur.id) ? null : cur));
-        }
-      },
-      (error) => {
-        try {
-          handleFirestoreError(error, OperationType.LIST, receiptsPath);
-        } catch {
-          // Keep dashboard responsive if sentReceipts sync hits a transient network error
-        }
-      }
-    );
-
-    return unsubscribe;
-  }, [pruneOfflineDeletedWifiTransfers]);
+  }, []);
 
   // Subscribe to PC -> Mobile returns & live online Office PCs
   useEffect(() => {
@@ -824,60 +739,6 @@ function OfficeDeskWorkspace({
     []
   );
 
-  const handleDeleteTransfer = useCallback(
-    async (transfer: FileTransfer) => {
-      if (previewItem?.id === transfer.id) {
-        setPreviewItem(null);
-      }
-      if (transfer.transferMode === 'wifi') {
-        await deleteLocalWifiTransfer(transfer.id);
-        setWifiTransfers((prev) => prev.filter((item) => item.id !== transfer.id));
-        void deleteSentReceiptBestEffort(transfer.id);
-        return;
-      }
-      await removeTransfer(transfer);
-    },
-    [previewItem]
-  );
-
-  const handleDeleteTransfers = useCallback(
-    async (items: FileTransfer[]) => {
-      if (items.length === 0) return;
-      const deletingIds = new Set(items.map((item) => item.id));
-      if (previewItem && deletingIds.has(previewItem.id)) {
-        setPreviewItem(null);
-      }
-
-      const wifiItems = items.filter((item) => item.transferMode === 'wifi');
-      const cloudItems = items.filter((item) => item.transferMode !== 'wifi');
-
-      const tasks: Promise<unknown>[] = [];
-
-      if (wifiItems.length > 0) {
-        for (const item of wifiItems) {
-          tasks.push(deleteLocalWifiTransfer(item.id));
-          tasks.push(deleteSentReceiptBestEffort(item.id));
-        }
-        setWifiTransfers((prev) => prev.filter((item) => !deletingIds.has(item.id)));
-      }
-
-      for (const item of cloudItems) {
-        tasks.push(removeTransfer(item));
-      }
-
-      const results = await Promise.allSettled(tasks);
-      const firstRejected = results.find(
-        (res): res is PromiseRejectedResult => res.status === 'rejected'
-      );
-      if (firstRejected) {
-        throw firstRejected.reason instanceof Error
-          ? firstRejected.reason
-          : new Error('Some messages could not be deleted.');
-      }
-    },
-    [previewItem]
-  );
-
   // Keep preview modal synchronized if transfer status changes while open
   const resolvedPreviewTransfer = useMemo(() => {
     if (!previewItem) return null;
@@ -904,13 +765,6 @@ function OfficeDeskWorkspace({
             return [...withoutDup, msg];
           });
         }}
-        onLocalPcWifiMessagesDeleted={(ids) => {
-          const idSet = new Set(ids);
-          setWifiPcMessages((prev) => prev.filter((item) => !idSet.has(item.id)));
-          if (previewItem && idSet.has(previewItem.id)) {
-            setPreviewItem(null);
-          }
-        }}
         autoSaveActive={Boolean(autoSaveTarget)}
         autoSaveFolderName={autoSaveTarget?.rootName ?? null}
         onToggleAutoSave={() => void handleToggleAutoSave()}
@@ -930,8 +784,6 @@ function OfficeDeskWorkspace({
         onOpenPreview={(item) => setPreviewItem(item)}
         onToggleStatus={handleToggleStatus}
         onSendReply={handleSendReply}
-        onDeleteTransfer={handleDeleteTransfer}
-        onDeleteTransfers={handleDeleteTransfers}
       />
 
       <FilePreviewModal

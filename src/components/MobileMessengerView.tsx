@@ -278,8 +278,6 @@ export function MobileMessengerView({
   const feedEndRef = useRef<HTMLDivElement | null>(null);
   const pcMenuRef = useRef<HTMLDivElement | null>(null);
   const dragCounterRef = useRef(0);
-  const seenReceiptIdsRef = useRef<Set<string>>(new Set());
-  const hasLoadedReceiptsRef = useRef(false);
 
   useEffect(() => {
     selectedItemsRef.current = selectedItems;
@@ -356,44 +354,10 @@ export function MobileMessengerView({
     preconnectorRef.current?.syncTargetPeers(matchingPeers, presenceLoaded);
   }, [matchingPeers, presenceLoaded]);
 
-  // Subscribe to this device's live sent status & PC replies (and sync remote "Delete for Everyone")
+  // Subscribe to this device's live sent status & PC replies
   useEffect(() => {
     const deviceId = getOrCreateSenderDeviceId();
-    return subscribeMySentReceipts(deviceId, (nextReceipts) => {
-      const currentIds = new Set(nextReceipts.map((r) => r.transferId || r.id));
-
-      if (hasLoadedReceiptsRef.current) {
-        const deletedIds: string[] = [];
-        for (const prevId of seenReceiptIdsRef.current) {
-          if (!currentIds.has(prevId)) {
-            deletedIds.push(prevId);
-          }
-        }
-        if (deletedIds.length > 0) {
-          setLocalSentItems(removeLocalSentItems(deletedIds));
-        }
-      } else {
-        hasLoadedReceiptsRef.current = true;
-        // On initial online load, prune older cloud items whose Firestore receipt was already deleted for everyone
-        if (navigator.onLine && nextReceipts.length < 40) {
-          const staleCutoff = Date.now() - 15_000;
-          const staleDeletedIds = loadLocalSentItems()
-            .filter(
-              (item) =>
-                item.transferMode === 'cloud' &&
-                item.createdAtMs < staleCutoff &&
-                !currentIds.has(item.id)
-            )
-            .map((item) => item.id);
-          if (staleDeletedIds.length > 0) {
-            setLocalSentItems(removeLocalSentItems(staleDeletedIds));
-          }
-        }
-      }
-
-      seenReceiptIdsRef.current = currentIds;
-      setSentReceipts(nextReceipts);
-    });
+    return subscribeMySentReceipts(deviceId, setSentReceipts);
   }, []);
 
   const appendFiles = useCallback((incomingFiles: File[]) => {

@@ -125,7 +125,6 @@ interface DesktopMessengerViewProps {
   mySessionId: string;
   pcMessages: PcDirectMessage[];
   onLocalPcWifiMessageSent: (message: PcDirectMessage) => void;
-  onLocalPcWifiMessagesDeleted: (ids: string[]) => void;
   autoSaveActive: boolean;
   autoSaveFolderName: string | null;
   onToggleAutoSave: () => void;
@@ -143,8 +142,6 @@ interface DesktopMessengerViewProps {
   onOpenPreview: (transfer: FileTransfer) => void;
   onToggleStatus: (transfer: FileTransfer) => Promise<void>;
   onSendReply: (transfer: FileTransfer, replyText: string, markDone?: boolean) => Promise<void>;
-  onDeleteTransfer?: (transfer: FileTransfer) => Promise<void>;
-  onDeleteTransfers?: (transfers: FileTransfer[]) => Promise<void>;
 }
 
 function getSenderThreadKey(item: FileTransfer): string {
@@ -205,7 +202,6 @@ export function DesktopMessengerView({
   mySessionId,
   pcMessages,
   onLocalPcWifiMessageSent,
-  onLocalPcWifiMessagesDeleted,
   autoSaveActive,
   autoSaveFolderName,
   onToggleAutoSave,
@@ -1414,7 +1410,6 @@ export function DesktopMessengerView({
           onDismissAutoSaveError={onDismissAutoSaveError}
           onOpenPreview={onOpenPreview}
           onLocalWifiMessageSent={onLocalPcWifiMessageSent}
-          onLocalWifiMessagesDeleted={onLocalPcWifiMessagesDeleted}
           onHideIdsLocally={handleHideIdsLocally}
         />
       ) : (
