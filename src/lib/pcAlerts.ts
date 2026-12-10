@@ -144,6 +144,27 @@ export async function requestDesktopNotificationPermission(): Promise<DesktopNot
   return Notification.permission;
 }
 
+function cleanNotificationNote(rawNote: string, stripUrgentPrefix: boolean): string {
+  const singleLine = rawNote.trim().replace(/\s+/g, ' ');
+  if (!singleLine) return '';
+  if (!stripUrgentPrefix) return singleLine;
+  if (/^urgent$/i.test(singleLine)) return '';
+  return singleLine.replace(/^urgent\s*[·:\-–—]?\s*/i, '').trim();
+}
+
+function truncateLine(text: string, maxLen = 110): string {
+  if (text.length <= maxLen) return text;
+  return `${text.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
+function resolveNotificationIcon(senderAvatar: string | undefined, fallbackUrl: string): string {
+  const avatar = (senderAvatar || '').trim();
+  if (avatar.startsWith('data:image/') || avatar.startsWith('https://')) {
+    return avatar;
+  }
+  return fallbackUrl;
+}
+
 export function showDesktopTransferNotification(
   transfer: FileTransfer,
   urgent: boolean
@@ -151,62 +172,95 @@ export function showDesktopTransferNotification(
   if (typeof window === 'undefined' || !('Notification' in window)) return;
   if (Notification.permission !== 'granted') return;
 
-  const senderLabel = transfer.senderName.trim()
-    ? `${transfer.senderName.trim()} (${transfer.senderRole})`
-    : transfer.senderRole;
+  const senderName = transfer.senderName.trim();
+  const department = transfer.senderRole.trim();
 
+  // Clean WhatsApp-style Title: "<SenderName> · <Department>" or "URGENT · <SenderName>"
+  const title = urgent
+    ? `URGENT · ${senderName || department}`
+    : senderName
+      ? `${senderName} · ${department}`
+      : department;
+
+  // Clean 1-line Body summary without repeating "Note: Urgent"
   const isText = isTextOnlyTransfer(transfer);
   const isVoice = isVoiceOnlyTransfer(transfer);
-  const prefix = urgent ? `URGENT · ${transfer.taskTag}` : `SiteDrop · ${transfer.taskTag}`;
-  const title = `${prefix} — ${senderLabel}`;
+  let body: string;
 
-  const bodyLines = isVoice
-    ? [`Voice Note (${formatVoiceDuration(transfer.voiceNoteDurationSec ?? 0)})`]
-    : isText
-      ? [transfer.note.trim() || transfer.fileName]
-      : [transfer.fileName];
-  if (!isText && transfer.note.trim()) {
-    bodyLines.push(transfer.note.trim());
+  if (isVoice) {
+    const durSec = transfer.voiceNoteDurationSec ?? 0;
+    const voiceLabel = durSec > 0 ? `Voice Note (${formatVoiceDuration(durSec)})` : 'Voice Note';
+    const notePreview = cleanNotificationNote(transfer.note, urgent);
+    body = notePreview ? truncateLine(`${voiceLabel} — ${notePreview}`) : voiceLabel;
+  } else if (isText) {
+    const textPreview =
+      cleanNotificationNote(transfer.note, urgent) || transfer.note.trim() || transfer.fileName;
+    body = truncateLine(textPreview);
+  } else {
+    body = truncateLine(`${transfer.taskTag} — ${transfer.fileName}`);
   }
 
-  const iconUrl = new URL('./icon-192.png', window.location.href).href;
-  const options: NotificationOptions = {
-    body: bodyLines.join('\n'),
+  const defaultIconUrl = new URL('./icon-192.png', window.location.href).href;
+  const preferredIconUrl = resolveNotificationIcon(transfer.senderAvatar, defaultIconUrl);
+
+  const buildOptions = (iconUrl: string): NotificationOptions & { renotify?: boolean } => ({
+    body,
     icon: iconUrl,
-    badge: iconUrl,
-    tag: `sitedrop_${transfer.id}`,
+    badge: defaultIconUrl,
+    tag: transfer.id,
+    renotify: true,
     requireInteraction: urgent,
     silent: false,
     data: {
       transferId: transfer.id,
       url: window.location.href,
     },
-  };
+  });
 
-  const fallbackToWindowNotification = () => {
+  const preferredOptions = buildOptions(preferredIconUrl);
+
+  const fallbackToWindowNotification = (opts: NotificationOptions = preferredOptions) => {
     try {
-      const notification = new Notification(title, options);
+      const notification = new Notification(title, opts);
       notification.onclick = () => {
         window.focus();
         notification.close();
       };
     } catch {
-      // Some browsers restrict constructor Notification when SW-only notifications are enforced
+      if (opts.icon !== defaultIconUrl) {
+        try {
+          const notification = new Notification(title, buildOptions(defaultIconUrl));
+          notification.onclick = () => {
+            window.focus();
+            notification.close();
+          };
+        } catch {
+          // Ignore if browser restricts window Notification constructor
+        }
+      }
     }
+  };
+
+  const showViaRegistration = (reg: ServiceWorkerRegistration) => {
+    if (typeof reg.showNotification !== 'function') {
+      fallbackToWindowNotification();
+      return;
+    }
+    return reg.showNotification(title, preferredOptions).catch(() => {
+      if (preferredIconUrl !== defaultIconUrl) {
+        return reg
+          .showNotification(title, buildOptions(defaultIconUrl))
+          .catch(() => fallbackToWindowNotification(buildOptions(defaultIconUrl)));
+      }
+      fallbackToWindowNotification();
+    });
   };
 
   if ('serviceWorker' in navigator) {
     if (navigator.serviceWorker.controller) {
       void navigator.serviceWorker.ready
-        .then((reg) => {
-          if (typeof reg.showNotification === 'function') {
-            return reg.showNotification(title, options);
-          }
-          fallbackToWindowNotification();
-        })
-        .catch(() => {
-          fallbackToWindowNotification();
-        });
+        .then((reg) => showViaRegistration(reg))
+        .catch(() => fallbackToWindowNotification());
       return;
     }
 
@@ -215,15 +269,11 @@ export function showDesktopTransferNotification(
         .getRegistration()
         .then((reg) => {
           if (reg && reg.active && typeof reg.showNotification === 'function') {
-            return navigator.serviceWorker.ready.then((readyReg) =>
-              readyReg.showNotification(title, options)
-            );
+            return navigator.serviceWorker.ready.then((readyReg) => showViaRegistration(readyReg));
           }
           fallbackToWindowNotification();
         })
-        .catch(() => {
-          fallbackToWindowNotification();
-        });
+        .catch(() => fallbackToWindowNotification());
       return;
     }
   }
