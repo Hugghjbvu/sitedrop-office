@@ -6,6 +6,7 @@ export interface DeleteActionModalProps {
   mode: 'message' | 'chat';
   title: string;
   subtitle?: string;
+  canDeleteForEveryone?: boolean;
   busy?: boolean;
   onDeleteForMe: () => void;
   onDeleteForEveryone: () => void;
@@ -16,6 +17,7 @@ export function DeleteActionModal({
   open,
   mode,
   title,
+  canDeleteForEveryone = false,
   busy = false,
   onDeleteForMe,
   onDeleteForEveryone,
@@ -58,19 +60,21 @@ export function DeleteActionModal({
         </h2>
 
         <div className="flex flex-col gap-2">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={onDeleteForEveryone}
-            className="w-full h-10 px-3.5 rounded-xl bg-red-600 hover:bg-red-700 active:bg-red-800 text-white text-[13px] font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-60"
-          >
-            {busy ? (
-              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-            ) : (
-              <Trash2 className="w-4 h-4 shrink-0" />
-            )}
-            <span>{busy ? 'Deleting...' : 'Delete for Everyone'}</span>
-          </button>
+          {canDeleteForEveryone && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onDeleteForEveryone}
+              className="w-full h-10 px-3.5 rounded-xl bg-red-600 hover:bg-red-700 active:bg-red-800 text-white text-[13px] font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-60"
+            >
+              {busy ? (
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              ) : (
+                <Trash2 className="w-4 h-4 shrink-0" />
+              )}
+              <span>{busy ? 'Deleting...' : 'Delete for Everyone'}</span>
+            </button>
+          )}
 
           <button
             type="button"

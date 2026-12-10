@@ -119,3 +119,35 @@ export async function copyLoadedImageToClipboard(loadBlob: () => Promise<Blob>):
   const pngPromise = loadBlob().then((blob) => blobToLosslessPngBlob(blob));
   await writePngPromiseToClipboard(pngPromise);
 }
+
+/**
+ * Copies plain text or a direct file link to the system clipboard with a safe fallback.
+ */
+export async function copyTextToClipboard(text: string): Promise<void> {
+  const clean = text.trim();
+  if (!clean) {
+    throw new Error('Nothing to copy.');
+  }
+
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(clean);
+      return;
+    } catch {
+      // Fall through to execCommand fallback
+    }
+  }
+
+  const textarea = document.createElement('textarea');
+  textarea.value = clean;
+  textarea.setAttribute('readonly', '');
+  textarea.style.position = 'fixed';
+  textarea.style.opacity = '0';
+  document.body.appendChild(textarea);
+  textarea.select();
+  const ok = document.execCommand('copy');
+  document.body.removeChild(textarea);
+  if (!ok) {
+    throw new Error('Could not copy to clipboard.');
+  }
+}

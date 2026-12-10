@@ -25,7 +25,7 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
-import { copyLoadedImageToClipboard } from '../lib/copyImage';
+import { copyLoadedImageToClipboard, copyTextToClipboard } from '../lib/copyImage';
 import { downloadTransferDirectly, printTransferDirectly } from '../lib/directPrint';
 import { hideMessageIdsLocally, loadHiddenMessageIds } from '../lib/localHiddenStore';
 import {
@@ -813,6 +813,27 @@ export function DesktopMessengerView({
     }
   };
 
+  const handleCopyFileLink = async (
+    id: string,
+    fileUrl?: string,
+    note?: string,
+    fileName?: string
+  ) => {
+    setActionError(null);
+    const payload = fileUrl?.trim() || note?.trim() || fileName?.trim() || '';
+    if (!payload) return;
+    try {
+      await copyTextToClipboard(payload);
+      setCopiedId(id);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedId((cur) => (cur === id ? null : cur));
+      }, 1_500);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not copy to clipboard.');
+    }
+  };
+
   const handleDirectPrint = async (item: FileTransfer) => {
     setActionError(null);
     setPrintingId(item.id);
@@ -1561,9 +1582,16 @@ export function DesktopMessengerView({
         )}
 
         {/* Live Chat Bubbles Stream */}
-        <div key={selectedThreadKey} className="flex-1 overflow-y-auto px-6 py-5 space-y-3 animate-tab-fade">
+        <div
+          key={selectedThreadKey}
+          className={
+            chatFeed.length === 0
+              ? 'flex-1 min-h-0 overflow-hidden flex flex-col items-center justify-center px-6 animate-tab-fade'
+              : 'flex-1 min-h-0 overflow-y-auto overscroll-contain px-6 py-5 space-y-3 animate-tab-fade'
+          }
+        >
           {chatFeed.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center text-center px-6 py-12">
+            <div className="flex flex-col items-center justify-center text-center">
               <div className="w-10 h-10 rounded-2xl bg-white border border-slate-200/80 flex items-center justify-center mb-2">
                 <Inbox className="w-4 h-4 text-slate-400" />
               </div>
@@ -1625,20 +1653,24 @@ export function DesktopMessengerView({
                       <div className="flex items-center justify-between gap-3 text-[11px] text-slate-400">
                         <span className="truncate">To {ret.recipientRole}</span>
                         <div className="inline-flex items-center gap-1.5 font-mono tabular-nums shrink-0">
-                          {isReturnImage && (
+                          {!isText && !isVoice && (
                             <button
                               type="button"
-                              disabled={isCopyingRetImg}
-                              onClick={() => void handleCopyReturnImage(ret)}
-                              aria-label="Copy image"
-                              title="Copy image"
-                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-sans text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                              disabled={isReturnImage && isCopyingRetImg}
+                              onClick={() =>
+                                isReturnImage
+                                  ? void handleCopyReturnImage(ret)
+                                  : void handleCopyFileLink(ret.id, ret.fileUrl, ret.note, ret.fileName)
+                              }
+                              aria-label={isReturnImage ? 'Copy image' : 'Copy file link'}
+                              title={isReturnImage ? 'Copy image' : 'Copy file link'}
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-sans text-[11px] font-semibold transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-50 ${
                                 isCopiedRetImg
                                   ? 'bg-emerald-600 text-white'
-                                  : 'text-slate-300 hover:text-white hover:bg-white/10'
+                                  : 'bg-white/10 text-slate-200 hover:text-white hover:bg-white/20'
                               }`}
                             >
-                              {isCopyingRetImg ? (
+                              {isReturnImage && isCopyingRetImg ? (
                                 <Loader2 className="w-3 h-3 animate-spin" />
                               ) : isCopiedRetImg ? (
                                 <>
@@ -1646,7 +1678,10 @@ export function DesktopMessengerView({
                                   <span>Copied</span>
                                 </>
                               ) : (
-                                <Copy className="w-3 h-3" />
+                                <>
+                                  <Copy className="w-3 h-3" />
+                                  <span>Copy</span>
+                                </>
                               )}
                             </button>
                           )}
@@ -1861,46 +1896,88 @@ export function DesktopMessengerView({
                                   <Download className="w-3.5 h-3.5" />
                                 )}
                               </button>
-                              {isImage && (
-                                <button
-                                  type="button"
-                                  disabled={copyingImageId === item.id}
-                                  onClick={() => void handleCopyTransferImage(item)}
-                                  aria-label="Copy image"
-                                  title="Copy image"
-                                  className={`h-7 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1 transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-50 ${
-                                    isCopied
-                                      ? 'px-2 bg-emerald-600 text-white'
-                                      : 'w-7 text-slate-500 hover:text-slate-900 hover:bg-slate-100'
-                                  }`}
-                                >
-                                  {copyingImageId === item.id ? (
-                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                  ) : isCopied ? (
-                                    <>
-                                      <Check className="w-3.5 h-3.5" />
-                                      <span>Copied</span>
-                                    </>
-                                  ) : (
+                              <button
+                                type="button"
+                                disabled={isImage && copyingImageId === item.id}
+                                onClick={() =>
+                                  isImage
+                                    ? void handleCopyTransferImage(item)
+                                    : void handleCopyFileLink(
+                                        item.id,
+                                        item.fileUrl,
+                                        item.note,
+                                        item.fileName
+                                      )
+                                }
+                                aria-label={isImage ? 'Copy image' : 'Copy file link'}
+                                title={isImage ? 'Copy image' : 'Copy file link'}
+                                className={`h-7 px-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1 transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-50 ${
+                                  isCopied
+                                    ? 'bg-emerald-600 text-white'
+                                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-slate-900'
+                                }`}
+                              >
+                                {isImage && copyingImageId === item.id ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : isCopied ? (
+                                  <>
+                                    <Check className="w-3.5 h-3.5" />
+                                    <span>Copied</span>
+                                  </>
+                                ) : (
+                                  <>
                                     <Copy className="w-3.5 h-3.5" />
-                                  )}
-                                </button>
-                              )}
+                                    <span>Copy</span>
+                                  </>
+                                )}
+                              </button>
                             </>
                           ) : !isVoiceOnly ? (
-                            <button
-                              type="button"
-                              disabled={isDownloading}
-                              onClick={() => void handleDirectDownload(item)}
-                              className="h-7 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                            >
-                              {isDownloading ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : (
-                                <Download className="w-3.5 h-3.5" />
-                              )}
-                              <span>{isDownloading ? 'Saving...' : 'Download'}</span>
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                disabled={isDownloading}
+                                onClick={() => void handleDirectDownload(item)}
+                                className="h-7 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                              >
+                                {isDownloading ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Download className="w-3.5 h-3.5" />
+                                )}
+                                <span>{isDownloading ? 'Saving...' : 'Download'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleCopyFileLink(
+                                    item.id,
+                                    item.fileUrl,
+                                    item.note,
+                                    item.fileName
+                                  )
+                                }
+                                aria-label="Copy file link"
+                                title={item.fileUrl ? 'Copy file link' : 'Copy filename'}
+                                className={`h-7 px-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1 transition-all duration-150 active:scale-95 cursor-pointer ${
+                                  isCopied
+                                    ? 'bg-emerald-600 text-white'
+                                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-slate-900'
+                                }`}
+                              >
+                                {isCopied ? (
+                                  <>
+                                    <Check className="w-3.5 h-3.5" />
+                                    <span>Copied</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3.5 h-3.5" />
+                                    <span>Copy</span>
+                                  </>
+                                )}
+                              </button>
+                            </>
                           ) : null}
                         </div>
 
@@ -1973,7 +2050,7 @@ export function DesktopMessengerView({
               );
             })
           )}
-          <div ref={chatEndRef} />
+          {chatFeed.length > 0 && <div ref={chatEndRef} />}
         </div>
 
         {/* Bottom WhatsApp-style PC Reply & Reverse File Attachment Bar */}
@@ -2202,8 +2279,13 @@ export function DesktopMessengerView({
         mode={deleteDialog?.mode ?? 'message'}
         title={
           deleteDialog?.mode === 'chat'
-            ? `Clear or delete chat with ${activeThread ? activeThread.displayName : 'All Inbox'}?`
+            ? `Clear chat with ${activeThread ? activeThread.displayName : 'All Inbox'}?`
             : 'Delete message?'
+        }
+        canDeleteForEveryone={
+          deleteDialog?.mode === 'message' &&
+          deleteDialog.entry.kind === 'return' &&
+          deleteDialog.entry.item.fromPc === receivingPc
         }
         subtitle={
           deleteDialog?.mode === 'chat'

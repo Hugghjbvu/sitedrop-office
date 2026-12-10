@@ -12,7 +12,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { copyImageUrlToClipboard } from '../lib/copyImage';
+import { copyImageUrlToClipboard, copyTextToClipboard } from '../lib/copyImage';
 import { downloadTransferBlob } from '../lib/officeStore';
 import {
   formatFileSize,
@@ -173,6 +173,19 @@ export function FilePreviewModal({
       // Clipboard write unavailable or permission denied
     } finally {
       setCopyingImage(false);
+    }
+  };
+
+  const handleCopyFileLink = async () => {
+    const payload = transfer.fileUrl?.trim() || transfer.note.trim() || transfer.fileName.trim();
+    if (!payload) return;
+    try {
+      await copyTextToClipboard(payload);
+      setCopied(true);
+      if (copyImageTimerRef.current !== null) window.clearTimeout(copyImageTimerRef.current);
+      copyImageTimerRef.current = window.setTimeout(() => setCopied(false), 1_500);
+    } catch {
+      // Clipboard write unavailable
     }
   };
 
@@ -346,6 +359,25 @@ export function FilePreviewModal({
                   <Copy className="w-4 h-4 shrink-0" />
                 )}
                 <span>{copiedImage ? 'Copied' : 'Copy Image'}</span>
+              </button>
+            )}
+
+            {!isText && !isImage && (
+              <button
+                type="button"
+                onClick={() => void handleCopyFileLink()}
+                className={`min-h-[40px] px-3.5 py-2 text-xs font-semibold rounded-lg transition-all duration-150 active:scale-95 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                  copied
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-slate-100 hover:bg-slate-200 text-slate-900'
+                }`}
+              >
+                {copied ? (
+                  <Check className="w-4 h-4 shrink-0" />
+                ) : (
+                  <Copy className="w-4 h-4 shrink-0" />
+                )}
+                <span>{copied ? 'Copied' : 'Copy'}</span>
               </button>
             )}
 

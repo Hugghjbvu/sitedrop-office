@@ -114,6 +114,7 @@ export interface LocalSentItem {
   transferMode: TransferMode;
   isTextOnly?: boolean;
   isVoiceOnly?: boolean;
+  fileUrl?: string;
   imageThumbDataUrl?: string;
   voiceNoteData?: string;
   voiceNoteMimeType?: string;

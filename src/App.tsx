@@ -239,6 +239,9 @@ function OfficeDeskWorkspace({
   const alertedIdsRef = useRef<Set<string>>(new Set());
   const knownCloudIdsRef = useRef<Set<string>>(new Set());
   const hasLoadedCloudSnapshotRef = useRef<boolean>(false);
+  const wifiTransfersLoadedRef = useRef<boolean>(false);
+  const initialReceiptSyncRef = useRef<{ ids: Set<string>; complete: boolean } | null>(null);
+  const hasReconciledInitialWifiRef = useRef<boolean>(false);
 
   if (listenerError) {
     throw listenerError;
@@ -389,11 +392,39 @@ function OfficeDeskWorkspace({
     });
   }, []);
 
+  // Helper: remove any locally stored Wi-Fi transfers (>15s old) whose receipt was deleted while PC was offline
+  const pruneOfflineDeletedWifiTransfers = useCallback((items: FileTransfer[]): FileTransfer[] => {
+    const sync = initialReceiptSyncRef.current;
+    if (!sync || !sync.complete || hasReconciledInitialWifiRef.current) {
+      return items;
+    }
+    hasReconciledInitialWifiRef.current = true;
+    const nowMs = Date.now();
+    const staleIds = new Set<string>();
+
+    for (const item of items) {
+      const createdAtMs = item.createdAt ? item.createdAt.toMillis() : null;
+      if (createdAtMs !== null && nowMs - createdAtMs > 15_000 && !sync.ids.has(item.id)) {
+        staleIds.add(item.id);
+      }
+    }
+
+    if (staleIds.size === 0) return items;
+
+    for (const id of staleIds) {
+      void deleteLocalWifiTransfer(id);
+    }
+    setPreviewItem((cur) => (cur && staleIds.has(cur.id) ? null : cur));
+    return items.filter((item) => !staleIds.has(item.id));
+  }, []);
+
   // Load locally saved Direct Wi-Fi Staff files & PC-to-PC files from IndexedDB
   useEffect(() => {
     let cancelled = false;
     void loadLocalWifiTransfers().then((items) => {
-      if (!cancelled) setWifiTransfers(items);
+      if (cancelled) return;
+      wifiTransfersLoadedRef.current = true;
+      setWifiTransfers(pruneOfflineDeletedWifiTransfers(items));
     });
     void loadLocalPcWifiMessages().then((items) => {
       if (!cancelled) setWifiPcMessages(items);
@@ -401,7 +432,58 @@ function OfficeDeskWorkspace({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [pruneOfflineDeletedWifiTransfers]);
+
+  // Sync "Delete for Everyone" in real time (and on startup) for Direct Wi-Fi Staff transfers via sentReceipts
+  useEffect(() => {
+    const RECEIPTS_LIMIT = 250;
+    const receiptsPath = `offices/${SHARED_OFFICE_ID}/sentReceipts`;
+    const receiptsQuery = query(
+      collection(db, 'offices', SHARED_OFFICE_ID, 'sentReceipts'),
+      where('officeId', '==', SHARED_OFFICE_ID),
+      limit(RECEIPTS_LIMIT)
+    );
+
+    const unsubscribe = onSnapshot(
+      receiptsQuery,
+      (snapshot) => {
+        if (!initialReceiptSyncRef.current) {
+          initialReceiptSyncRef.current = {
+            ids: new Set(snapshot.docs.map((docSnap) => docSnap.id)),
+            complete: snapshot.docs.length < RECEIPTS_LIMIT,
+          };
+          if (wifiTransfersLoadedRef.current) {
+            setWifiTransfers((prev) => pruneOfflineDeletedWifiTransfers(prev));
+          }
+          return;
+        }
+
+        const removedIds = new Set<string>();
+        for (const change of snapshot.docChanges()) {
+          if (change.type === 'removed') {
+            removedIds.add(change.doc.id);
+          }
+        }
+
+        if (removedIds.size > 0) {
+          for (const id of removedIds) {
+            void deleteLocalWifiTransfer(id);
+          }
+          setWifiTransfers((prev) => prev.filter((item) => !removedIds.has(item.id)));
+          setPreviewItem((cur) => (cur && removedIds.has(cur.id) ? null : cur));
+        }
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, receiptsPath);
+        } catch {
+          // Keep dashboard responsive if sentReceipts sync hits a transient network error
+        }
+      }
+    );
+
+    return unsubscribe;
+  }, [pruneOfflineDeletedWifiTransfers]);
 
   // Subscribe to PC -> Mobile returns & live online Office PCs
   useEffect(() => {

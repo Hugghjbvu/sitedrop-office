@@ -20,7 +20,7 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
-import { copyLoadedImageToClipboard } from '../lib/copyImage';
+import { copyLoadedImageToClipboard, copyTextToClipboard } from '../lib/copyImage';
 import { downloadTransferDirectly, printTransferDirectly } from '../lib/directPrint';
 import { downloadTransferBlob } from '../lib/officeStore';
 import {
@@ -324,6 +324,22 @@ export function PcDirectChatPane({
     }
   };
 
+  const handleCopyFileLink = async (msg: PcDirectMessage) => {
+    setActionError(null);
+    const payload = msg.fileUrl?.trim() || msg.note.trim() || msg.fileName.trim();
+    if (!payload) return;
+    try {
+      await copyTextToClipboard(payload);
+      setCopiedId(msg.id);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedId((cur) => (cur === msg.id ? null : cur));
+      }, 1_500);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not copy to clipboard.');
+    }
+  };
+
   const handleDeleteForMe = () => {
     if (!deleteDialog || deletingAction) return;
     setActionError(null);
@@ -448,15 +464,20 @@ export function PcDirectChatPane({
       )}
 
       {/* Messages Canvas */}
-      <div key={peerPc} className="flex-1 overflow-y-auto px-5 py-4 space-y-3 animate-tab-fade">
+      <div
+        key={peerPc}
+        className={
+          messages.length === 0
+            ? 'flex-1 min-h-0 overflow-hidden flex flex-col items-center justify-center px-6 animate-tab-fade'
+            : 'flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 py-4 space-y-3 animate-tab-fade'
+        }
+      >
         {messages.length === 0 ? (
-          <div className="h-full flex items-center justify-center">
-            <div className="text-center space-y-2">
-              <div className="w-10 h-10 rounded-2xl bg-white border border-slate-200/80 text-slate-400 flex items-center justify-center mx-auto">
-                <Monitor className="w-4 h-4" />
-              </div>
-              <p className="text-xs font-medium text-slate-400">No messages yet</p>
+          <div className="text-center space-y-2">
+            <div className="w-10 h-10 rounded-2xl bg-white border border-slate-200/80 text-slate-400 flex items-center justify-center mx-auto">
+              <Monitor className="w-4 h-4" />
             </div>
+            <p className="text-xs font-medium text-slate-400">No messages yet</p>
           </div>
         ) : (
           messages.map((msg) => {
@@ -603,20 +624,22 @@ export function PcDirectChatPane({
                           </button>
                         )}
 
-                        {isImage && (
+                        {!isText && !isVoice && (
                           <button
                             type="button"
-                            disabled={copyingImageId === msg.id}
-                            onClick={() => void handleCopyImage(msg)}
-                            title="Copy image"
-                            aria-label="Copy image"
-                            className={`h-7 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1 transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-50 ${
+                            disabled={isImage && copyingImageId === msg.id}
+                            onClick={() =>
+                              isImage ? void handleCopyImage(msg) : void handleCopyFileLink(msg)
+                            }
+                            title={isImage ? 'Copy image' : 'Copy file link'}
+                            aria-label={isImage ? 'Copy image' : 'Copy file link'}
+                            className={`h-7 px-2 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1 transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-50 ${
                               copiedId === msg.id
-                                ? 'px-2 bg-emerald-600 text-white'
-                                : 'w-7 text-slate-500 hover:text-slate-900 hover:bg-slate-200/70'
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-slate-200/70 hover:bg-slate-200 text-slate-700 hover:text-slate-900'
                             }`}
                           >
-                            {copyingImageId === msg.id ? (
+                            {isImage && copyingImageId === msg.id ? (
                               <Loader2 className="w-3.5 h-3.5 animate-spin" />
                             ) : copiedId === msg.id ? (
                               <>
@@ -624,7 +647,10 @@ export function PcDirectChatPane({
                                 <span>Copied</span>
                               </>
                             ) : (
-                              <Copy className="w-3.5 h-3.5" />
+                              <>
+                                <Copy className="w-3.5 h-3.5" />
+                                <span>Copy</span>
+                              </>
                             )}
                           </button>
                         )}
@@ -647,7 +673,7 @@ export function PcDirectChatPane({
             );
           })
         )}
-        <div ref={chatEndRef} />
+        {messages.length > 0 && <div ref={chatEndRef} />}
       </div>
 
       {/* Bottom Direct PC Composer */}
@@ -806,8 +832,11 @@ export function PcDirectChatPane({
         mode={deleteDialog?.mode ?? 'message'}
         title={
           deleteDialog?.mode === 'chat'
-            ? `Clear or delete chat with ${peerPc}?`
+            ? `Clear chat with ${peerPc}?`
             : 'Delete message?'
+        }
+        canDeleteForEveryone={
+          deleteDialog?.mode === 'message' && deleteDialog.msg.fromPc === myPc
         }
         subtitle={
           deleteDialog?.mode === 'chat'

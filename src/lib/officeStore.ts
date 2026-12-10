@@ -182,6 +182,7 @@ export interface UploadProgress {
 export interface SendTransferResult {
   transferId: string;
   mode: TransferMode;
+  fileUrl?: string;
 }
 
 async function writeSentReceiptBestEffort(params: {
@@ -555,7 +556,11 @@ async function sendTransferCore(
     totalChunks: 1,
     percent: 100,
   });
-  return { transferId, mode: 'cloud' };
+  return {
+    transferId,
+    mode: 'cloud',
+    fileUrl: uploadedFileUrl || undefined,
+  };
 }
 
 export async function downloadTransferBlob(

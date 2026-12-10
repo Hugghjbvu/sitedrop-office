@@ -29,7 +29,11 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
-import { copyImageUrlToClipboard, copyLoadedImageToClipboard } from '../lib/copyImage';
+import {
+  copyImageUrlToClipboard,
+  copyLoadedImageToClipboard,
+  copyTextToClipboard,
+} from '../lib/copyImage';
 import { hideMessageIdsLocally, loadHiddenMessageIds } from '../lib/localHiddenStore';
 import {
   createChatThumbDataUrl,
@@ -155,6 +159,7 @@ type TimelineEntry =
       pcReply: string;
       isTextOnly: boolean;
       isVoiceOnly: boolean;
+      fileUrl?: string;
       imageThumbDataUrl?: string;
       voiceNoteData?: string;
       voiceNoteMimeType?: string;
@@ -471,6 +476,7 @@ export function MobileMessengerView({
         pcReply: receipt?.pcReply ?? '',
         isTextOnly: local?.isTextOnly ?? (!local && !fileName.includes('.')),
         isVoiceOnly: local?.isVoiceOnly ?? false,
+        fileUrl: local?.fileUrl,
         imageThumbDataUrl: local?.imageThumbDataUrl,
         voiceNoteData: local?.voiceNoteData,
         voiceNoteMimeType: local?.voiceNoteMimeType,
@@ -755,6 +761,7 @@ export function MobileMessengerView({
               taskTag: sentTag,
               targetPc: sentTarget,
               transferMode: result.mode,
+              fileUrl: result.fileUrl,
               imageThumbDataUrl: thumb,
               createdAtMs: Date.now() + i,
             });
@@ -803,6 +810,7 @@ export function MobileMessengerView({
             taskTag: sentTag,
             targetPc: sentTarget,
             transferMode: result.mode,
+            fileUrl: result.fileUrl,
             imageThumbDataUrl: thumb,
             createdAtMs: Date.now() + i,
           });
@@ -921,17 +929,42 @@ export function MobileMessengerView({
     }
   };
 
-  const handleCopyDataImage = async (id: string, url: string) => {
+  const handleCopyDataImage = async (id: string, thumbUrl: string, fileUrl?: string) => {
     if (copyingImageId === id) return;
     setErrorMsg(null);
     setCopyingImageId(id);
     try {
-      await copyImageUrlToClipboard(url);
+      if (fileUrl) {
+        try {
+          await copyImageUrlToClipboard(fileUrl);
+        } catch {
+          await copyImageUrlToClipboard(thumbUrl);
+        }
+      } else {
+        await copyImageUrlToClipboard(thumbUrl);
+      }
       markImageCopied(id);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not copy image to clipboard.');
     } finally {
       setCopyingImageId((cur) => (cur === id ? null : cur));
+    }
+  };
+
+  const handleCopyFileLink = async (
+    id: string,
+    fileUrl?: string,
+    note?: string,
+    fileName?: string
+  ) => {
+    setErrorMsg(null);
+    const payload = fileUrl?.trim() || note?.trim() || fileName?.trim() || '';
+    if (!payload) return;
+    try {
+      await copyTextToClipboard(payload);
+      markImageCopied(id);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not copy to clipboard.');
     }
   };
 
@@ -1386,21 +1419,25 @@ export function MobileMessengerView({
         </div>
       )}
 
-      {/* 2. Chat Feed (Middle — ONLY this container scrolls) */}
+      {/* 2. Chat Feed (Middle — locked with zero scroll when empty; scrolls only with messages) */}
       <div
         ref={feedContainerRef}
-        className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 md:px-6 py-3 md:py-4 space-y-2.5"
+        className={
+          timeline.length === 0
+            ? 'flex-1 min-h-0 overflow-hidden flex flex-col items-center justify-center px-6'
+            : 'flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 md:px-6 py-3 md:py-4 space-y-2.5'
+        }
       >
         {timeline.length === 0 ? (
-          <div className="h-full flex flex-col items-center justify-center text-center px-6 py-10">
+          <div className="flex flex-col items-center justify-center text-center">
             <div className="w-12 h-12 rounded-2xl bg-white border border-slate-200 flex items-center justify-center mb-3 shadow-xs">
               <img src="./icon.svg" alt="" className="w-7 h-7" />
             </div>
             <p className="font-display text-sm font-bold text-slate-900">
-              Ready to send to {targetPc}
+              Send to {targetPc}
             </p>
-            <p className="text-xs text-slate-500 mt-1 max-w-[280px] leading-relaxed">
-              Drop or attach photos, PDF, Excel, Word, PowerPoint, notes, or voice messages below.
+            <p className="text-xs text-slate-500 mt-1">
+              Photos, files, or voice notes
             </p>
           </div>
         ) : (
@@ -1495,29 +1532,31 @@ export function MobileMessengerView({
                             )}
                             <span>Download</span>
                           </button>
-                          {isImg && (
-                            <button
-                              type="button"
-                              disabled={copyingImageId === ret.id}
-                              onClick={() => void handleCopyReturnImage(ret)}
-                              title="Copy image to clipboard"
-                              aria-label="Copy image"
-                              className={`min-h-[36px] px-2.5 py-1.5 text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1 transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-50 ${
-                                copiedImageId === ret.id
-                                  ? 'bg-emerald-600 text-white'
-                                  : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
-                              }`}
-                            >
-                              {copyingImageId === ret.id ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : copiedImageId === ret.id ? (
-                                <Check className="w-3.5 h-3.5" />
-                              ) : (
-                                <Copy className="w-3.5 h-3.5" />
-                              )}
-                              <span>{copiedImageId === ret.id ? 'Copied' : 'Copy'}</span>
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            disabled={isImg && copyingImageId === ret.id}
+                            onClick={() =>
+                              isImg
+                                ? void handleCopyReturnImage(ret)
+                                : void handleCopyFileLink(ret.id, ret.fileUrl, ret.note, ret.fileName)
+                            }
+                            title={isImg ? 'Copy image to clipboard' : 'Copy file link'}
+                            aria-label={isImg ? 'Copy image' : 'Copy file link'}
+                            className={`min-h-[36px] px-2.5 py-1.5 text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1 transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-50 ${
+                              copiedImageId === ret.id
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                            }`}
+                          >
+                            {isImg && copyingImageId === ret.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : copiedImageId === ret.id ? (
+                              <Check className="w-3.5 h-3.5" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" />
+                            )}
+                            <span>{copiedImageId === ret.id ? 'Copied' : 'Copy'}</span>
+                          </button>
                           {(isPdf || isImg) && isPreviewableInBrowser(ret.fileExt) && (
                             <button
                               type="button"
@@ -1575,7 +1614,11 @@ export function MobileMessengerView({
                           disabled={copyingImageId === entry.id}
                           onClick={(e) => {
                             e.stopPropagation();
-                            void handleCopyDataImage(entry.id, entry.imageThumbDataUrl!);
+                            void handleCopyDataImage(
+                              entry.id,
+                              entry.imageThumbDataUrl!,
+                              entry.fileUrl
+                            );
                           }}
                           aria-label="Copy image"
                           title="Copy image"
@@ -1593,7 +1636,10 @@ export function MobileMessengerView({
                               <span>Copied</span>
                             </>
                           ) : (
-                            <Copy className="w-3.5 h-3.5" />
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              <span>Copy</span>
+                            </>
                           )}
                         </button>
                       </div>
@@ -1613,6 +1659,36 @@ export function MobileMessengerView({
                             </p>
                           )}
                         </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleCopyFileLink(
+                              entry.id,
+                              entry.fileUrl,
+                              entry.note,
+                              entry.fileName
+                            )
+                          }
+                          aria-label="Copy file link"
+                          title={entry.fileUrl ? 'Copy file link' : 'Copy filename'}
+                          className={`h-7 px-2 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 transition-all duration-150 active:scale-95 cursor-pointer ${
+                            copiedImageId === entry.id
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-white/15 hover:bg-white/25 text-white'
+                          }`}
+                        >
+                          {copiedImageId === entry.id ? (
+                            <>
+                              <Check className="w-3.5 h-3.5" />
+                              <span>Copied</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              <span>Copy</span>
+                            </>
+                          )}
+                        </button>
                       </div>
                     )}
 
@@ -1706,7 +1782,7 @@ export function MobileMessengerView({
             );
           })
         )}
-        <div ref={feedEndRef} />
+        {timeline.length > 0 && <div ref={feedEndRef} />}
       </div>
 
       {/* 3. Bottom WhatsApp-style Composer (pinned above phone nav bar with safe-area padding) */}
@@ -1942,7 +2018,10 @@ export function MobileMessengerView({
       <DeleteActionModal
         open={deleteDialog !== null}
         mode={deleteDialog?.mode ?? 'message'}
-        title={deleteDialog?.mode === 'chat' ? 'Clear or delete chat?' : 'Delete message?'}
+        title={deleteDialog?.mode === 'chat' ? 'Clear chat?' : 'Delete message?'}
+        canDeleteForEveryone={
+          deleteDialog?.mode === 'message' && deleteDialog.entry.kind === 'outgoing'
+        }
         subtitle={
           deleteDialog?.mode === 'chat'
             ? `${timeline.length} ${timeline.length === 1 ? 'message' : 'messages'}`
