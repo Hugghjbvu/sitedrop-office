@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -712,6 +713,15 @@ export async function syncLocalWifiReceiptReply(
   return cleanReply;
 }
 
+export async function deleteSentReceiptBestEffort(transferId: string): Promise<void> {
+  if (!transferId) return;
+  try {
+    await deleteDoc(doc(db, 'offices', SHARED_OFFICE_ID, 'sentReceipts', transferId));
+  } catch {
+    // Non-fatal if receipt does not exist or was already deleted
+  }
+}
+
 export async function removeTransfer(transfer: FileTransfer): Promise<void> {
   const transferPath = `offices/${SHARED_OFFICE_ID}/transfers/${transfer.id}`;
   const chunksPath = `${transferPath}/chunks`;
@@ -742,6 +752,66 @@ export async function removeTransfer(transfer: FileTransfer): Promise<void> {
       batch.delete(chunkDoc.ref);
     }
     batch.delete(doc(db, 'offices', SHARED_OFFICE_ID, 'transfers', transfer.id));
+    batch.delete(doc(db, 'offices', SHARED_OFFICE_ID, 'sentReceipts', transfer.id));
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, transferPath);
+  }
+}
+
+/**
+ * Deletes a transfer and its Supabase Storage file + legacy chunks + sent receipt
+ * using only its transferId (used when Staff deletes a sent message for everyone).
+ */
+export async function removeTransferById(transferId: string): Promise<void> {
+  if (!transferId) return;
+  const transferRef = doc(db, 'offices', SHARED_OFFICE_ID, 'transfers', transferId);
+  const transferPath = `offices/${SHARED_OFFICE_ID}/transfers/${transferId}`;
+
+  let storagePath: string | undefined;
+  let chunkCount = 0;
+  let docExists = false;
+
+  try {
+    const snap = await getDoc(transferRef);
+    if (snap.exists()) {
+      docExists = true;
+      const data = snap.data();
+      storagePath = sanitizeStoragePath(data.storagePath);
+      chunkCount = typeof data.chunkCount === 'number' ? data.chunkCount : 0;
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, transferPath);
+  }
+
+  if (storagePath) {
+    await deleteFileFromSupabaseStorage(storagePath);
+  }
+
+  let chunkDocs: { ref: ReturnType<typeof doc> }[] = [];
+  if (docExists && chunkCount > 0) {
+    try {
+      const chunksQuery = query(
+        collection(db, 'offices', SHARED_OFFICE_ID, 'transfers', transferId, 'chunks'),
+        where('transferId', '==', transferId),
+        limit(30)
+      );
+      const snap = await getDocs(chunksQuery);
+      chunkDocs = snap.docs;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, `${transferPath}/chunks`);
+    }
+  }
+
+  try {
+    const batch = writeBatch(db);
+    for (const chunkDoc of chunkDocs) {
+      batch.delete(chunkDoc.ref);
+    }
+    if (docExists) {
+      batch.delete(transferRef);
+    }
+    batch.delete(doc(db, 'offices', SHARED_OFFICE_ID, 'sentReceipts', transferId));
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, transferPath);

@@ -28,11 +28,18 @@ import {
   Printer,
   Send,
   Square,
+  Trash2,
   Upload,
   Wifi,
   X,
 } from 'lucide-react';
-import { createChatThumbDataUrl, loadLocalSentItems, saveLocalSentItem } from '../lib/localSentStore';
+import { hideMessageIdsLocally, loadHiddenMessageIds } from '../lib/localHiddenStore';
+import {
+  createChatThumbDataUrl,
+  loadLocalSentItems,
+  removeLocalSentItems,
+  saveLocalSentItem,
+} from '../lib/localSentStore';
 import {
   getDetectedNetworkKind,
   getInitialDisplayWifiStatus,
@@ -40,7 +47,9 @@ import {
   type DetectedNetworkKind,
 } from '../lib/networkMode';
 import {
+  deleteOfficeReturn,
   downloadOfficeReturnBlob,
+  removeTransferById,
   sendFileTransfer,
   sendTextMessageTransfer,
   sendVoiceNoteTransfer,
@@ -85,7 +94,7 @@ import {
 } from '../lib/webrtcP2P';
 import {
   BLUEPRINT_LIMITS,
-  TARGET_PCS,
+  DEFAULT_OFFICE_PC_NAMES,
   TASK_TAGS,
   type LocalSentItem,
   type OfficeReturn,
@@ -97,6 +106,7 @@ import {
   type UserProfile,
   type VoiceNoteAttachment,
 } from '../types';
+import { DeleteActionModal } from './DeleteActionModal';
 import { FileTypeIcon } from './FileTypeIcon';
 import { MobileProfileSetupScreen } from './MobileProfileSetupScreen';
 import { ProfileModal } from './ProfileModal';
@@ -124,6 +134,7 @@ interface BatchProgress {
 
 interface MobileMessengerViewProps {
   officeReturns: OfficeReturn[];
+  officePcNames?: readonly string[];
   onSenderRoleChange?: (role: SenderRole) => void;
 }
 
@@ -182,11 +193,17 @@ function TaskMiniIcon({ tag }: { tag: TaskTag }) {
 
 export function MobileMessengerView({
   officeReturns,
+  officePcNames = DEFAULT_OFFICE_PC_NAMES,
   onSenderRoleChange,
 }: MobileMessengerViewProps) {
   const [profile, setProfile] = useState<UserProfile>(() => loadUserProfile());
   const [needsSetup, setNeedsSetup] = useState<boolean>(() => !hasCompletedProfileSetup());
   const [profileOpen, setProfileOpen] = useState(false);
+
+  const targetPcOptions = useMemo<TargetPc[]>(
+    () => ['All PCs', ...officePcNames],
+    [officePcNames]
+  );
 
   const [targetPc, setTargetPc] = useState<TargetPc>(() => {
     try {
@@ -196,6 +213,16 @@ export function MobileMessengerView({
     }
   });
   const [pcMenuOpen, setPcMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (
+      targetPc !== 'All PCs' &&
+      officePcNames.length > 0 &&
+      !officePcNames.includes(targetPc)
+    ) {
+      setTargetPc('All PCs');
+    }
+  }, [targetPc, officePcNames]);
 
   const [taskTag, setTaskTag] = useState<TaskTag>('Print');
   const [urgent, setUrgent] = useState(false);
@@ -222,11 +249,18 @@ export function MobileMessengerView({
   const [voiceNote, setVoiceNote] = useState<VoiceNoteAttachment | null>(null);
   const [previewingVoice, setPreviewingVoice] = useState(false);
 
-  // Chat history state (local sent items + live Firestore status receipts)
+  // Chat history state (local sent items + live Firestore status receipts + local-only hidden IDs)
   const [localSentItems, setLocalSentItems] = useState<LocalSentItem[]>(() =>
     loadLocalSentItems()
   );
   const [sentReceipts, setSentReceipts] = useState<SentReceipt[]>([]);
+  const [hiddenIds, setHiddenIds] = useState<Set<string>>(() => loadHiddenMessageIds());
+  const [deleteDialog, setDeleteDialog] = useState<
+    | { mode: 'message'; entry: TimelineEntry }
+    | { mode: 'chat' }
+    | null
+  >(null);
+  const [deletingAction, setDeletingAction] = useState(false);
   const [downloadingReturnId, setDownloadingReturnId] = useState<string | null>(null);
   const [imageViewer, setImageViewer] = useState<{ name: string; url: string; blobUrl?: boolean } | null>(
     null
@@ -245,6 +279,8 @@ export function MobileMessengerView({
   const feedEndRef = useRef<HTMLDivElement | null>(null);
   const pcMenuRef = useRef<HTMLDivElement | null>(null);
   const dragCounterRef = useRef(0);
+  const seenReceiptIdsRef = useRef<Set<string>>(new Set());
+  const hasLoadedReceiptsRef = useRef(false);
 
   useEffect(() => {
     selectedItemsRef.current = selectedItems;
@@ -336,10 +372,44 @@ export function MobileMessengerView({
     preconnectorRef.current?.syncTargetPeers(matchingPeers, presenceLoaded);
   }, [matchingPeers, presenceLoaded]);
 
-  // Subscribe to this device's live sent status & PC replies
+  // Subscribe to this device's live sent status & PC replies (and sync remote "Delete for Everyone")
   useEffect(() => {
     const deviceId = getOrCreateSenderDeviceId();
-    return subscribeMySentReceipts(deviceId, setSentReceipts);
+    return subscribeMySentReceipts(deviceId, (nextReceipts) => {
+      const currentIds = new Set(nextReceipts.map((r) => r.transferId || r.id));
+
+      if (hasLoadedReceiptsRef.current) {
+        const deletedIds: string[] = [];
+        for (const prevId of seenReceiptIdsRef.current) {
+          if (!currentIds.has(prevId)) {
+            deletedIds.push(prevId);
+          }
+        }
+        if (deletedIds.length > 0) {
+          setLocalSentItems(removeLocalSentItems(deletedIds));
+        }
+      } else {
+        hasLoadedReceiptsRef.current = true;
+        // On initial online load, prune older cloud items whose Firestore receipt was already deleted for everyone
+        if (navigator.onLine && nextReceipts.length < 40) {
+          const staleCutoff = Date.now() - 15_000;
+          const staleDeletedIds = loadLocalSentItems()
+            .filter(
+              (item) =>
+                item.transferMode === 'cloud' &&
+                item.createdAtMs < staleCutoff &&
+                !currentIds.has(item.id)
+            )
+            .map((item) => item.id);
+          if (staleDeletedIds.length > 0) {
+            setLocalSentItems(removeLocalSentItems(staleDeletedIds));
+          }
+        }
+      }
+
+      seenReceiptIdsRef.current = currentIds;
+      setSentReceipts(nextReceipts);
+    });
   }, []);
 
   const appendFiles = useCallback((incomingFiles: File[]) => {
@@ -394,6 +464,7 @@ export function MobileMessengerView({
     const entries: TimelineEntry[] = [];
 
     for (const id of allSentIds) {
+      if (hiddenIds.has(id)) continue;
       const local = localById.get(id);
       const receipt = receiptById.get(id);
       const createdAtMs =
@@ -426,9 +497,11 @@ export function MobileMessengerView({
     }
 
     for (const ret of officeReturns) {
+      const retKey = `ret_${ret.id}`;
+      if (hiddenIds.has(retKey)) continue;
       entries.push({
         kind: 'incoming',
-        id: `ret_${ret.id}`,
+        id: retKey,
         createdAtMs: ret.createdAt ? ret.createdAt.toMillis() : Date.now(),
         item: ret,
       });
@@ -436,7 +509,7 @@ export function MobileMessengerView({
 
     entries.sort((a, b) => a.createdAtMs - b.createdAtMs);
     return entries;
-  }, [localSentItems, sentReceipts, officeReturns]);
+  }, [localSentItems, sentReceipts, officeReturns, hiddenIds]);
 
   // Auto-scroll ONLY the inner chat container to the bottom when new messages or PC replies arrive
   const latestReplySignature = useMemo(
@@ -888,6 +961,90 @@ export function MobileMessengerView({
     setImageViewer(null);
   };
 
+  const handleDeleteForMe = () => {
+    if (!deleteDialog || deletingAction) return;
+    setErrorMsg(null);
+
+    if (deleteDialog.mode === 'message') {
+      const entry = deleteDialog.entry;
+      setHiddenIds(hideMessageIdsLocally([entry.id]));
+      if (entry.kind === 'outgoing') {
+        setLocalSentItems(removeLocalSentItems([entry.id]));
+      }
+      setDeleteDialog(null);
+      return;
+    }
+
+    // Clear entire chat for me only
+    const allIds = timeline.map((e) => e.id);
+    const outgoingIds = timeline
+      .filter((e) => e.kind === 'outgoing')
+      .map((e) => e.id);
+    if (allIds.length > 0) {
+      setHiddenIds(hideMessageIdsLocally(allIds));
+    }
+    if (outgoingIds.length > 0) {
+      setLocalSentItems(removeLocalSentItems(outgoingIds));
+    }
+    setDeleteDialog(null);
+  };
+
+  const handleDeleteForEveryone = async () => {
+    if (!deleteDialog || deletingAction) return;
+    setErrorMsg(null);
+    setDeletingAction(true);
+
+    try {
+      if (deleteDialog.mode === 'message') {
+        const entry = deleteDialog.entry;
+        if (entry.kind === 'incoming') {
+          await deleteOfficeReturn(entry.item);
+        } else {
+          await removeTransferById(entry.id);
+          setLocalSentItems(removeLocalSentItems([entry.id]));
+        }
+        setHiddenIds(hideMessageIdsLocally([entry.id]));
+        setDeleteDialog(null);
+        return;
+      }
+
+      // Delete entire chat for everyone (Firestore + Supabase Storage)
+      const outgoingIds: string[] = [];
+      const tasks: Promise<unknown>[] = [];
+
+      for (const entry of timeline) {
+        if (entry.kind === 'incoming') {
+          tasks.push(deleteOfficeReturn(entry.item));
+        } else {
+          outgoingIds.push(entry.id);
+          tasks.push(removeTransferById(entry.id));
+        }
+      }
+
+      const results = await Promise.allSettled(tasks);
+      if (outgoingIds.length > 0) {
+        setLocalSentItems(removeLocalSentItems(outgoingIds));
+      }
+      setHiddenIds(hideMessageIdsLocally(timeline.map((e) => e.id)));
+
+      const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+      if (failed) {
+        setErrorMsg(
+          failed.reason instanceof Error
+            ? failed.reason.message
+            : 'Some messages could not be deleted for everyone.'
+        );
+      }
+      setDeleteDialog(null);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Could not delete message for everyone.'
+      );
+    } finally {
+      setDeletingAction(false);
+    }
+  };
+
   const overallPercent = useMemo(() => {
     if (!batchProgress) return 0;
     if (typeof batchProgress.aggregatePercent === 'number') {
@@ -1004,7 +1161,7 @@ export function MobileMessengerView({
             <span className="text-[11px] font-semibold text-slate-400">Send To</span>
           </div>
           <div className="divide-y divide-slate-100/80">
-            {TARGET_PCS.map((pc) => {
+            {targetPcOptions.map((pc) => {
               const active = targetPc === pc;
               const isDirectWifi = active
                 ? wifiStatus === 'connected'
@@ -1093,6 +1250,18 @@ export function MobileMessengerView({
               </p>
             </div>
           </div>
+
+          {timeline.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setDeleteDialog({ mode: 'chat' })}
+              aria-label="Clear or delete chat"
+              title="Clear or delete chat"
+              className="w-8 h-8 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          )}
         </header>
 
         {/* 1. WhatsApp-style Mobile Top Header (< 768px ONLY, exact 56px height) */}
@@ -1168,7 +1337,7 @@ export function MobileMessengerView({
                     {wifiStatus === 'connected' ? 'Direct Wi-Fi' : 'Cloud'}
                   </span>
                 </div>
-                {TARGET_PCS.map((pc) => {
+                {targetPcOptions.map((pc) => {
                   const active = targetPc === pc;
                   return (
                     <button
@@ -1194,6 +1363,18 @@ export function MobileMessengerView({
               </div>
             )}
           </div>
+
+          {timeline.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setDeleteDialog({ mode: 'chat' })}
+              aria-label="Clear or delete chat"
+              title="Clear or delete chat"
+              className="w-9 h-9 rounded-full text-slate-500 hover:text-red-600 hover:bg-red-50 active:bg-red-100 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          )}
         </div>
       </header>
 
@@ -1245,14 +1426,28 @@ export function MobileMessengerView({
               const isBusy = downloadingReturnId === ret.id;
 
               return (
-                <div key={entry.id} className="flex items-end gap-2 max-w-[88%] md:max-w-[460px]">
+                <div
+                  key={entry.id}
+                  className="group flex items-end gap-2 max-w-[88%] md:max-w-[460px]"
+                >
                   <UserAvatar name={ret.fromPc} role="Office" size="xs" />
                   <div className="bg-white border border-slate-200/90 text-slate-900 rounded-2xl rounded-bl-sm px-3 py-2.5 shadow-2xs space-y-2 min-w-0">
                     <div className="flex items-center justify-between gap-3 text-[11px]">
                       <span className="font-semibold text-orange-700">
                         {ret.fromPc === 'All PCs' ? 'Office PC' : `${ret.fromPc} · Office`}
                       </span>
-                      <span className="text-slate-400 font-mono tabular-nums">{time.clock}</span>
+                      <div className="inline-flex items-center gap-1.5 shrink-0">
+                        <span className="text-slate-400 font-mono tabular-nums">{time.clock}</span>
+                        <button
+                          type="button"
+                          onClick={() => setDeleteDialog({ mode: 'message', entry })}
+                          aria-label="Delete message"
+                          title="Delete message"
+                          className="w-6 h-6 -mr-1 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50 flex items-center justify-center opacity-70 md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
 
                     {isText ? (
@@ -1324,7 +1519,7 @@ export function MobileMessengerView({
 
             return (
               <div key={entry.id} className="space-y-1.5">
-                <div className="flex justify-end">
+                <div className="group flex justify-end">
                   <div
                     className={`max-w-[85%] md:max-w-[460px] rounded-2xl rounded-br-sm px-3 py-2.5 shadow-2xs space-y-2 ${
                       isUrgentMsg
@@ -1415,7 +1610,7 @@ export function MobileMessengerView({
                         </span>
                       </div>
 
-                      <div className="inline-flex items-center gap-1 shrink-0 font-mono tabular-nums">
+                      <div className="inline-flex items-center gap-1.5 shrink-0 font-mono tabular-nums">
                         <span>{time.clock}</span>
                         {isDone ? (
                           <CheckCheck
@@ -1428,6 +1623,15 @@ export function MobileMessengerView({
                             className="w-3.5 h-3.5 text-slate-400 shrink-0"
                           />
                         )}
+                        <button
+                          type="button"
+                          onClick={() => setDeleteDialog({ mode: 'message', entry })}
+                          aria-label="Delete message"
+                          title="Delete message"
+                          className="w-6 h-6 -mr-1 rounded-md text-slate-400 hover:text-red-400 hover:bg-white/10 flex items-center justify-center opacity-75 md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
                       </div>
                     </div>
                   </div>
@@ -1755,6 +1959,30 @@ export function MobileMessengerView({
         profile={profile}
         onSave={handleSaveProfile}
         onClose={() => setProfileOpen(false)}
+      />
+
+      {/* Delete for Me / Delete for Everyone Dialog */}
+      <DeleteActionModal
+        open={deleteDialog !== null}
+        mode={deleteDialog?.mode ?? 'message'}
+        title={deleteDialog?.mode === 'chat' ? 'Clear or delete chat?' : 'Delete message?'}
+        subtitle={
+          deleteDialog?.mode === 'chat'
+            ? `${timeline.length} ${timeline.length === 1 ? 'message' : 'messages'}`
+            : deleteDialog?.mode === 'message'
+              ? deleteDialog.entry.kind === 'incoming'
+                ? deleteDialog.entry.item.note || deleteDialog.entry.item.fileName
+                : deleteDialog.entry.isTextOnly
+                  ? deleteDialog.entry.note || deleteDialog.entry.fileName
+                  : deleteDialog.entry.fileName
+              : undefined
+        }
+        busy={deletingAction}
+        onDeleteForMe={handleDeleteForMe}
+        onDeleteForEveryone={() => void handleDeleteForEveryone()}
+        onCancel={() => {
+          if (!deletingAction) setDeleteDialog(null);
+        }}
       />
 
       {/* Fullscreen Media Viewer for tapped incoming/sent images & PDFs */}

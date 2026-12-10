@@ -15,7 +15,6 @@ import {
 } from 'firebase/firestore';
 import {
   BLUEPRINT_LIMITS,
-  OFFICE_PC_NAMES,
   SHARED_OFFICE_ID,
   type FileTransfer,
   type OfficePcName,
@@ -40,6 +39,7 @@ import {
   resolveSafeMimeType,
   sanitizeFileName,
   sanitizeNote,
+  sanitizeOfficePcName,
   sanitizeSenderAvatar,
   sanitizeSenderName,
   sanitizeSenderRole,
@@ -638,15 +638,17 @@ export function startWebRtcReceiver(options: {
                 'application/octet-stream';
               const blob = new Blob(chunksToSave, { type: safeMime });
 
+              const safeFromPc = sanitizeOfficePcName(currentMeta.fromPc);
+              const safeToPc = sanitizeOfficePcName(currentMeta.targetPc);
               const isPcChannel =
                 currentMeta.channelKind === 'pc' &&
-                typeof currentMeta.fromPc === 'string' &&
-                (OFFICE_PC_NAMES as readonly string[]).includes(currentMeta.fromPc) &&
-                (OFFICE_PC_NAMES as readonly string[]).includes(currentMeta.targetPc);
+                Boolean(safeFromPc) &&
+                Boolean(safeToPc) &&
+                safeFromPc !== safeToPc;
 
               if (isPcChannel) {
-                const fromPc = currentMeta.fromPc as OfficePcName;
-                const toPc = currentMeta.targetPc as OfficePcName;
+                const fromPc = safeFromPc;
+                const toPc = safeToPc;
                 const pairKey =
                   typeof currentMeta.pairKey === 'string' && currentMeta.pairKey.length > 0
                     ? currentMeta.pairKey

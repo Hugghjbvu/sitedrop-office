@@ -1,4 +1,4 @@
-import { BLUEPRINT_LIMITS, TARGET_PCS, type TargetPc, type TransferMode } from '../types';
+import { BLUEPRINT_LIMITS, type TargetPc, type TransferMode } from '../types';
 
 export const ACCEPTED_FILE_EXTENSIONS = [
   'pdf',
@@ -109,11 +109,18 @@ export function getOrCreateSenderDeviceId(): string {
   }
 }
 
+export function sanitizeOfficePcName(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw.replace(/\s+/g, ' ').trim().slice(0, BLUEPRINT_LIMITS.TARGET_PC_MAX_LENGTH);
+  if (!cleaned || cleaned.toLowerCase() === 'all pcs') return '';
+  return cleaned;
+}
+
 export function sanitizeTargetPc(raw: unknown): TargetPc {
-  if (typeof raw === 'string' && (TARGET_PCS as readonly string[]).includes(raw)) {
-    return raw as TargetPc;
-  }
-  return 'All PCs';
+  if (typeof raw !== 'string') return 'All PCs';
+  const cleaned = raw.replace(/\s+/g, ' ').trim().slice(0, BLUEPRINT_LIMITS.TARGET_PC_MAX_LENGTH);
+  if (!cleaned || cleaned.toLowerCase() === 'all pcs') return 'All PCs';
+  return cleaned;
 }
 
 export function sanitizeTransferMode(raw: unknown): TransferMode {

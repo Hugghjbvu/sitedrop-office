@@ -24,6 +24,41 @@
       },
       "required": ["name", "createdAt", "updatedAt"]
     },
+    "OfficePc": {
+      "title": "OfficePc",
+      "description": "Dynamic office computer entry stored in the top-level office_pcs collection.",
+      "type": "object",
+      "properties": {
+        "officeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Shared office workspace ID ('main-site-office')."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30,
+          "description": "Display name of the office computer (e.g. Nisar Sahab, Accounts PC)."
+        },
+        "order": {
+          "type": "number",
+          "description": "Display sort index (0 to 9999)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when this PC was added."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when this PC was last renamed."
+        }
+      },
+      "required": ["officeId", "name", "order", "createdAt", "updatedAt"]
+    },
     "FileTransfer": {
       "title": "FileTransfer",
       "description": "Uploaded file, text, or voice dispatch metadata sent from mobile Staff Upload to the Office PC Inbox.",
@@ -120,8 +155,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 30,
-          "enum": ["All PCs", "Nisar Sahab", "Subhan Ali", "Waqar Ali", "Waqas", "NAC", "Laptop"],
-          "description": "Target office PC that should receive this file transfer."
+          "description": "Target office PC ('All PCs' or any dynamic office PC name)."
         },
         "transferMode": {
           "type": "string",
@@ -265,8 +299,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 30,
-          "enum": ["All PCs", "Nisar Sahab", "Subhan Ali", "Waqar Ali", "Waqas", "NAC", "Laptop"],
-          "description": "Target office PC."
+          "description": "Target office PC ('All PCs' or any dynamic office PC name)."
         },
         "transferMode": {
           "type": "string",
@@ -328,7 +361,6 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 30,
-          "enum": ["All PCs", "Nisar Sahab", "Subhan Ali", "Waqar Ali", "Waqas", "NAC", "Laptop"],
           "description": "Office PC that sent the file."
         },
         "recipientRole": {
@@ -467,7 +499,6 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 30,
-          "enum": ["All PCs", "Nisar Sahab", "Subhan Ali", "Waqar Ali", "Waqas", "NAC", "Laptop"],
           "description": "Currently selected Receiving PC name on that office computer."
         },
         "lastSeenAt": {
@@ -616,14 +647,12 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 30,
-          "enum": ["Nisar Sahab", "Subhan Ali", "Waqar Ali"],
           "description": "Sending Office PC identity."
         },
         "toPc": {
           "type": "string",
           "minLength": 1,
           "maxLength": 30,
-          "enum": ["Nisar Sahab", "Subhan Ali", "Waqar Ali"],
           "description": "Recipient Office PC identity."
         },
         "fileName": {
@@ -718,6 +747,10 @@
     }
   },
   "firestore": {
+    "/office_pcs/{pcId}": {
+      "schema": { "$ref": "#/entities/OfficePc" },
+      "description": "Dynamic list of Office PCs visible live to Staff and managed by signed-in Office Dashboard users."
+    },
     "/offices/{officeId}": {
       "schema": { "$ref": "#/entities/Office" },
       "description": "Single shared construction office workspace ('main-site-office')."

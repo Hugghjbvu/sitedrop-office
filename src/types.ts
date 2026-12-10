@@ -16,9 +16,10 @@ export type PresetSenderRole = (typeof PRESET_SENDER_ROLES)[number];
 export type SenderRole = string;
 export type OfficeReturnRecipient = string;
 export type TaskTag = 'Print' | 'Email' | 'Save';
-export const OFFICE_PC_NAMES = ['Nisar Sahab', 'Subhan Ali', 'Waqar Ali'] as const;
-export type OfficePcName = (typeof OFFICE_PC_NAMES)[number];
-export type TargetPc = 'All PCs' | OfficePcName;
+export const DEFAULT_OFFICE_PC_NAMES = ['Nisar Sahab', 'Subhan Ali', 'Waqar Ali'] as const;
+export const OFFICE_PC_NAMES = DEFAULT_OFFICE_PC_NAMES;
+export type OfficePcName = string;
+export type TargetPc = string;
 export type TransferMode = 'wifi' | 'cloud';
 export type TransferStatus = 'pending' | 'done';
 export type AppView = 'upload' | 'inbox';
@@ -29,6 +30,15 @@ export const DEFAULT_OFFICE_NAME = 'Construction Office File Desk';
 export interface Office {
   id: string;
   name: string;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export interface OfficePc {
+  id: string;
+  officeId: string;
+  name: string;
+  order: number;
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
 }

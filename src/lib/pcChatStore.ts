@@ -11,7 +11,7 @@ import {
 } from 'firebase/firestore';
 import {
   BLUEPRINT_LIMITS,
-  OFFICE_PC_NAMES,
+  DEFAULT_OFFICE_PC_NAMES,
   SHARED_OFFICE_ID,
   type FileTransfer,
   type OfficePcName,
@@ -54,15 +54,33 @@ import {
 
 const PC_READ_TIMESTAMPS_KEY = 'sitedrop_pc_read_ts_v1';
 
-export function buildPcPairKey(a: OfficePcName, b: OfficePcName): string {
-  return [a, b]
-    .map((name) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''))
-    .sort()
-    .join('__');
+function slugifyPcName(name: string): string {
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 34);
+  if (slug.length > 0) return slug;
+  // Deterministic ASCII fallback for non-Latin PC names
+  let hash = 0;
+  for (let i = 0; i < name.length; i++) {
+    hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
+  }
+  return `pc-${hash.toString(36)}`;
 }
 
-export function getOtherOfficePcs(myPc: OfficePcName): OfficePcName[] {
-  return OFFICE_PC_NAMES.filter((pc) => pc !== myPc);
+export function buildPcPairKey(a: OfficePcName, b: OfficePcName): string {
+  return [slugifyPcName(a), slugifyPcName(b)]
+    .sort()
+    .join('__')
+    .slice(0, BLUEPRINT_LIMITS.PAIR_KEY_MAX_LENGTH);
+}
+
+export function getOtherOfficePcs(
+  myPc: OfficePcName,
+  allPcNames: readonly string[] = DEFAULT_OFFICE_PC_NAMES
+): OfficePcName[] {
+  return allPcNames.filter((pc) => pc !== myPc);
 }
 
 export function isPcVoiceOnlyMessage(
@@ -144,7 +162,13 @@ export function savePcReadTimestamps(map: Record<string, number>): void {
 }
 
 function isValidOfficePc(raw: unknown): raw is OfficePcName {
-  return typeof raw === 'string' && (OFFICE_PC_NAMES as readonly string[]).includes(raw);
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  return (
+    trimmed.length >= 1 &&
+    trimmed.length <= BLUEPRINT_LIMITS.TARGET_PC_MAX_LENGTH &&
+    trimmed.toLowerCase() !== 'all pcs'
+  );
 }
 
 export function subscribePcDirectMessages(

@@ -53,6 +53,7 @@ import {
   type PcDirectMessage,
   type VoiceNoteAttachment,
 } from '../types';
+import { DeleteActionModal } from './DeleteActionModal';
 import { FileTypeIcon } from './FileTypeIcon';
 import { TransferImageThumb } from './TransferImageThumb';
 import { VoiceNotePlayer } from './VoiceNotePlayer';
@@ -70,6 +71,7 @@ interface PcDirectChatPaneProps {
   onOpenPreview: (transfer: FileTransfer) => void;
   onLocalWifiMessageSent: (message: PcDirectMessage) => void;
   onLocalWifiMessagesDeleted: (ids: string[]) => void;
+  onHideIdsLocally: (ids: string[]) => void;
 }
 
 export function PcDirectChatPane({
@@ -85,6 +87,7 @@ export function PcDirectChatPane({
   onOpenPreview,
   onLocalWifiMessageSent,
   onLocalWifiMessagesDeleted,
+  onHideIdsLocally,
 }: PcDirectChatPaneProps) {
   const [composerText, setComposerText] = useState('');
   const [attachedFiles, setAttachedFiles] = useState<File[]>([]);
@@ -103,9 +106,12 @@ export function PcDirectChatPane({
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [busyDeleteId, setBusyDeleteId] = useState<string | null>(null);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [confirmDeleteChat, setConfirmDeleteChat] = useState(false);
-  const [deletingChat, setDeletingChat] = useState(false);
+  const [deleteDialog, setDeleteDialog] = useState<
+    | { mode: 'message'; msg: PcDirectMessage }
+    | { mode: 'chat' }
+    | null
+  >(null);
+  const [deletingAction, setDeletingAction] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
@@ -118,8 +124,7 @@ export function PcDirectChatPane({
   useEffect(() => {
     // Reset transient errors and confirmations when switching peer PC
     setActionError(null);
-    setConfirmDeleteId(null);
-    setConfirmDeleteChat(false);
+    setDeleteDialog(null);
   }, [peerPc]);
 
   useEffect(() => {
@@ -319,27 +324,46 @@ export function PcDirectChatPane({
     }
   };
 
-  const handleDeleteOne = async (msg: PcDirectMessage) => {
-    setBusyDeleteId(msg.id);
-    setConfirmDeleteId(null);
+  const handleDeleteForMe = () => {
+    if (!deleteDialog || deletingAction) return;
     setActionError(null);
-    try {
-      await deletePcDirectMessage(msg);
-      if (msg.transferMode === 'wifi') {
-        onLocalWifiMessagesDeleted([msg.id]);
-      }
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Could not delete message.');
-    } finally {
-      setBusyDeleteId(null);
+    if (deleteDialog.mode === 'message') {
+      onHideIdsLocally([`pc_${deleteDialog.msg.id}`]);
+      setDeleteDialog(null);
+      return;
     }
+    if (messages.length > 0) {
+      onHideIdsLocally(messages.map((m) => `pc_${m.id}`));
+    }
+    setDeleteDialog(null);
   };
 
-  const handleConfirmDeleteChat = async () => {
-    if (deletingChat || messages.length === 0) return;
-    setDeletingChat(true);
+  const handleDeleteForEveryone = async () => {
+    if (!deleteDialog || deletingAction) return;
+    setDeletingAction(true);
     setActionError(null);
+
     try {
+      if (deleteDialog.mode === 'message') {
+        const msg = deleteDialog.msg;
+        setBusyDeleteId(msg.id);
+        try {
+          await deletePcDirectMessage(msg);
+          if (msg.transferMode === 'wifi') {
+            onLocalWifiMessagesDeleted([msg.id]);
+          }
+          setDeleteDialog(null);
+        } finally {
+          setBusyDeleteId(null);
+        }
+        return;
+      }
+
+      if (messages.length === 0) {
+        setDeleteDialog(null);
+        return;
+      }
+
       const wifiIds = messages.filter((m) => m.transferMode === 'wifi').map((m) => m.id);
       const results = await Promise.allSettled(messages.map((m) => deletePcDirectMessage(m)));
       if (wifiIds.length > 0) {
@@ -353,9 +377,11 @@ export function PcDirectChatPane({
             : 'Some messages could not be deleted.'
         );
       }
-      setConfirmDeleteChat(false);
+      setDeleteDialog(null);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not delete message.');
     } finally {
-      setDeletingChat(false);
+      setDeletingAction(false);
     }
   };
 
@@ -389,9 +415,9 @@ export function PcDirectChatPane({
           {messages.length > 0 && (
             <button
               type="button"
-              onClick={() => setConfirmDeleteChat(true)}
-              aria-label="Delete chat"
-              title={`Delete chat (${messages.length} ${messages.length === 1 ? 'item' : 'items'})`}
+              onClick={() => setDeleteDialog({ mode: 'chat' })}
+              aria-label="Clear or delete chat"
+              title={`Clear or delete chat (${messages.length} ${messages.length === 1 ? 'item' : 'items'})`}
               className="w-8 h-8 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 flex items-center justify-center transition-colors cursor-pointer"
             >
               <Trash2 className="w-4 h-4" />
@@ -577,35 +603,16 @@ export function PcDirectChatPane({
                           </button>
                         )}
 
-                        {confirmDeleteId === msg.id ? (
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              disabled={isDeleting}
-                              onClick={() => void handleDeleteOne(msg)}
-                              className="h-6 px-2 rounded-md bg-red-600 hover:bg-red-700 text-white text-[10px] font-semibold cursor-pointer disabled:opacity-50"
-                            >
-                              {isDeleting ? '...' : 'Delete'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteId(null)}
-                              className="h-6 px-1.5 rounded-md bg-slate-200 text-slate-700 text-[10px] font-semibold cursor-pointer"
-                            >
-                              No
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(msg.id)}
-                            title="Delete message"
-                            aria-label="Delete message"
-                            className="w-7 h-7 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 opacity-0 group-hover:opacity-100 focus:opacity-100 flex items-center justify-center transition-all cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          disabled={isDeleting}
+                          onClick={() => setDeleteDialog({ mode: 'message', msg })}
+                          title="Delete message"
+                          aria-label="Delete message"
+                          className="w-7 h-7 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 opacity-0 group-hover:opacity-100 focus:opacity-100 flex items-center justify-center transition-all cursor-pointer disabled:opacity-40"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
                   </div>
@@ -768,66 +775,31 @@ export function PcDirectChatPane({
         )}
       </div>
 
-      {/* Delete Full PC Chat Confirmation Dialog */}
-      {confirmDeleteChat && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="sitedrop-delete-pc-chat-title"
-          className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[1px] flex items-center justify-center p-4"
-          onClick={() => {
-            if (!deletingChat) setConfirmDeleteChat(false);
-          }}
-        >
-          <div
-            className="w-full max-w-sm bg-white rounded-2xl border border-slate-200 shadow-xl p-5 space-y-4"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="space-y-1.5">
-              <h2
-                id="sitedrop-delete-pc-chat-title"
-                className="font-display text-base font-bold text-slate-900"
-              >
-                Delete chat with {peerPc}?
-              </h2>
-              <p className="text-xs text-slate-600 leading-relaxed">
-                This will permanently remove {messages.length}{' '}
-                {messages.length === 1 ? 'message' : 'messages'} and all attached files from
-                Firestore and cloud storage.
-              </p>
-            </div>
-
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                disabled={deletingChat}
-                onClick={() => setConfirmDeleteChat(false)}
-                className="h-9 px-3.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={deletingChat}
-                onClick={() => void handleConfirmDeleteChat()}
-                className="h-9 px-3.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
-              >
-                {deletingChat ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>Deleting...</span>
-                  </>
-                ) : (
-                  <>
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Delete Chat</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* WhatsApp-style Delete for Me / Delete for Everyone Dialog */}
+      <DeleteActionModal
+        open={deleteDialog !== null}
+        mode={deleteDialog?.mode ?? 'message'}
+        title={
+          deleteDialog?.mode === 'chat'
+            ? `Clear or delete chat with ${peerPc}?`
+            : 'Delete message?'
+        }
+        subtitle={
+          deleteDialog?.mode === 'chat'
+            ? `${messages.length} ${messages.length === 1 ? 'message' : 'messages'}`
+            : deleteDialog?.mode === 'message'
+              ? isPcTextOnlyMessage(deleteDialog.msg)
+                ? deleteDialog.msg.note || deleteDialog.msg.fileName
+                : deleteDialog.msg.fileName
+              : undefined
+        }
+        busy={deletingAction}
+        onDeleteForMe={handleDeleteForMe}
+        onDeleteForEveryone={() => void handleDeleteForEveryone()}
+        onCancel={() => {
+          if (!deletingAction) setDeleteDialog(null);
+        }}
+      />
     </section>
   );
 }

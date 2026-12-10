@@ -4,7 +4,7 @@ import {
   signOut,
   type User,
 } from 'firebase/auth';
-import { OFFICE_PC_NAMES, type OfficePcName } from '../types';
+import { BLUEPRINT_LIMITS, type OfficePcName } from '../types';
 import { auth } from './firebase';
 
 const OFFICE_PC_IDENTITY_KEY = 'sitedrop_office_pc_identity_v1';
@@ -54,9 +54,12 @@ export function subscribeOfficeAuth(
 }
 
 export function isOfficePcName(raw: unknown): raw is OfficePcName {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
   return (
-    typeof raw === 'string' &&
-    (OFFICE_PC_NAMES as readonly string[]).includes(raw)
+    trimmed.length >= 1 &&
+    trimmed.length <= BLUEPRINT_LIMITS.TARGET_PC_MAX_LENGTH &&
+    trimmed.toLowerCase() !== 'all pcs'
   );
 }
 
@@ -78,6 +81,14 @@ export function saveOfficePcIdentity(pc: OfficePcName): OfficePcName {
     // Ignore storage errors
   }
   return pc;
+}
+
+export function clearOfficePcIdentity(): void {
+  try {
+    localStorage.removeItem(OFFICE_PC_IDENTITY_KEY);
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 export function isOfficeHashRoute(hash: string): boolean {

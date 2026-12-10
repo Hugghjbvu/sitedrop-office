@@ -24,6 +24,7 @@ import {
 import type { User } from 'firebase/auth';
 import { Loader2 } from 'lucide-react';
 import {
+  clearOfficePcIdentity,
   isOfficeHashRoute,
   loadSavedOfficePcIdentity,
   saveOfficePcIdentity,
@@ -31,6 +32,15 @@ import {
   subscribeOfficeAuth,
 } from './lib/officeAuth';
 import {
+  addOfficePc,
+  deleteOfficePc,
+  FALLBACK_OFFICE_PCS,
+  renameOfficePc,
+  seedDefaultOfficePcsIfEmpty,
+  subscribeOfficePcs,
+} from './lib/officePcsStore';
+import {
+  deleteSentReceiptBestEffort,
   downloadTransferBlob,
   ensureSharedOffice,
   removeTransfer,
@@ -77,6 +87,7 @@ import {
 import {
   SHARED_OFFICE_ID,
   type FileTransfer,
+  type OfficePc,
   type OfficePcName,
   type OfficeReturn,
   type PcDirectMessage,
@@ -115,6 +126,7 @@ function matchesOfficePc(transfer: FileTransfer, myPc: OfficePcName): boolean {
 // =============================================================================
 function StaffPublicApp() {
   const [officeReturns, setOfficeReturns] = useState<OfficeReturn[]>([]);
+  const [officePcs, setOfficePcs] = useState<OfficePc[]>([]);
   const [mobileSenderRole, setMobileSenderRole] = useState<SenderRole>(() => {
     if (typeof window === 'undefined') return 'Office Staff';
     try {
@@ -130,6 +142,18 @@ function StaffPublicApp() {
     return subscribeOfficeReturns(setOfficeReturns);
   }, []);
 
+  useEffect(() => {
+    return subscribeOfficePcs(setOfficePcs);
+  }, []);
+
+  const officePcNames = useMemo(
+    () =>
+      officePcs.length > 0
+        ? officePcs.map((pc) => pc.name)
+        : FALLBACK_OFFICE_PCS.map((pc) => pc.name),
+    [officePcs]
+  );
+
   const visibleOfficeReturns = useMemo(() => {
     return officeReturns.filter(
       (item) => item.recipientRole === 'All' || item.recipientRole === mobileSenderRole
@@ -140,6 +164,7 @@ function StaffPublicApp() {
     <div className="h-[100dvh] w-full bg-[#F1F5F9] overflow-hidden">
       <MobileMessengerView
         officeReturns={visibleOfficeReturns}
+        officePcNames={officePcNames}
         onSenderRoleChange={setMobileSenderRole}
       />
     </div>
@@ -151,11 +176,23 @@ function StaffPublicApp() {
 // =============================================================================
 interface OfficeDeskWorkspaceProps {
   myPc: OfficePcName;
+  officePcs: OfficePc[];
   onSelectMyPc: (pc: OfficePcName) => void;
+  onAddPc: (name: string) => Promise<OfficePc>;
+  onRenamePc: (pc: OfficePc, nextName: string) => Promise<string>;
+  onDeletePc: (pc: OfficePc) => Promise<void>;
   onSignOut: () => void;
 }
 
-function OfficeDeskWorkspace({ myPc, onSelectMyPc, onSignOut }: OfficeDeskWorkspaceProps) {
+function OfficeDeskWorkspace({
+  myPc,
+  officePcs,
+  onSelectMyPc,
+  onAddPc,
+  onRenamePc,
+  onDeletePc,
+  onSignOut,
+}: OfficeDeskWorkspaceProps) {
   const mySessionId = useMemo(() => getOrCreatePcSessionId(), []);
 
   const [cloudTransfers, setCloudTransfers] = useState<FileTransfer[]>([]);
@@ -688,6 +725,7 @@ function OfficeDeskWorkspace({ myPc, onSelectMyPc, onSignOut }: OfficeDeskWorksp
       if (transfer.transferMode === 'wifi') {
         await deleteLocalWifiTransfer(transfer.id);
         setWifiTransfers((prev) => prev.filter((item) => item.id !== transfer.id));
+        void deleteSentReceiptBestEffort(transfer.id);
         return;
       }
       await removeTransfer(transfer);
@@ -711,6 +749,7 @@ function OfficeDeskWorkspace({ myPc, onSelectMyPc, onSignOut }: OfficeDeskWorksp
       if (wifiItems.length > 0) {
         for (const item of wifiItems) {
           tasks.push(deleteLocalWifiTransfer(item.id));
+          tasks.push(deleteSentReceiptBestEffort(item.id));
         }
         setWifiTransfers((prev) => prev.filter((item) => !deletingIds.has(item.id)));
       }
@@ -743,7 +782,11 @@ function OfficeDeskWorkspace({ myPc, onSelectMyPc, onSignOut }: OfficeDeskWorksp
     <>
       <DesktopMessengerView
         myPc={myPc}
+        officePcs={officePcs}
         onSelectMyPc={onSelectMyPc}
+        onAddPc={onAddPc}
+        onRenamePc={onRenamePc}
+        onDeletePc={onDeletePc}
         onSignOut={onSignOut}
         onlinePeers={onlinePeers}
         mySessionId={mySessionId}
@@ -795,6 +838,22 @@ function OfficeDeskWorkspace({ myPc, onSelectMyPc, onSignOut }: OfficeDeskWorksp
 
 function OfficeAuthenticatedApp() {
   const [myPc, setMyPc] = useState<OfficePcName | null>(() => loadSavedOfficePcIdentity());
+  const [officePcs, setOfficePcs] = useState<OfficePc[]>([]);
+  const [officePcsLoaded, setOfficePcsLoaded] = useState(false);
+
+  useEffect(() => {
+    const unsub = subscribeOfficePcs((pcs) => {
+      setOfficePcs(pcs);
+      setOfficePcsLoaded(true);
+    });
+    void seedDefaultOfficePcsIfEmpty();
+    return unsub;
+  }, []);
+
+  const effectiveOfficePcs = useMemo(
+    () => (officePcsLoaded && officePcs.length > 0 ? officePcs : [...FALLBACK_OFFICE_PCS]),
+    [officePcs, officePcsLoaded]
+  );
 
   const handleSignOut = useCallback(() => {
     void signOutOffice();
@@ -805,10 +864,48 @@ function OfficeAuthenticatedApp() {
     setMyPc(saved);
   }, []);
 
+  const handleAddPc = useCallback(
+    async (name: string): Promise<OfficePc> => {
+      return addOfficePc(name, effectiveOfficePcs);
+    },
+    [effectiveOfficePcs]
+  );
+
+  const handleRenamePc = useCallback(
+    async (pc: OfficePc, nextName: string): Promise<string> => {
+      const cleanName = await renameOfficePc(pc, nextName, effectiveOfficePcs);
+      if (pc.name === myPc) {
+        saveOfficePcIdentity(cleanName);
+        setMyPc(cleanName);
+      }
+      return cleanName;
+    },
+    [effectiveOfficePcs, myPc]
+  );
+
+  const handleDeletePc = useCallback(
+    async (pc: OfficePc): Promise<void> => {
+      await deleteOfficePc(pc.id);
+      if (pc.name === myPc) {
+        const remaining = effectiveOfficePcs.filter((item) => item.id !== pc.id);
+        if (remaining.length > 0) {
+          const fallback = saveOfficePcIdentity(remaining[0].name);
+          setMyPc(fallback);
+        } else {
+          clearOfficePcIdentity();
+          setMyPc(null);
+        }
+      }
+    },
+    [effectiveOfficePcs, myPc]
+  );
+
   if (!myPc) {
     return (
       <OfficePcIdentityPicker
+        officePcs={effectiveOfficePcs}
         onSelectPc={handleSelectPc}
+        onAddPc={handleAddPc}
         onSignOut={handleSignOut}
       />
     );
@@ -817,7 +914,11 @@ function OfficeAuthenticatedApp() {
   return (
     <OfficeDeskWorkspace
       myPc={myPc}
+      officePcs={effectiveOfficePcs}
       onSelectMyPc={handleSelectPc}
+      onAddPc={handleAddPc}
+      onRenamePc={handleRenamePc}
+      onDeletePc={handleDeletePc}
       onSignOut={handleSignOut}
     />
   );

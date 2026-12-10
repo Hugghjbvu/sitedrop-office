@@ -32,6 +32,14 @@ service cloud.firestore {
       return officeId == 'main-site-office';
     }
 
+    function isValidTargetPc(name) {
+      return name is string && name.size() >= 1 && name.size() <= 30;
+    }
+
+    function isValidOfficePcName(name) {
+      return isValidTargetPc(name) && name != 'All PCs';
+    }
+
     function officeExists(officeId) {
       return exists(/databases/$(database)/documents/offices/$(officeId));
     }
@@ -56,6 +64,17 @@ service cloud.firestore {
       return data.keys().hasAll(['name', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly(['name', 'createdAt', 'updatedAt']) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOfficePc(data) {
+      return data.keys().hasAll(['officeId', 'name', 'order', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['officeId', 'name', 'order', 'createdAt', 'updatedAt']) &&
+        isValidId(data.officeId) &&
+        isSharedOffice(data.officeId) &&
+        isValidOfficePcName(data.name) &&
+        data.order is number && data.order >= 0 && data.order <= 9999 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -89,7 +108,7 @@ service cloud.firestore {
         data.taskTag is string && data.taskTag in ['Print', 'Email', 'Save'] &&
         data.note is string && data.note.size() >= 0 && data.note.size() <= 300 &&
         data.status is string && data.status in ['pending', 'done'] &&
-        (!('targetPc' in data) || (data.targetPc is string && data.targetPc.size() >= 1 && data.targetPc.size() <= 30 && data.targetPc in ['All PCs', 'Nisar Sahab', 'Subhan Ali', 'Waqar Ali', 'Waqas', 'NAC', 'Laptop'])) &&
+        (!('targetPc' in data) || isValidTargetPc(data.targetPc)) &&
         (!('transferMode' in data) || (data.transferMode is string && data.transferMode.size() >= 1 && data.transferMode.size() <= 16 && data.transferMode in ['wifi', 'cloud'])) &&
         (!('voiceNoteData' in data) || (data.voiceNoteData is string && data.voiceNoteData.size() >= 0 && data.voiceNoteData.size() <= 250000)) &&
         (!('voiceNoteMimeType' in data) || (data.voiceNoteMimeType is string && data.voiceNoteMimeType.size() >= 0 && data.voiceNoteMimeType.size() <= 64)) &&
@@ -130,8 +149,7 @@ service cloud.firestore {
         data.senderRole is string && data.senderRole.size() >= 1 && data.senderRole.size() <= 40 &&
         data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180 &&
         data.taskTag is string && data.taskTag in ['Print', 'Email', 'Save'] &&
-        data.targetPc is string && data.targetPc.size() >= 1 && data.targetPc.size() <= 30 &&
-        data.targetPc in ['All PCs', 'Nisar Sahab', 'Subhan Ali', 'Waqar Ali', 'Waqas', 'NAC', 'Laptop'] &&
+        isValidTargetPc(data.targetPc) &&
         data.transferMode is string && data.transferMode.size() >= 1 && data.transferMode.size() <= 16 &&
         data.transferMode in ['wifi', 'cloud'] &&
         data.status is string && data.status in ['pending', 'done'] &&
@@ -152,8 +170,7 @@ service cloud.firestore {
         ]) &&
         isValidId(data.officeId) &&
         data.officeId == officeId &&
-        data.fromPc is string && data.fromPc.size() >= 1 && data.fromPc.size() <= 30 &&
-        data.fromPc in ['All PCs', 'Nisar Sahab', 'Subhan Ali', 'Waqar Ali', 'Waqas', 'NAC', 'Laptop'] &&
+        isValidTargetPc(data.fromPc) &&
         data.recipientRole is string && data.recipientRole.size() >= 1 && data.recipientRole.size() <= 40 &&
         data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180 &&
         data.fileExt is string && data.fileExt.size() >= 1 && data.fileExt.size() <= 12 && data.fileExt.matches('^[a-z0-9]+$') &&
@@ -186,8 +203,7 @@ service cloud.firestore {
         data.officeId == officeId &&
         isValidId(data.sessionId) &&
         data.sessionId == sessionId &&
-        data.receivingPc is string && data.receivingPc.size() >= 1 && data.receivingPc.size() <= 30 &&
-        data.receivingPc in ['All PCs', 'Nisar Sahab', 'Subhan Ali', 'Waqar Ali', 'Waqas', 'NAC', 'Laptop'] &&
+        isValidTargetPc(data.receivingPc) &&
         data.lastSeenAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -240,10 +256,8 @@ service cloud.firestore {
         isValidId(data.officeId) &&
         data.officeId == officeId &&
         data.pairKey is string && data.pairKey.size() >= 1 && data.pairKey.size() <= 80 && data.pairKey.matches('^[a-z0-9_\\-]+$') &&
-        data.fromPc is string && data.fromPc.size() >= 1 && data.fromPc.size() <= 30 &&
-        data.fromPc in ['Nisar Sahab', 'Subhan Ali', 'Waqar Ali'] &&
-        data.toPc is string && data.toPc.size() >= 1 && data.toPc.size() <= 30 &&
-        data.toPc in ['Nisar Sahab', 'Subhan Ali', 'Waqar Ali'] &&
+        isValidOfficePcName(data.fromPc) &&
+        isValidOfficePcName(data.toPc) &&
         data.fromPc != data.toPc &&
         data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180 &&
         data.fileExt is string && data.fileExt.size() >= 1 && data.fileExt.size() <= 12 && data.fileExt.matches('^[a-z0-9]+$') &&
@@ -259,6 +273,33 @@ service cloud.firestore {
         (!('voiceNoteDurationSec' in data) || (data.voiceNoteDurationSec is number && data.voiceNoteDurationSec >= 0 && data.voiceNoteDurationSec <= 35)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection: /office_pcs/{pcId}
+    // Public read so Staff mobiles see all live PCs; Auth-only create/rename/delete
+    // =========================================================================
+    match /office_pcs/{pcId} {
+      allow get: if isValidId(pcId);
+
+      allow list: if isSharedOffice(resource.data.officeId);
+
+      allow create: if isSignedIn() &&
+        isValidId(pcId) &&
+        isValidOfficePc(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isValidId(pcId) &&
+        isValidOfficePc(incoming()) &&
+        incoming().officeId == existing().officeId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']);
+
+      allow delete: if isSignedIn() &&
+        isValidId(pcId);
     }
 
     // =========================================================================

@@ -15,15 +15,18 @@ import {
   Mail,
   Monitor,
   Paperclip,
+  Plus,
   Printer,
   Reply,
   Search,
   Send,
+  SlidersHorizontal,
   Trash2,
   Wifi,
   X,
 } from 'lucide-react';
 import { downloadTransferDirectly, printTransferDirectly } from '../lib/directPrint';
+import { hideMessageIdsLocally, loadHiddenMessageIds } from '../lib/localHiddenStore';
 import {
   deleteOfficeReturn,
   sendOfficeReturnFile,
@@ -56,9 +59,9 @@ import {
 import { filterExactPcPeers, type OnlineOfficePeer } from '../lib/webrtcP2P';
 import {
   BLUEPRINT_LIMITS,
-  OFFICE_PC_NAMES,
   OFFICE_RETURN_RECIPIENTS,
   type FileTransfer,
+  type OfficePc,
   type OfficePcName,
   type OfficeReturn,
   type OfficeReturnRecipient,
@@ -66,7 +69,9 @@ import {
   type SenderRole,
   type TaskTag,
 } from '../types';
+import { DeleteActionModal } from './DeleteActionModal';
 import { FileTypeIcon } from './FileTypeIcon';
+import { ManageOfficePcsModal } from './ManageOfficePcsModal';
 import { PcDirectChatPane } from './PcDirectChatPane';
 import { PWAInstallButton } from './PWAInstallButton';
 import { TransferImageThumb } from './TransferImageThumb';
@@ -96,7 +101,11 @@ interface SenderThread {
 
 interface DesktopMessengerViewProps {
   myPc: OfficePcName;
+  officePcs: OfficePc[];
   onSelectMyPc: (pc: OfficePcName) => void;
+  onAddPc: (name: string) => Promise<OfficePc>;
+  onRenamePc: (pc: OfficePc, nextName: string) => Promise<string>;
+  onDeletePc: (pc: OfficePc) => Promise<void>;
   onSignOut: () => void;
   onlinePeers: OnlineOfficePeer[];
   mySessionId: string;
@@ -172,7 +181,11 @@ type ChatFeedItem =
 
 export function DesktopMessengerView({
   myPc,
+  officePcs,
   onSelectMyPc,
+  onAddPc,
+  onRenamePc,
+  onDeletePc,
   onSignOut,
   onlinePeers,
   mySessionId,
@@ -200,6 +213,7 @@ export function DesktopMessengerView({
   onDeleteTransfers,
 }: DesktopMessengerViewProps) {
   const receivingPc = myPc;
+  const [sidebarTab, setSidebarTab] = useState<'staff' | 'office'>('staff');
   const [showAllInbox, setShowAllInbox] = useState(false);
   const [selectedThreadKey, setSelectedThreadKey] = useState<string>('');
   const [quickFilter, setQuickFilter] = useState<QuickFilter>('all');
@@ -208,14 +222,18 @@ export function DesktopMessengerView({
     loadPcReadTimestamps()
   );
 
-  // Per-bubble actions state
+  // Per-bubble actions & Delete for Me / Everyone state
+  const [hiddenIds, setHiddenIds] = useState<Set<string>>(() => loadHiddenMessageIds());
   const [busyId, setBusyId] = useState<string | null>(null);
   const [printingId, setPrintingId] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [confirmDeleteChat, setConfirmDeleteChat] = useState(false);
-  const [deletingChat, setDeletingChat] = useState(false);
+  const [deleteDialog, setDeleteDialog] = useState<
+    | { mode: 'message'; entry: ChatFeedItem }
+    | { mode: 'chat' }
+    | null
+  >(null);
+  const [deletingAction, setDeletingAction] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
   // Bottom WhatsApp-style Reply & Return File composer state
@@ -231,7 +249,20 @@ export function DesktopMessengerView({
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
-  const otherOfficePcs = useMemo(() => getOtherOfficePcs(myPc), [myPc]);
+  const [managePcsModal, setManagePcsModal] = useState<{
+    open: boolean;
+    focusAdd: boolean;
+  }>({ open: false, focusAdd: false });
+
+  const handleHideIdsLocally = (ids: string[]) => {
+    setHiddenIds(hideMessageIdsLocally(ids));
+  };
+
+  const allPcNames = useMemo(() => officePcs.map((pc) => pc.name), [officePcs]);
+  const otherOfficePcs = useMemo(
+    () => getOtherOfficePcs(myPc, allPcNames),
+    [myPc, allPcNames]
+  );
 
   const activePeerPc = useMemo<OfficePcName | null>(() => {
     if (!selectedThreadKey.startsWith('PC:')) return null;
@@ -239,12 +270,22 @@ export function DesktopMessengerView({
     return otherOfficePcs.includes(candidate) ? candidate : null;
   }, [selectedThreadKey, otherOfficePcs]);
 
-  // Filter transfers matching this Office PC (or All PCs)
+  // Filter transfers matching this Office PC (or All PCs) and not hidden locally
   const pcTransfers = useMemo(() => {
     return transfers.filter(
-      (item) => item.targetPc === receivingPc || item.targetPc === 'All PCs'
+      (item) =>
+        (item.targetPc === receivingPc || item.targetPc === 'All PCs') &&
+        !hiddenIds.has(`tr_${item.id}`)
     );
-  }, [transfers, receivingPc]);
+  }, [transfers, receivingPc, hiddenIds]);
+
+  const visibleOfficeReturns = useMemo(() => {
+    return officeReturns.filter((ret) => !hiddenIds.has(`ret_${ret.id}`));
+  }, [officeReturns, hiddenIds]);
+
+  const visiblePcMessages = useMemo(() => {
+    return pcMessages.filter((msg) => !hiddenIds.has(`pc_${msg.id}`));
+  }, [pcMessages, hiddenIds]);
 
   // Global counts for sidebar quick filters
   const globalCounts = useMemo(() => {
@@ -340,7 +381,7 @@ export function DesktopMessengerView({
     return otherOfficePcs
       .map((peerPc) => {
         const pairKey = buildPcPairKey(myPc, peerPc);
-        const threadMsgs = pcMessages.filter((m) => m.pairKey === pairKey);
+        const threadMsgs = visiblePcMessages.filter((m) => m.pairKey === pairKey);
         const lastMsg = threadMsgs.length > 0 ? threadMsgs[threadMsgs.length - 1] : null;
         const lastMs = lastMsg
           ? lastMsg.createdAt
@@ -389,7 +430,22 @@ export function DesktopMessengerView({
           `${m.fileName} ${m.note}`.toLowerCase().includes(q)
         );
       });
-  }, [otherOfficePcs, myPc, pcMessages, pcReadTimestamps, onlinePeers, mySessionId, searchQuery]);
+  }, [otherOfficePcs, myPc, visiblePcMessages, pcReadTimestamps, onlinePeers, mySessionId, searchQuery]);
+
+  const totalPcUnreadCount = useMemo(() => {
+    let total = 0;
+    for (const peerPc of otherOfficePcs) {
+      const pairKey = buildPcPairKey(myPc, peerPc);
+      const lastReadMs = pcReadTimestamps[pairKey] ?? 0;
+      for (const msg of visiblePcMessages) {
+        if (msg.pairKey === pairKey && msg.fromPc === peerPc && msg.toPc === myPc) {
+          const msgMs = msg.createdAt ? msg.createdAt.toMillis() : Date.now();
+          if (msgMs > lastReadMs) total += 1;
+        }
+      }
+    }
+    return total;
+  }, [otherOfficePcs, myPc, visiblePcMessages, pcReadTimestamps]);
 
   const activePcThread = useMemo(
     () =>
@@ -417,9 +473,40 @@ export function DesktopMessengerView({
     });
   }, [activePeerPc, myPc, pcMessages]);
 
-  // Auto-select the most recent staff chat by default (and recover cleanly if a chat is deleted or PC switched)
+  const handleSelectSidebarTab = (nextTab: 'staff' | 'office') => {
+    setSidebarTab(nextTab);
+    if (nextTab === 'office') {
+      if (!activePeerPc && otherOfficePcs.length > 0) {
+        const unreadFirst = officePcThreads.find((t) => t.unreadCount > 0);
+        setSelectedThreadKey(`PC:${unreadFirst?.peerPc ?? otherOfficePcs[0]}`);
+      }
+    } else {
+      if (selectedThreadKey.startsWith('PC:') || !selectedThreadKey) {
+        if (visibleSidebarThreads.length > 0) {
+          setSelectedThreadKey(visibleSidebarThreads[0].key);
+        } else if (senderThreads.length > 0) {
+          setSelectedThreadKey(senderThreads[0].key);
+        } else if (showAllInbox) {
+          setSelectedThreadKey('ALL');
+        } else {
+          setSelectedThreadKey('');
+        }
+      }
+    }
+  };
+
+  // Auto-select the active thread within the current sidebar tab (never mixes Staff & Office PCs)
   useEffect(() => {
-    if (activePeerPc) return;
+    if (sidebarTab === 'office') {
+      if (activePeerPc) return;
+      if (otherOfficePcs.length > 0) {
+        setSelectedThreadKey(`PC:${otherOfficePcs[0]}`);
+      } else {
+        setSelectedThreadKey('');
+      }
+      return;
+    }
+
     if (showAllInbox && selectedThreadKey === 'ALL') return;
     if (selectedThreadKey && selectedThreadKey !== 'ALL' && !selectedThreadKey.startsWith('PC:')) {
       const stillExists = senderThreads.some((t) => t.key === selectedThreadKey);
@@ -431,12 +518,11 @@ export function DesktopMessengerView({
       setSelectedThreadKey(senderThreads[0].key);
     } else if (showAllInbox) {
       setSelectedThreadKey('ALL');
-    } else if (otherOfficePcs.length > 0) {
-      setSelectedThreadKey(`PC:${otherOfficePcs[0]}`);
     } else {
       setSelectedThreadKey('');
     }
   }, [
+    sidebarTab,
     activePeerPc,
     showAllInbox,
     selectedThreadKey,
@@ -461,7 +547,7 @@ export function DesktopMessengerView({
       setComposerRecipient('All');
     }
     setReplyTarget(null);
-    setConfirmDeleteChat(false);
+    setDeleteDialog(null);
   }, [activeThread?.key]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Items belonging to the currently opened chat (used by Delete Chat)
@@ -473,13 +559,13 @@ export function DesktopMessengerView({
 
   const activeChatReturns = useMemo(() => {
     if (activeThread) {
-      return officeReturns.filter((ret) => ret.recipientRole === activeThread.senderRole);
+      return visibleOfficeReturns.filter((ret) => ret.recipientRole === activeThread.senderRole);
     }
     if (selectedThreadKey === 'ALL') {
-      return officeReturns;
+      return visibleOfficeReturns;
     }
     return [];
-  }, [activeThread, selectedThreadKey, officeReturns]);
+  }, [activeThread, selectedThreadKey, visibleOfficeReturns]);
 
   const activeChatItemCount = activeChatTransfers.length + activeChatReturns.length;
 
@@ -513,7 +599,7 @@ export function DesktopMessengerView({
 
     // Include PC -> Mobile sent returns when viewing 'all' filter without search narrowing out returns
     if (quickFilter === 'all') {
-      const matchingReturns = officeReturns.filter((ret) => {
+      const matchingReturns = visibleOfficeReturns.filter((ret) => {
         if (activeThread && ret.recipientRole !== 'All' && ret.recipientRole !== activeThread.senderRole) {
           return false;
         }
@@ -535,7 +621,7 @@ export function DesktopMessengerView({
 
     entries.sort((a, b) => a.createdAtMs - b.createdAtMs);
     return entries;
-  }, [activeThread, selectedThreadKey, pcTransfers, officeReturns, quickFilter, searchQuery]);
+  }, [activeThread, selectedThreadKey, pcTransfers, visibleOfficeReturns, quickFilter, searchQuery]);
 
   // Keep latest pending transfer handy for 1-click quick reply chips even when replyTarget isn't explicitly clicked
   const latestPendingInView = useMemo<FileTransfer | null>(() => {
@@ -567,22 +653,60 @@ export function DesktopMessengerView({
     }
   };
 
-  const handleDelete = async (item: FileTransfer) => {
-    setBusyId(item.id);
-    setConfirmDeleteId(null);
-    if (replyTarget?.id === item.id) setReplyTarget(null);
-    try {
-      await onDeleteTransfer(item);
-    } finally {
-      setBusyId(null);
+  const handleDeleteForMe = () => {
+    if (!deleteDialog || deletingAction) return;
+    setActionError(null);
+
+    if (deleteDialog.mode === 'message') {
+      const entry = deleteDialog.entry;
+      handleHideIdsLocally([entry.id]);
+      if (entry.kind === 'transfer' && replyTarget?.id === entry.item.id) {
+        setReplyTarget(null);
+      }
+      setDeleteDialog(null);
+      return;
     }
+
+    // Clear entire active chat on this PC only
+    const idsToHide = [
+      ...activeChatTransfers.map((t) => `tr_${t.id}`),
+      ...activeChatReturns.map((r) => `ret_${r.id}`),
+    ];
+    if (idsToHide.length > 0) {
+      handleHideIdsLocally(idsToHide);
+    }
+    setReplyTarget(null);
+    setDeleteDialog(null);
   };
 
-  const handleConfirmDeleteChat = async () => {
-    if (deletingChat || activeChatItemCount === 0) return;
+  const handleDeleteForEveryone = async () => {
+    if (!deleteDialog || deletingAction) return;
     setActionError(null);
-    setDeletingChat(true);
+    setDeletingAction(true);
+
     try {
+      if (deleteDialog.mode === 'message') {
+        const entry = deleteDialog.entry;
+        setBusyId(entry.item.id);
+        try {
+          if (entry.kind === 'transfer') {
+            if (replyTarget?.id === entry.item.id) setReplyTarget(null);
+            await onDeleteTransfer(entry.item);
+          } else {
+            await deleteOfficeReturn(entry.item);
+          }
+          setDeleteDialog(null);
+        } finally {
+          setBusyId(null);
+        }
+        return;
+      }
+
+      if (activeChatItemCount === 0) {
+        setDeleteDialog(null);
+        return;
+      }
+
       const tasks: Promise<unknown>[] = [];
       if (activeChatTransfers.length > 0) {
         tasks.push(onDeleteTransfers(activeChatTransfers));
@@ -600,9 +724,13 @@ export function DesktopMessengerView({
         );
       }
       setReplyTarget(null);
-      setConfirmDeleteChat(false);
+      setDeleteDialog(null);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Could not delete message for everyone.'
+      );
     } finally {
-      setDeletingChat(false);
+      setDeletingAction(false);
     }
   };
 
@@ -728,18 +856,6 @@ export function DesktopMessengerView({
     } finally {
       setComposerSending(false);
       setComposerProgress(0);
-    }
-  };
-
-  const handleDeleteReturn = async (ret: OfficeReturn) => {
-    setActionError(null);
-    setBusyId(ret.id);
-    try {
-      await deleteOfficeReturn(ret);
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Could not delete sent message.');
-    } finally {
-      setBusyId(null);
     }
   };
 
@@ -880,9 +996,14 @@ export function DesktopMessengerView({
                 title="This PC identity"
                 className="bg-transparent text-xs font-semibold text-slate-900 focus:outline-none cursor-pointer pr-0.5 max-w-[106px]"
               >
-                {OFFICE_PC_NAMES.map((pc) => (
-                  <option key={pc} value={pc}>
-                    {pc}
+                {!allPcNames.includes(myPc) && (
+                  <option key={myPc} value={myPc}>
+                    {myPc}
+                  </option>
+                )}
+                {officePcs.map((pc) => (
+                  <option key={pc.id} value={pc.name}>
+                    {pc.name}
                   </option>
                 ))}
               </select>
@@ -900,144 +1021,212 @@ export function DesktopMessengerView({
               />
             </div>
 
+            {sidebarTab === 'staff' && (
+              <button
+                type="button"
+                onClick={() => setShowAllInbox((prev) => !prev)}
+                aria-pressed={showAllInbox}
+                aria-label={showAllInbox ? 'Hide All Inbox' : 'Show All Inbox'}
+                title={showAllInbox ? 'Hide All Inbox view' : 'Show All Inbox view'}
+                className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                  showAllInbox
+                    ? 'bg-slate-900 border-slate-900 text-white'
+                    : 'bg-slate-50 border-slate-200 text-slate-400 hover:text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <Inbox className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          {/* 2-Tab Switcher: Staff | Office PCs */}
+          <div
+            role="tablist"
+            aria-label="Chat sections"
+            className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-xl"
+          >
             <button
               type="button"
-              onClick={() => setShowAllInbox((prev) => !prev)}
-              aria-pressed={showAllInbox}
-              aria-label={showAllInbox ? 'Hide All Inbox' : 'Show All Inbox'}
-              title={showAllInbox ? 'Hide All Inbox view' : 'Show All Inbox view'}
-              className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
-                showAllInbox
-                  ? 'bg-slate-900 border-slate-900 text-white'
-                  : 'bg-slate-50 border-slate-200 text-slate-400 hover:text-slate-700 hover:bg-slate-100'
+              role="tab"
+              aria-selected={sidebarTab === 'staff'}
+              onClick={() => handleSelectSidebarTab('staff')}
+              className={`h-8 px-2.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                sidebarTab === 'staff'
+                  ? 'bg-white text-slate-900 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <Inbox className="w-3.5 h-3.5" />
+              <span>Staff</span>
+              {globalCounts.pending > 0 && (
+                <span
+                  className={`min-w-[18px] h-[18px] px-1.5 rounded-full text-[10px] font-bold font-mono tabular-nums inline-flex items-center justify-center shrink-0 ${
+                    globalCounts.urgent > 0
+                      ? 'bg-red-600 text-white'
+                      : sidebarTab === 'staff'
+                        ? 'bg-slate-900 text-white'
+                        : 'bg-slate-300 text-slate-800'
+                  }`}
+                >
+                  {globalCounts.pending}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sidebarTab === 'office'}
+              onClick={() => handleSelectSidebarTab('office')}
+              className={`h-8 px-2.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                sidebarTab === 'office'
+                  ? 'bg-white text-slate-900 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <span>Office PCs</span>
+              {totalPcUnreadCount > 0 && (
+                <span className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-orange-600 text-white text-[10px] font-bold font-mono tabular-nums inline-flex items-center justify-center shrink-0">
+                  {totalPcUnreadCount}
+                </span>
+              )}
             </button>
           </div>
 
-          {/* Quick Filter Segmented Controls (All / Pending / Print / Urgent) */}
-          <div
-            role="group"
-            aria-label="Quick filter"
-            className="grid grid-cols-4 gap-1 p-0.5 bg-slate-100 rounded-lg"
-          >
-            {(
-              [
-                { id: 'all', label: 'All', count: globalCounts.all },
-                { id: 'pending', label: 'Pending', count: globalCounts.pending },
-                { id: 'print', label: 'Print', count: globalCounts.print },
-                { id: 'urgent', label: 'Urgent', count: globalCounts.urgent },
-              ] as const
-            ).map((tab) => {
-              const active = quickFilter === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setQuickFilter(tab.id)}
-                  className={`py-1 px-1.5 rounded-md text-[11px] font-semibold transition-colors inline-flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer ${
-                    active
-                      ? tab.id === 'urgent'
-                        ? 'bg-red-600 text-white shadow-2xs'
-                        : 'bg-white text-slate-900 shadow-2xs'
-                      : tab.id === 'urgent' && tab.count > 0
-                        ? 'text-red-700 hover:bg-red-50'
-                        : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <span>{tab.label}</span>
-                  {tab.count > 0 && (
-                    <span
-                      className={`font-mono tabular-nums text-[10px] ${
-                        active
-                          ? tab.id === 'urgent'
-                            ? 'text-red-100'
-                            : 'text-slate-500'
-                          : tab.id === 'urgent'
-                            ? 'text-red-600'
-                            : 'text-slate-400'
-                      }`}
-                    >
-                      {tab.count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Sidebar Chat List (Two Sections: Office PCs + Staff & Site) */}
-        <div className="flex-1 overflow-y-auto">
-          {/* Section 1: Private 1-on-1 Office PCs */}
-          {officePcThreads.length > 0 && (
-            <div className="border-b border-slate-200/80">
-              <div className="px-3 pt-2.5 pb-1 flex items-center justify-between">
-                <span className="text-[11px] font-semibold text-slate-400">Office PCs</span>
-              </div>
-              <div className="divide-y divide-slate-100/80">
-                {officePcThreads.map((entry) => {
-                  const key = `PC:${entry.peerPc}`;
-                  const active = selectedThreadKey === key;
-                  const clock =
-                    entry.lastMs > 0 ? formatRelativeTime(new Date(entry.lastMs)).clock : '';
-
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => setSelectedThreadKey(key)}
-                      className={`w-full px-3 py-2.5 flex items-center gap-2.5 text-left transition-colors cursor-pointer ${
-                        active ? 'bg-slate-100/90' : 'hover:bg-slate-50'
-                      }`}
-                    >
-                      <div className="relative w-9 h-9 rounded-full bg-slate-900 text-white flex items-center justify-center shrink-0">
-                        <Monitor className="w-4 h-4" />
-                        <span
-                          aria-label={entry.isOnline ? 'Online' : 'Offline'}
-                          className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-white ${
-                            entry.isOnline ? 'bg-emerald-500' : 'bg-slate-300'
-                          }`}
-                        />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[13.5px] font-semibold text-slate-900 truncate">
-                            {entry.peerPc}
-                          </span>
-                          {clock && (
-                            <span className="text-[11px] text-slate-400 font-mono tabular-nums shrink-0">
-                              {clock}
-                            </span>
-                          )}
-                        </div>
-                        <div className="mt-0.5 flex items-center justify-between gap-2">
-                          <p className="text-xs text-slate-500 truncate">{entry.lastPreview}</p>
-                          {entry.unreadCount > 0 && (
-                            <span className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-orange-600 text-white text-[10px] font-bold font-mono tabular-nums inline-flex items-center justify-center shrink-0">
-                              {entry.unreadCount}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
+          {/* Quick Filter Segmented Controls (Staff tab only: All / Pending / Print / Urgent) */}
+          {sidebarTab === 'staff' && (
+            <div
+              role="group"
+              aria-label="Quick filter"
+              className="grid grid-cols-4 gap-1 p-0.5 bg-slate-100 rounded-lg"
+            >
+              {(
+                [
+                  { id: 'all', label: 'All', count: globalCounts.all },
+                  { id: 'pending', label: 'Pending', count: globalCounts.pending },
+                  { id: 'print', label: 'Print', count: globalCounts.print },
+                  { id: 'urgent', label: 'Urgent', count: globalCounts.urgent },
+                ] as const
+              ).map((tab) => {
+                const active = quickFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setQuickFilter(tab.id)}
+                    className={`py-1 px-1.5 rounded-md text-[11px] font-semibold transition-colors inline-flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer ${
+                      active
+                        ? tab.id === 'urgent'
+                          ? 'bg-red-600 text-white shadow-2xs'
+                          : 'bg-white text-slate-900 shadow-2xs'
+                        : tab.id === 'urgent' && tab.count > 0
+                          ? 'text-red-700 hover:bg-red-50'
+                          : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    {tab.count > 0 && (
+                      <span
+                        className={`font-mono tabular-nums text-[10px] ${
+                          active
+                            ? tab.id === 'urgent'
+                              ? 'text-red-100'
+                              : 'text-slate-500'
+                            : tab.id === 'urgent'
+                              ? 'text-red-600'
+                              : 'text-slate-400'
+                        }`}
+                      >
+                        {tab.count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           )}
+        </div>
 
-          {/* Section 2: Staff & Site Chats */}
-          <div>
-            <div className="px-3 pt-2.5 pb-1 flex items-center justify-between">
-              <span className="text-[11px] font-semibold text-slate-400">Staff &amp; Site</span>
-              {globalCounts.pending > 0 && (
-                <span className="text-[10px] font-mono tabular-nums font-semibold text-slate-400">
-                  {globalCounts.pending} pending
-                </span>
+        {/* Dedicated Sidebar Chat List (Staff Tab OR Office PCs Tab — never mixed) */}
+        <div className="flex-1 overflow-y-auto">
+          {sidebarTab === 'office' ? (
+            <div>
+              <div className="px-3 py-2 border-b border-slate-100 flex items-center justify-between gap-2 bg-slate-50/60">
+                <button
+                  type="button"
+                  onClick={() => setManagePcsModal({ open: true, focusAdd: true })}
+                  className="h-7 px-2.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-800 inline-flex items-center gap-1 whitespace-nowrap transition-colors cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5 shrink-0" />
+                  <span>Add PC</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setManagePcsModal({ open: true, focusAdd: false })}
+                  aria-label="Manage Office PCs"
+                  title="Rename or remove Office PCs"
+                  className="w-7 h-7 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-slate-500 hover:text-slate-900 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {officePcThreads.length === 0 ? (
+                <div className="px-4 py-6 text-center">
+                  <p className="text-xs text-slate-400">No chats</p>
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100/80">
+                  {officePcThreads.map((entry) => {
+                    const key = `PC:${entry.peerPc}`;
+                    const active = selectedThreadKey === key;
+                    const clock =
+                      entry.lastMs > 0 ? formatRelativeTime(new Date(entry.lastMs)).clock : '';
+
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setSelectedThreadKey(key)}
+                        className={`w-full px-3 py-2.5 flex items-center gap-2.5 text-left transition-colors cursor-pointer ${
+                          active ? 'bg-slate-100/90' : 'hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="relative w-9 h-9 rounded-full bg-slate-900 text-white flex items-center justify-center shrink-0">
+                          <Monitor className="w-4 h-4" />
+                          <span
+                            aria-label={entry.isOnline ? 'Online' : 'Offline'}
+                            className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-white ${
+                              entry.isOnline ? 'bg-emerald-500' : 'bg-slate-300'
+                            }`}
+                          />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[13.5px] font-semibold text-slate-900 truncate">
+                              {entry.peerPc}
+                            </span>
+                            {clock && (
+                              <span className="text-[11px] text-slate-400 font-mono tabular-nums shrink-0">
+                                {clock}
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 flex items-center justify-between gap-2">
+                            <p className="text-xs text-slate-500 truncate">{entry.lastPreview}</p>
+                            {entry.unreadCount > 0 && (
+                              <span className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-orange-600 text-white text-[10px] font-bold font-mono tabular-nums inline-flex items-center justify-center shrink-0">
+                                {entry.unreadCount}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
               )}
             </div>
+          ) : (
             <div className="divide-y divide-slate-100/90">
               {/* Optional "All Inbox" Conversation (hidden by default) */}
               {showAllInbox && (
@@ -1152,7 +1341,7 @@ export function DesktopMessengerView({
                 })
               )}
             </div>
-          </div>
+          )}
         </div>
       </aside>
 
@@ -1173,6 +1362,7 @@ export function DesktopMessengerView({
           onOpenPreview={onOpenPreview}
           onLocalWifiMessageSent={onLocalPcWifiMessageSent}
           onLocalWifiMessagesDeleted={onLocalPcWifiMessagesDeleted}
+          onHideIdsLocally={handleHideIdsLocally}
         />
       ) : (
       <section className="flex-1 flex flex-col min-w-0 bg-[#F1F5F9]">
@@ -1247,9 +1437,9 @@ export function DesktopMessengerView({
             {activeChatItemCount > 0 && (
               <button
                 type="button"
-                onClick={() => setConfirmDeleteChat(true)}
-                aria-label="Delete chat"
-                title={`Delete chat (${activeChatItemCount} ${activeChatItemCount === 1 ? 'item' : 'items'})`}
+                onClick={() => setDeleteDialog({ mode: 'chat' })}
+                aria-label="Clear or delete chat"
+                title={`Clear or delete chat (${activeChatItemCount} ${activeChatItemCount === 1 ? 'item' : 'items'})`}
                 className="w-8 h-8 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 flex items-center justify-center transition-colors cursor-pointer"
               >
                 <Trash2 className="w-4 h-4" />
@@ -1333,9 +1523,9 @@ export function DesktopMessengerView({
                           <button
                             type="button"
                             disabled={isDeleting}
-                            onClick={() => void handleDeleteReturn(ret)}
-                            aria-label="Delete sent item"
-                            title="Delete"
+                            onClick={() => setDeleteDialog({ mode: 'message', entry })}
+                            aria-label="Delete message"
+                            title="Delete message"
                             className="text-slate-400 hover:text-red-400 opacity-0 group-hover/outgoing:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer disabled:opacity-40"
                           >
                             <Trash2 className="w-3 h-3" />
@@ -1364,7 +1554,6 @@ export function DesktopMessengerView({
               const isPrinting = printingId === item.id;
               const isDownloading = downloadingId === item.id;
               const isCopied = copiedId === item.id;
-              const showConfirmDelete = confirmDeleteId === item.id;
 
               return (
                 <div key={entry.id} className="space-y-1.5">
@@ -1575,36 +1764,16 @@ export function DesktopMessengerView({
                             <Reply className="w-3.5 h-3.5" />
                           </button>
 
-                          {showConfirmDelete ? (
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => void handleDelete(item)}
-                                className="h-7 px-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-semibold cursor-pointer"
-                              >
-                                Delete
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteId(null)}
-                                aria-label="Cancel delete"
-                                className="h-7 w-6 flex items-center justify-center text-slate-400 hover:text-slate-800 rounded-lg cursor-pointer"
-                              >
-                                <X className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteId(item.id)}
-                              aria-label={`Delete ${item.fileName}`}
-                              title="Delete"
-                              className="h-7 w-7 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 flex items-center justify-center opacity-0 group-hover/bubble:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => setDeleteDialog({ mode: 'message', entry })}
+                            aria-label={`Delete ${item.fileName}`}
+                            title="Delete message"
+                            className="h-7 w-7 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 flex items-center justify-center opacity-0 group-hover/bubble:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer disabled:opacity-40"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
 
                           {/* Compact Done Toggle */}
                           <button
@@ -1805,66 +1974,47 @@ export function DesktopMessengerView({
       </section>
       )}
 
-      {/* Delete Full Chat Confirmation Dialog */}
-      {confirmDeleteChat && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="sitedrop-delete-chat-title"
-          className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[1px] flex items-center justify-center p-4"
-          onClick={() => {
-            if (!deletingChat) setConfirmDeleteChat(false);
-          }}
-        >
-          <div
-            className="w-full max-w-sm bg-white rounded-2xl border border-slate-200 shadow-xl p-5 space-y-4"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="space-y-1.5">
-              <h2
-                id="sitedrop-delete-chat-title"
-                className="font-display text-base font-bold text-slate-900"
-              >
-                Delete chat with {activeThread ? activeThread.displayName : 'All Inbox'}?
-              </h2>
-              <p className="text-xs text-slate-600 leading-relaxed">
-                This will permanently remove {activeChatItemCount}{' '}
-                {activeChatItemCount === 1 ? 'message' : 'messages'} and all attached files from
-                Firestore and cloud storage.
-              </p>
-            </div>
+      {/* WhatsApp-style Delete for Me / Delete for Everyone Dialog */}
+      <DeleteActionModal
+        open={deleteDialog !== null}
+        mode={deleteDialog?.mode ?? 'message'}
+        title={
+          deleteDialog?.mode === 'chat'
+            ? `Clear or delete chat with ${activeThread ? activeThread.displayName : 'All Inbox'}?`
+            : 'Delete message?'
+        }
+        subtitle={
+          deleteDialog?.mode === 'chat'
+            ? `${activeChatItemCount} ${activeChatItemCount === 1 ? 'message' : 'messages'}`
+            : deleteDialog?.mode === 'message'
+              ? deleteDialog.entry.kind === 'transfer'
+                ? isTextOnlyTransfer(deleteDialog.entry.item)
+                  ? deleteDialog.entry.item.note || deleteDialog.entry.item.fileName
+                  : deleteDialog.entry.item.fileName
+                : isTextOnlyTransfer(deleteDialog.entry.item)
+                  ? deleteDialog.entry.item.note || deleteDialog.entry.item.fileName
+                  : deleteDialog.entry.item.fileName
+              : undefined
+        }
+        busy={deletingAction}
+        onDeleteForMe={handleDeleteForMe}
+        onDeleteForEveryone={() => void handleDeleteForEveryone()}
+        onCancel={() => {
+          if (!deletingAction) setDeleteDialog(null);
+        }}
+      />
 
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                disabled={deletingChat}
-                onClick={() => setConfirmDeleteChat(false)}
-                className="h-9 px-3.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={deletingChat}
-                onClick={() => void handleConfirmDeleteChat()}
-                className="h-9 px-3.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
-              >
-                {deletingChat ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>Deleting...</span>
-                  </>
-                ) : (
-                  <>
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Delete Chat</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Dynamic Office PCs Manager (Add / Rename / Remove) */}
+      <ManageOfficePcsModal
+        open={managePcsModal.open}
+        initialFocusAdd={managePcsModal.focusAdd}
+        officePcs={officePcs}
+        myPc={myPc}
+        onAddPc={onAddPc}
+        onRenamePc={onRenamePc}
+        onDeletePc={onDeletePc}
+        onClose={() => setManagePcsModal({ open: false, focusAdd: false })}
+      />
     </div>
   );
 }

@@ -25,6 +25,14 @@ export function saveLocalSentItem(item: LocalSentItem): LocalSentItem[] {
   return next;
 }
 
+export function removeLocalSentItems(ids: string[]): LocalSentItem[] {
+  if (ids.length === 0) return loadLocalSentItems();
+  const removeSet = new Set(ids);
+  const next = loadLocalSentItems().filter((x) => !removeSet.has(x.id));
+  persistItems(next);
+  return next;
+}
+
 function persistItems(items: LocalSentItem[]): void {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
