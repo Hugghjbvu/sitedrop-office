@@ -87,31 +87,30 @@ export function MobileProfileSetupScreen({
   };
 
   return (
-    <div className="h-full w-full bg-slate-50 flex flex-col overflow-hidden overscroll-none">
-      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 py-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
-        <div className="max-w-sm mx-auto">
-          {/* Brand Header */}
-          <div className="flex items-center gap-2.5 mb-5">
-            <img
-              src="./icon.svg"
-              alt=""
-              aria-hidden="true"
-              className="w-9 h-9 rounded-xl bg-slate-900 p-1.5 shrink-0"
-            />
-            <div>
-              <h1 className="font-display text-lg font-bold text-slate-900 leading-tight">
-                Welcome to SiteDrop
-              </h1>
-              <p className="text-xs text-slate-500">
-                One-time setup for your office chat profile
-              </p>
-            </div>
-          </div>
-
+    <div className="h-full w-full bg-[#F1F5F9] flex flex-col overflow-hidden overscroll-none">
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-6 pb-[calc(24px+env(safe-area-inset-bottom))] md:flex md:items-center md:justify-center">
+        <div className="w-full max-w-[400px] mx-auto">
           <form
             onSubmit={handleSubmit}
-            className="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-5"
+            className="bg-white border border-slate-200/90 rounded-2xl p-5 md:p-6 shadow-sm space-y-5"
           >
+            {/* Compact Brand Header inside Card */}
+            <div className="flex items-center gap-3 pb-1 border-b border-slate-100">
+              <img
+                src="./icon.svg"
+                alt=""
+                aria-hidden="true"
+                className="w-9 h-9 rounded-[9px] shrink-0 select-none shadow-2xs"
+              />
+              <div className="min-w-0">
+                <h1 className="font-display text-base font-bold text-slate-900 leading-tight">
+                  Welcome to Site Drop
+                </h1>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Set up your name and department once
+                </p>
+              </div>
+            </div>
             {errorMsg && (
               <div
                 role="alert"

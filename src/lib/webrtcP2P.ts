@@ -937,10 +937,18 @@ async function streamFileOverOpenChannel(
   const cleanFileExt = extractSafeExtension(cleanFileName) || 'bin';
   const cleanMimeType = resolveSafeMimeType(cleanFileExt);
 
-  const ackPromise = new Promise<void>((resolve, reject) => {
+  let cleanupAckListeners = () => {};
+  const ackPromise = new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      cleanupAckListeners();
+      resolve(ok);
+    };
+
     const ackTimeout = window.setTimeout(() => {
-      cleanupListeners();
-      reject(new Error('Timed out waiting for PC confirmation.'));
+      finish(false);
     }, 25_000);
 
     const onMessage = (evt: MessageEvent) => {
@@ -951,14 +959,12 @@ async function streamFileOverOpenChannel(
           parsed.type === 'ack' &&
           (!parsed.transferId || parsed.transferId === input.transferId)
         ) {
-          cleanupListeners();
-          resolve();
+          finish(true);
         } else if (
           parsed.type === 'error' &&
           (!parsed.transferId || parsed.transferId === input.transferId)
         ) {
-          cleanupListeners();
-          reject(new Error(parsed.message || 'PC rejected transfer.'));
+          finish(false);
         }
       } catch {
         // Ignore non-JSON or unrelated control frames
@@ -966,11 +972,10 @@ async function streamFileOverOpenChannel(
     };
 
     const onClose = () => {
-      cleanupListeners();
-      reject(new Error('Connection closed before confirmation.'));
+      finish(false);
     };
 
-    const cleanupListeners = () => {
+    cleanupAckListeners = () => {
       window.clearTimeout(ackTimeout);
       channel.removeEventListener('message', onMessage);
       channel.removeEventListener('close', onClose);
@@ -1049,11 +1054,14 @@ async function streamFileOverOpenChannel(
     }
 
     channel.send(JSON.stringify({ type: 'eof', transferId: input.transferId }));
-    await ackPromise;
+    const acked = await ackPromise;
+    if (!acked) return false;
     onPeerProgress?.(100);
     return true;
   } catch {
     return false;
+  } finally {
+    cleanupAckListeners();
   }
 }
 
@@ -1301,6 +1309,8 @@ export class DirectWifiPreconnector {
     let unsubscribeSignal: (() => void) | null = null;
     let unsubscribeAnswerCandidates: (() => void) | null = null;
     let pingTimer: number | null = null;
+    let connectTimeoutId: number | null = null;
+    let settleOpen: ((opened: boolean) => void) | null = null;
     let signalDocReady = false;
     let remoteDescriptionReady = false;
     let closed = false;
@@ -1323,6 +1333,15 @@ export class DirectWifiPreconnector {
     const closeLink = () => {
       if (closed) return;
       closed = true;
+      if (connectTimeoutId !== null) {
+        window.clearTimeout(connectTimeoutId);
+        connectTimeoutId = null;
+      }
+      if (settleOpen) {
+        const resolveFn = settleOpen;
+        settleOpen = null;
+        resolveFn(false);
+      }
       stopSignalingListeners();
       if (pingTimer !== null) {
         window.clearInterval(pingTimer);
@@ -1377,23 +1396,30 @@ export class DirectWifiPreconnector {
 
     managed.connectPromise = (async (): Promise<boolean> => {
       try {
-        const openPromise = new Promise<void>((resolve, reject) => {
-          const timeoutId = window.setTimeout(() => {
-            reject(new Error('Direct Wi-Fi pre-connect timed out after 10s.'));
-          }, WEBRTC_CONNECT_TIMEOUT_MS);
-
-          const done = (err?: Error) => {
-            window.clearTimeout(timeoutId);
-            if (err) reject(err);
-            else resolve();
+        const openPromise = new Promise<boolean>((resolve) => {
+          let settled = false;
+          const done = (opened: boolean) => {
+            if (settled) return;
+            settled = true;
+            settleOpen = null;
+            if (connectTimeoutId !== null) {
+              window.clearTimeout(connectTimeoutId);
+              connectTimeoutId = null;
+            }
+            resolve(opened);
           };
 
-          channel.onopen = () => done();
-          channel.onerror = () => done(new Error('DataChannel error'));
+          settleOpen = done;
+          connectTimeoutId = window.setTimeout(() => {
+            done(false);
+          }, WEBRTC_CONNECT_TIMEOUT_MS);
+
+          channel.onopen = () => done(true);
+          channel.onerror = () => done(false);
           pc.onconnectionstatechange = () => {
             if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
               if (managed.state === 'connecting') {
-                done(new Error('Peer connection failed'));
+                done(false);
               } else {
                 handleDropAfterOpen();
               }
@@ -1402,7 +1428,7 @@ export class DirectWifiPreconnector {
           pc.oniceconnectionstatechange = () => {
             if (pc.iceConnectionState === 'failed') {
               if (managed.state === 'connecting') {
-                done(new Error('ICE connection failed'));
+                done(false);
               } else {
                 handleDropAfterOpen();
               }
@@ -1502,9 +1528,16 @@ export class DirectWifiPreconnector {
           }
         });
 
-        await openPromise;
+        const opened = await openPromise;
 
-        if (closed) return false;
+        if (!opened || closed) {
+          if (!closed) {
+            managed.state = 'failed';
+            closeLink();
+            this.emitStatus();
+          }
+          return false;
+        }
 
         // Pre-connection succeeded! Keep channel open and tear down ephemeral signaling docs.
         managed.state = 'open';

@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type DragEvent,
   type FormEvent,
 } from 'react';
 import {
@@ -20,11 +21,14 @@ import {
   Loader2,
   Mail,
   Mic,
+  Monitor,
   Paperclip,
+  Pencil,
   Play,
   Printer,
   Send,
   Square,
+  Upload,
   Wifi,
   X,
 } from 'lucide-react';
@@ -227,6 +231,7 @@ export function MobileMessengerView({
   const [imageViewer, setImageViewer] = useState<{ name: string; url: string; blobUrl?: boolean } | null>(
     null
   );
+  const [isDragging, setIsDragging] = useState(false);
 
   const docInputRef = useRef<HTMLInputElement | null>(null);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
@@ -239,6 +244,7 @@ export function MobileMessengerView({
   const feedContainerRef = useRef<HTMLDivElement | null>(null);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
   const pcMenuRef = useRef<HTMLDivElement | null>(null);
+  const dragCounterRef = useRef(0);
 
   useEffect(() => {
     selectedItemsRef.current = selectedItems;
@@ -907,10 +913,190 @@ export function MobileMessengerView({
     );
   }
 
+  const handleDragEnter = (e: DragEvent<HTMLElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current += 1;
+    if (e.dataTransfer.items && e.dataTransfer.items.length > 0) {
+      setIsDragging(true);
+    }
+  };
+
+  const handleDragOver = (e: DragEvent<HTMLElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
+  const handleDragLeave = (e: DragEvent<HTMLElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+    if (dragCounterRef.current === 0) {
+      setIsDragging(false);
+    }
+  };
+
+  const handleDrop = (e: DragEvent<HTMLElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current = 0;
+    setIsDragging(false);
+    const dropped = Array.from(e.dataTransfer.files || []);
+    if (dropped.length > 0) {
+      appendFiles(dropped);
+    }
+  };
+
   return (
-    <div className="h-full w-full flex flex-col bg-[#edf1f5] overflow-hidden overscroll-none">
-      {/* 1. WhatsApp-style Mobile Top Header (exact 56px height, 12px horizontal padding) */}
-      <header className="h-[56px] shrink-0 bg-white border-b border-slate-200 px-[12px] flex items-center justify-between gap-2.5 z-30">
+    <div className="h-full w-full flex flex-col md:flex-row bg-[#edf1f5] md:bg-[#F1F5F9] overflow-hidden overscroll-none">
+      {/* Desktop Left Sidebar (>= 768px): User Profile + Target PC Selector */}
+      <aside className="hidden md:flex md:w-[280px] shrink-0 bg-white border-r border-slate-200/90 flex-col">
+        {/* Brand Row */}
+        <div className="h-14 shrink-0 px-4 border-b border-slate-200/80 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <img
+              src="./icon.svg"
+              alt="Site Drop"
+              width={28}
+              height={28}
+              draggable={false}
+              className="w-7 h-7 rounded-[7px] shrink-0 select-none shadow-2xs"
+            />
+            <span className="font-display text-[15px] font-bold tracking-[-0.02em] text-slate-900 whitespace-nowrap">
+              Site Drop
+            </span>
+          </div>
+          <PWAInstallButton />
+        </div>
+
+        {/* User Profile Card */}
+        <div className="p-3 border-b border-slate-200/80">
+          <div className="flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl bg-slate-50 border border-slate-200/70">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <UserAvatar
+                name={profile.name}
+                role={profile.role}
+                avatarUrl={profile.avatar}
+                size="sm"
+              />
+              <div className="min-w-0">
+                <p className="font-display text-[13.5px] font-bold text-slate-900 truncate leading-tight">
+                  {displayName}
+                </p>
+                <p className="text-xs text-slate-500 truncate mt-0.5">{profile.role}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setProfileOpen(true)}
+              aria-label="Edit profile"
+              className="h-8 px-2.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 shrink-0 transition-colors cursor-pointer"
+            >
+              <Pencil className="w-3 h-3 shrink-0" />
+              <span>Edit</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Target PC List */}
+        <div className="flex-1 overflow-y-auto py-2.5">
+          <div className="px-4 pb-1.5 flex items-center justify-between">
+            <span className="text-[11px] font-semibold text-slate-400">Send To</span>
+          </div>
+          <div className="divide-y divide-slate-100/80">
+            {TARGET_PCS.map((pc) => {
+              const active = targetPc === pc;
+              const isDirectWifi = active
+                ? wifiStatus === 'connected'
+                : !isCellularOrOffline && filterMatchingPeers(onlinePeers, pc).length > 0;
+              return (
+                <button
+                  key={pc}
+                  type="button"
+                  onClick={() => setTargetPc(pc)}
+                  className={`w-full px-4 py-2.5 flex items-center gap-3 text-left transition-colors cursor-pointer ${
+                    active ? 'bg-slate-100/90' : 'hover:bg-slate-50'
+                  }`}
+                >
+                  <div
+                    className={`relative w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                      active ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    <Monitor className="w-4 h-4" />
+                    <span
+                      aria-hidden="true"
+                      className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-white ${
+                        isDirectWifi ? 'bg-emerald-500' : 'bg-sky-500'
+                      }`}
+                    />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[13.5px] font-semibold text-slate-900 truncate leading-tight">
+                      {pc}
+                    </p>
+                    <p className="text-xs text-slate-500 truncate mt-0.5">
+                      {isDirectWifi ? 'Direct Wi-Fi' : 'Cloud'}
+                    </p>
+                  </div>
+                  {active && <Check className="w-4 h-4 text-slate-900 shrink-0" />}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Chat Pane (Full screen on Mobile, Right Main Area on Desktop with Drag-and-Drop) */}
+      <main
+        onDragEnter={handleDragEnter}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+        className="flex-1 min-w-0 h-full flex flex-col bg-[#edf1f5] md:bg-[#F1F5F9] overflow-hidden relative"
+      >
+        {/* Drag-and-Drop File Overlay */}
+        {isDragging && (
+          <div className="absolute inset-0 z-40 bg-slate-900/20 backdrop-blur-[2px] flex items-center justify-center p-6 pointer-events-none">
+            <div className="bg-white border-2 border-dashed border-orange-500 rounded-2xl px-8 py-6 text-center shadow-lg space-y-2">
+              <div className="w-11 h-11 rounded-2xl bg-orange-50 text-orange-600 flex items-center justify-center mx-auto">
+                <Upload className="w-5 h-5" />
+              </div>
+              <p className="font-display text-sm font-bold text-slate-900">
+                Drop files to send to {targetPc}
+              </p>
+              <p className="text-xs text-slate-500">
+                Photos, PDF, Excel, Word, PowerPoint (up to 50 MB)
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Desktop Top Chat Header (>= 768px) */}
+        <header className="hidden md:flex h-14 shrink-0 bg-white border-b border-slate-200/80 px-5 items-center justify-between gap-4 z-20">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="relative w-9 h-9 rounded-full bg-slate-900 text-white flex items-center justify-center shrink-0">
+              <Monitor className="w-4 h-4" />
+              <span
+                aria-hidden="true"
+                className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-white ${
+                  wifiStatus === 'connected' ? 'bg-emerald-500' : 'bg-sky-500'
+                }`}
+              />
+            </div>
+            <div className="min-w-0">
+              <h1 className="font-display text-sm font-bold text-slate-900 truncate leading-tight">
+                {targetPc}
+              </h1>
+              <p className="text-xs text-slate-500 truncate mt-0.5">
+                {wifiStatus === 'connected' ? 'Direct Wi-Fi' : 'Cloud'}
+              </p>
+            </div>
+          </div>
+        </header>
+
+        {/* 1. WhatsApp-style Mobile Top Header (< 768px ONLY, exact 56px height) */}
+        <header className="md:hidden h-[56px] shrink-0 bg-white border-b border-slate-200 px-[12px] flex items-center justify-between gap-2.5 z-30">
         {/* Left: Sender 36px Profile Avatar + Name (15px bold) & Role (12px muted) */}
         <button
           type="button"
@@ -1032,7 +1218,7 @@ export function MobileMessengerView({
       {/* 2. Chat Feed (Middle — ONLY this container scrolls) */}
       <div
         ref={feedContainerRef}
-        className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-3 space-y-2.5"
+        className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 md:px-6 py-3 md:py-4 space-y-2.5"
       >
         {timeline.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center px-6 py-10">
@@ -1042,8 +1228,8 @@ export function MobileMessengerView({
             <p className="font-display text-sm font-bold text-slate-900">
               Ready to send to {targetPc}
             </p>
-            <p className="text-xs text-slate-500 mt-1 max-w-[260px] leading-relaxed">
-              Share photos, PDF, Excel, Word, PowerPoint, quick notes, or voice instructions below.
+            <p className="text-xs text-slate-500 mt-1 max-w-[280px] leading-relaxed">
+              Drop or attach photos, PDF, Excel, Word, PowerPoint, notes, or voice messages below.
             </p>
           </div>
         ) : (
@@ -1059,7 +1245,7 @@ export function MobileMessengerView({
               const isBusy = downloadingReturnId === ret.id;
 
               return (
-                <div key={entry.id} className="flex items-end gap-2 max-w-[88%]">
+                <div key={entry.id} className="flex items-end gap-2 max-w-[88%] md:max-w-[460px]">
                   <UserAvatar name={ret.fromPc} role="Office" size="xs" />
                   <div className="bg-white border border-slate-200/90 text-slate-900 rounded-2xl rounded-bl-sm px-3 py-2.5 shadow-2xs space-y-2 min-w-0">
                     <div className="flex items-center justify-between gap-3 text-[11px]">
@@ -1140,7 +1326,7 @@ export function MobileMessengerView({
               <div key={entry.id} className="space-y-1.5">
                 <div className="flex justify-end">
                   <div
-                    className={`max-w-[85%] rounded-2xl rounded-br-sm px-3 py-2.5 shadow-2xs space-y-2 ${
+                    className={`max-w-[85%] md:max-w-[460px] rounded-2xl rounded-br-sm px-3 py-2.5 shadow-2xs space-y-2 ${
                       isUrgentMsg
                         ? 'bg-slate-900 text-white ring-1 ring-red-500/80'
                         : 'bg-slate-900 text-white'
@@ -1249,7 +1435,7 @@ export function MobileMessengerView({
 
                 {/* Left-aligned Office PC Quick Reply bubble referencing this item */}
                 {entry.pcReply && (
-                  <div className="flex items-end gap-2 max-w-[85%]">
+                  <div className="flex items-end gap-2 max-w-[85%] md:max-w-[460px]">
                     <UserAvatar name={entry.targetPc} role="Office" size="xs" />
                     <div className="bg-white border border-slate-200/90 text-slate-900 rounded-2xl rounded-bl-sm px-3 py-2 shadow-2xs space-y-1 min-w-0">
                       <p className="text-[11px] text-slate-500 truncate bg-slate-50 rounded-md px-2 py-0.5">
@@ -1411,7 +1597,7 @@ export function MobileMessengerView({
         )}
 
         {/* Thin Compact Task + Urgent Strip */}
-        <div className="px-3 pt-2 pb-1 flex items-center justify-between gap-2">
+        <div className="px-3 md:px-5 pt-2 pb-1 flex items-center justify-between gap-2">
           <div
             role="group"
             aria-label="Select task"
@@ -1455,7 +1641,7 @@ export function MobileMessengerView({
         </div>
 
         {/* Single Clean WhatsApp Input Bar */}
-        <form onSubmit={(e) => void handleSend(e)} className="px-2 pb-2.5 pt-1 flex items-center gap-1">
+        <form onSubmit={(e) => void handleSend(e)} className="px-2 md:px-5 pb-2.5 md:pb-3 pt-1 flex items-center gap-1.5">
           <input
             ref={docInputRef}
             type="file"
@@ -1508,7 +1694,7 @@ export function MobileMessengerView({
               onClick={() => cameraInputRef.current?.click()}
               aria-label="Take a photo with camera"
               title="Camera"
-              className="w-9 h-9 rounded-full flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition-colors shrink-0 cursor-pointer disabled:opacity-40"
+              className="md:hidden w-9 h-9 rounded-full flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition-colors shrink-0 cursor-pointer disabled:opacity-40"
             >
               <Camera className="w-[18px] h-[18px]" />
             </button>
@@ -1519,7 +1705,7 @@ export function MobileMessengerView({
               disabled={submitting}
               onChange={(e) => setNote(e.target.value)}
               maxLength={BLUEPRINT_LIMITS.NOTE_MAX_LENGTH}
-              placeholder="Message or note..."
+              placeholder="Type a message..."
               aria-label="Message or note"
               className="flex-1 min-w-0 bg-transparent px-2 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none disabled:opacity-50"
             />
@@ -1561,6 +1747,7 @@ export function MobileMessengerView({
           )}
         </form>
       </div>
+      </main>
 
       {/* Profile Modal */}
       <ProfileModal

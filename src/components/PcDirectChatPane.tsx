@@ -380,9 +380,7 @@ export function PcDirectChatPane({
               {peerPc}
             </h1>
             <p className="text-xs text-slate-500 truncate mt-0.5">
-              {isPeerOnline
-                ? 'Online · Direct Wi-Fi & Cloud ready'
-                : 'Office PC · Cloud delivery (up to 50 MB)'}
+              {isPeerOnline ? 'Online' : 'Offline'}
             </p>
           </div>
         </div>
@@ -427,16 +425,11 @@ export function PcDirectChatPane({
       <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3">
         {messages.length === 0 ? (
           <div className="h-full flex items-center justify-center">
-            <div className="text-center max-w-xs space-y-1.5">
-              <div className="w-11 h-11 rounded-2xl bg-white border border-slate-200/80 shadow-2xs text-slate-500 flex items-center justify-center mx-auto mb-2.5">
-                <Monitor className="w-5 h-5" />
+            <div className="text-center space-y-2">
+              <div className="w-10 h-10 rounded-2xl bg-white border border-slate-200/80 text-slate-400 flex items-center justify-center mx-auto">
+                <Monitor className="w-4 h-4" />
               </div>
-              <p className="font-display text-sm font-bold text-slate-800">
-                Direct PC Chat with {peerPc}
-              </p>
-              <p className="text-xs text-slate-500 leading-relaxed">
-                Privately send text, voice notes, images, and files up to 50 MB between office PCs.
-              </p>
+              <p className="text-xs font-medium text-slate-400">No messages yet</p>
             </div>
           </div>
         ) : (
@@ -753,13 +746,7 @@ export function PcDirectChatPane({
               disabled={sending}
               onChange={(e) => setComposerText(e.target.value)}
               maxLength={BLUEPRINT_LIMITS.NOTE_MAX_LENGTH}
-              placeholder={
-                attachedFiles.length > 0
-                  ? `Add caption for ${peerPc} (optional)...`
-                  : pendingVoice
-                    ? `Add caption for voice note (optional)...`
-                    : `Message or drop files to ${peerPc}...`
-              }
+              placeholder="Type a message..."
               className="flex-1 min-w-0 h-10 px-4 rounded-full bg-slate-100 border border-transparent focus:bg-white focus:border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none transition-colors disabled:opacity-50"
             />
 

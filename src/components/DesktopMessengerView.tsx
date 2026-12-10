@@ -358,7 +358,7 @@ export function DesktopMessengerView({
         }
 
         const isOnline = filterExactPcPeers(onlinePeers, peerPc, mySessionId).length > 0;
-        let lastPreview = isOnline ? 'Online · Direct chat ready' : 'Direct PC chat';
+        let lastPreview = isOnline ? 'Online' : 'Offline';
         if (lastMsg) {
           const prefix = lastMsg.fromPc === myPc ? 'You: ' : '';
           if (isPcVoiceOnlyMessage(lastMsg)) {
@@ -975,7 +975,6 @@ export function DesktopMessengerView({
             <div className="border-b border-slate-200/80">
               <div className="px-3 pt-2.5 pb-1 flex items-center justify-between">
                 <span className="text-[11px] font-semibold text-slate-400">Office PCs</span>
-                <span className="text-[10px] font-medium text-slate-400">Private</span>
               </div>
               <div className="divide-y divide-slate-100/80">
                 {officePcThreads.map((entry) => {
@@ -1095,11 +1094,8 @@ export function DesktopMessengerView({
                   ))}
                 </div>
               ) : visibleSidebarThreads.length === 0 ? (
-                <div className="px-5 py-8 text-center">
-                  <p className="text-xs font-semibold text-slate-700">No staff chats yet</p>
-                  <p className="text-[11px] text-slate-500 mt-1">
-                    Incoming messages for {myPc} appear here.
-                  </p>
+                <div className="px-4 py-6 text-center">
+                  <p className="text-xs text-slate-400">No chats</p>
                 </div>
               ) : (
                 visibleSidebarThreads.map((thread) => {
@@ -1287,17 +1283,10 @@ export function DesktopMessengerView({
         <div className="flex-1 overflow-y-auto px-6 py-5 space-y-3">
           {chatFeed.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center px-6 py-12">
-              <div className="w-11 h-11 rounded-2xl bg-white border border-slate-200/80 shadow-2xs flex items-center justify-center mb-3">
-                <Inbox className="w-5 h-5 text-slate-400" />
+              <div className="w-10 h-10 rounded-2xl bg-white border border-slate-200/80 flex items-center justify-center mb-2">
+                <Inbox className="w-4 h-4 text-slate-400" />
               </div>
-              <p className="font-display text-sm font-bold text-slate-900">
-                {activeThread
-                  ? `No matching messages from ${activeThread.displayName}`
-                  : 'No messages received yet'}
-              </p>
-              <p className="text-xs text-slate-500 mt-1 max-w-xs">
-                Files, photos, voice notes, and text sent from staff phones arrive here live.
-              </p>
+              <p className="text-xs font-medium text-slate-400">No messages yet</p>
             </div>
           ) : (
             chatFeed.map((entry) => {
@@ -1795,13 +1784,7 @@ export function DesktopMessengerView({
               maxLength={
                 replyTarget ? BLUEPRINT_LIMITS.PC_REPLY_MAX_LENGTH : BLUEPRINT_LIMITS.NOTE_MAX_LENGTH
               }
-              placeholder={
-                replyTarget
-                  ? `Reply to ${replyTarget.senderName.trim() || replyTarget.senderRole}...`
-                  : composerFile
-                    ? `Add note for ${composerRecipient} (optional)...`
-                    : `Send reply or message to ${composerRecipient} mobile...`
-              }
+              placeholder="Type a message..."
               className="flex-1 min-w-0 h-10 px-4 rounded-full bg-slate-100 border border-transparent focus:bg-white focus:border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none transition-colors disabled:opacity-50"
             />
 

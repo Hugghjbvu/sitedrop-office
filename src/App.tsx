@@ -137,13 +137,11 @@ function StaffPublicApp() {
   }, [officeReturns, mobileSenderRole]);
 
   return (
-    <div className="h-[100dvh] w-full bg-[#e6ecf2] sm:py-5 sm:px-4 flex items-center justify-center overflow-hidden">
-      <div className="w-full h-full sm:max-w-[460px] sm:h-[min(860px,calc(100dvh-2.5rem))] sm:rounded-2xl sm:border sm:border-slate-200/90 sm:shadow-xl overflow-hidden bg-[#edf1f5]">
-        <MobileMessengerView
-          officeReturns={visibleOfficeReturns}
-          onSenderRoleChange={setMobileSenderRole}
-        />
-      </div>
+    <div className="h-[100dvh] w-full bg-[#F1F5F9] overflow-hidden">
+      <MobileMessengerView
+        officeReturns={visibleOfficeReturns}
+        onSenderRoleChange={setMobileSenderRole}
+      />
     </div>
   );
 }
