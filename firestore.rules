@@ -85,7 +85,7 @@ service cloud.firestore {
         data.taskTag is string && data.taskTag in ['Print', 'Email', 'Save'] &&
         data.note is string && data.note.size() >= 0 && data.note.size() <= 300 &&
         data.status is string && data.status in ['pending', 'done'] &&
-        (!('targetPc' in data) || (data.targetPc is string && data.targetPc.size() >= 1 && data.targetPc.size() <= 30 && data.targetPc in ['All PCs', 'Waqas', 'NAC', 'Laptop'])) &&
+        (!('targetPc' in data) || (data.targetPc is string && data.targetPc.size() >= 1 && data.targetPc.size() <= 30 && data.targetPc in ['All PCs', 'Nisar Sahab', 'Subhan Ali', 'Waqar Ali', 'Waqas', 'NAC', 'Laptop'])) &&
         (!('transferMode' in data) || (data.transferMode is string && data.transferMode.size() >= 1 && data.transferMode.size() <= 16 && data.transferMode in ['wifi', 'cloud'])) &&
         (!('voiceNoteData' in data) || (data.voiceNoteData is string && data.voiceNoteData.size() >= 0 && data.voiceNoteData.size() <= 250000)) &&
         (!('voiceNoteMimeType' in data) || (data.voiceNoteMimeType is string && data.voiceNoteMimeType.size() >= 0 && data.voiceNoteMimeType.size() <= 64)) &&
@@ -127,7 +127,7 @@ service cloud.firestore {
         data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180 &&
         data.taskTag is string && data.taskTag in ['Print', 'Email', 'Save'] &&
         data.targetPc is string && data.targetPc.size() >= 1 && data.targetPc.size() <= 30 &&
-        data.targetPc in ['All PCs', 'Waqas', 'NAC', 'Laptop'] &&
+        data.targetPc in ['All PCs', 'Nisar Sahab', 'Subhan Ali', 'Waqar Ali', 'Waqas', 'NAC', 'Laptop'] &&
         data.transferMode is string && data.transferMode.size() >= 1 && data.transferMode.size() <= 16 &&
         data.transferMode in ['wifi', 'cloud'] &&
         data.status is string && data.status in ['pending', 'done'] &&
@@ -149,7 +149,7 @@ service cloud.firestore {
         isValidId(data.officeId) &&
         data.officeId == officeId &&
         data.fromPc is string && data.fromPc.size() >= 1 && data.fromPc.size() <= 30 &&
-        data.fromPc in ['All PCs', 'Waqas', 'NAC', 'Laptop'] &&
+        data.fromPc in ['All PCs', 'Nisar Sahab', 'Subhan Ali', 'Waqar Ali', 'Waqas', 'NAC', 'Laptop'] &&
         data.recipientRole is string && data.recipientRole.size() >= 1 && data.recipientRole.size() <= 40 &&
         data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180 &&
         data.fileExt is string && data.fileExt.size() >= 1 && data.fileExt.size() <= 12 && data.fileExt.matches('^[a-z0-9]+$') &&
@@ -183,7 +183,7 @@ service cloud.firestore {
         isValidId(data.sessionId) &&
         data.sessionId == sessionId &&
         data.receivingPc is string && data.receivingPc.size() >= 1 && data.receivingPc.size() <= 30 &&
-        data.receivingPc in ['All PCs', 'Waqas', 'NAC', 'Laptop'] &&
+        data.receivingPc in ['All PCs', 'Nisar Sahab', 'Subhan Ali', 'Waqar Ali', 'Waqas', 'NAC', 'Laptop'] &&
         data.lastSeenAt is timestamp &&
         data.updatedAt is timestamp;
     }

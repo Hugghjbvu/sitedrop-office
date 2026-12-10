@@ -16,7 +16,7 @@ export type PresetSenderRole = (typeof PRESET_SENDER_ROLES)[number];
 export type SenderRole = string;
 export type OfficeReturnRecipient = string;
 export type TaskTag = 'Print' | 'Email' | 'Save';
-export type TargetPc = 'All PCs' | 'Waqas' | 'NAC' | 'Laptop';
+export type TargetPc = 'All PCs' | 'Nisar Sahab' | 'Subhan Ali' | 'Waqar Ali';
 export type TransferMode = 'wifi' | 'cloud';
 export type TransferStatus = 'pending' | 'done';
 export type AppView = 'upload' | 'inbox';
@@ -163,4 +163,4 @@ export const OFFICE_RETURN_RECIPIENTS: readonly string[] = [
   'Others',
 ] as const;
 export const TASK_TAGS: readonly TaskTag[] = ['Print', 'Email', 'Save'] as const;
-export const TARGET_PCS: readonly TargetPc[] = ['All PCs', 'Waqas', 'NAC', 'Laptop'] as const;
+export const TARGET_PCS: readonly TargetPc[] = ['All PCs', 'Nisar Sahab', 'Subhan Ali', 'Waqar Ali'] as const;

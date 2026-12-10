@@ -120,7 +120,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 30,
-          "enum": ["All PCs", "Waqas", "NAC", "Laptop"],
+          "enum": ["All PCs", "Nisar Sahab", "Subhan Ali", "Waqar Ali", "Waqas", "NAC", "Laptop"],
           "description": "Target office PC that should receive this file transfer."
         },
         "transferMode": {
@@ -265,7 +265,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 30,
-          "enum": ["All PCs", "Waqas", "NAC", "Laptop"],
+          "enum": ["All PCs", "Nisar Sahab", "Subhan Ali", "Waqar Ali", "Waqas", "NAC", "Laptop"],
           "description": "Target office PC."
         },
         "transferMode": {
@@ -328,7 +328,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 30,
-          "enum": ["All PCs", "Waqas", "NAC", "Laptop"],
+          "enum": ["All PCs", "Nisar Sahab", "Subhan Ali", "Waqar Ali", "Waqas", "NAC", "Laptop"],
           "description": "Office PC that sent the file."
         },
         "recipientRole": {
@@ -467,7 +467,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 30,
-          "enum": ["All PCs", "Waqas", "NAC", "Laptop"],
+          "enum": ["All PCs", "Nisar Sahab", "Subhan Ali", "Waqar Ali", "Waqas", "NAC", "Laptop"],
           "description": "Currently selected Receiving PC name on that office computer."
         },
         "lastSeenAt": {

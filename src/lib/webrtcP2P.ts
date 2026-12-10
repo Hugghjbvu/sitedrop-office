@@ -85,7 +85,7 @@ export type WifiLinkStatus = 'checking' | 'connected' | 'cloud';
 /**
  * Matches online Office PCs for a given Staff "Send To" target:
  * - "All PCs": connects to ANY online PC (regardless of its Receiving PC setting).
- * - Specific PC (Waqas / NAC / Laptop): connects to that PC (or any PC listening to "All PCs"),
+ * - Specific PC (Nisar Sahab / Subhan Ali / Waqar Ali): connects to that PC (or any PC listening to "All PCs"),
  *   prioritizing exact matches first.
  */
 export function filterMatchingPeers(

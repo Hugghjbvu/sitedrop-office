@@ -5,8 +5,6 @@ import {
   BellOff,
   Check,
   CheckCircle2,
-  Clock,
-  Cloud,
   Copy,
   Download,
   FolderCheck,
@@ -102,6 +100,7 @@ interface DesktopMessengerViewProps {
   onToggleStatus: (transfer: FileTransfer) => Promise<void>;
   onSendReply: (transfer: FileTransfer, replyText: string, markDone?: boolean) => Promise<void>;
   onDeleteTransfer: (transfer: FileTransfer) => Promise<void>;
+  onDeleteTransfers: (transfers: FileTransfer[]) => Promise<void>;
 }
 
 function getSenderThreadKey(item: FileTransfer): string {
@@ -170,8 +169,10 @@ export function DesktopMessengerView({
   onToggleStatus,
   onSendReply,
   onDeleteTransfer,
+  onDeleteTransfers,
 }: DesktopMessengerViewProps) {
-  const [selectedThreadKey, setSelectedThreadKey] = useState<string>('ALL');
+  const [showAllInbox, setShowAllInbox] = useState(false);
+  const [selectedThreadKey, setSelectedThreadKey] = useState<string>('');
   const [quickFilter, setQuickFilter] = useState<QuickFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -185,11 +186,13 @@ export function DesktopMessengerView({
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmDeleteChat, setConfirmDeleteChat] = useState(false);
+  const [deletingChat, setDeletingChat] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
   // Bottom WhatsApp-style Reply & Return File composer state
   const [replyTarget, setReplyTarget] = useState<FileTransfer | null>(null);
-  const [composerRecipient, setComposerRecipient] = useState<OfficeReturnRecipient>('Staff');
+  const [composerRecipient, setComposerRecipient] = useState<OfficeReturnRecipient>('Office Staff');
   const [composerText, setComposerText] = useState('');
   const [composerFile, setComposerFile] = useState<File | null>(null);
   const [composerSending, setComposerSending] = useState(false);
@@ -296,9 +299,27 @@ export function DesktopMessengerView({
     });
   }, [senderThreads, quickFilter, searchQuery]);
 
+  // Auto-select the most recent staff chat by default (and recover cleanly if a chat is deleted or All Inbox is hidden)
+  useEffect(() => {
+    if (showAllInbox && selectedThreadKey === 'ALL') return;
+    if (selectedThreadKey && selectedThreadKey !== 'ALL') {
+      const stillExists = senderThreads.some((t) => t.key === selectedThreadKey);
+      if (stillExists) return;
+    }
+    if (visibleSidebarThreads.length > 0) {
+      setSelectedThreadKey(visibleSidebarThreads[0].key);
+    } else if (senderThreads.length > 0) {
+      setSelectedThreadKey(senderThreads[0].key);
+    } else if (showAllInbox) {
+      setSelectedThreadKey('ALL');
+    } else {
+      setSelectedThreadKey('');
+    }
+  }, [showAllInbox, selectedThreadKey, senderThreads, visibleSidebarThreads]);
+
   const activeThread = useMemo(
     () =>
-      selectedThreadKey === 'ALL'
+      selectedThreadKey === 'ALL' || !selectedThreadKey
         ? null
         : senderThreads.find((t) => t.key === selectedThreadKey) ?? null,
     [selectedThreadKey, senderThreads]
@@ -312,10 +333,34 @@ export function DesktopMessengerView({
       setComposerRecipient('All');
     }
     setReplyTarget(null);
+    setConfirmDeleteChat(false);
   }, [activeThread?.key]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Items belonging to the currently opened chat (used by Delete Chat)
+  const activeChatTransfers = useMemo(() => {
+    if (activeThread) return activeThread.transfers;
+    if (selectedThreadKey === 'ALL') return pcTransfers;
+    return [];
+  }, [activeThread, selectedThreadKey, pcTransfers]);
+
+  const activeChatReturns = useMemo(() => {
+    if (activeThread) {
+      return officeReturns.filter((ret) => ret.recipientRole === activeThread.senderRole);
+    }
+    if (selectedThreadKey === 'ALL') {
+      return officeReturns;
+    }
+    return [];
+  }, [activeThread, selectedThreadKey, officeReturns]);
+
+  const activeChatItemCount = activeChatTransfers.length + activeChatReturns.length;
 
   // Build filtered chronological chat feed for the right main pane
   const chatFeed = useMemo<ChatFeedItem[]>(() => {
+    if (!activeThread && selectedThreadKey !== 'ALL') {
+      return [];
+    }
+
     const q = searchQuery.trim().toLowerCase();
     const baseTransfers = activeThread ? activeThread.transfers : pcTransfers;
 
@@ -362,11 +407,11 @@ export function DesktopMessengerView({
 
     entries.sort((a, b) => a.createdAtMs - b.createdAtMs);
     return entries;
-  }, [activeThread, pcTransfers, officeReturns, quickFilter, searchQuery]);
+  }, [activeThread, selectedThreadKey, pcTransfers, officeReturns, quickFilter, searchQuery]);
 
   // Keep latest pending transfer handy for 1-click quick reply chips even when replyTarget isn't explicitly clicked
   const latestPendingInView = useMemo<FileTransfer | null>(() => {
-    const source = activeThread ? activeThread.transfers : pcTransfers;
+    const source = activeThread ? activeThread.transfers : selectedThreadKey === 'ALL' ? pcTransfers : [];
     let latest: FileTransfer | null = null;
     let latestMs = -1;
     for (const item of source) {
@@ -378,7 +423,7 @@ export function DesktopMessengerView({
       }
     }
     return latest;
-  }, [activeThread, pcTransfers]);
+  }, [activeThread, selectedThreadKey, pcTransfers]);
 
   // Auto-scroll to bottom when switching thread or receiving new messages
   useEffect(() => {
@@ -412,6 +457,34 @@ export function DesktopMessengerView({
       await onDeleteTransfer(item);
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const handleConfirmDeleteChat = async () => {
+    if (deletingChat || activeChatItemCount === 0) return;
+    setActionError(null);
+    setDeletingChat(true);
+    try {
+      const tasks: Promise<unknown>[] = [];
+      if (activeChatTransfers.length > 0) {
+        tasks.push(onDeleteTransfers(activeChatTransfers));
+      }
+      for (const ret of activeChatReturns) {
+        tasks.push(deleteOfficeReturn(ret));
+      }
+      const results = await Promise.allSettled(tasks);
+      const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+      if (failed) {
+        setActionError(
+          failed.reason instanceof Error
+            ? failed.reason.message
+            : 'Some chat items could not be deleted.'
+        );
+      }
+      setReplyTarget(null);
+      setConfirmDeleteChat(false);
+    } finally {
+      setDeletingChat(false);
     }
   };
 
@@ -560,13 +633,13 @@ export function DesktopMessengerView({
   const effectiveReplyTarget = replyTarget ?? latestPendingInView;
 
   return (
-    <div className="h-screen w-full flex overflow-hidden bg-slate-100">
+    <div className="h-screen w-full flex overflow-hidden bg-[#F1F5F9]">
       {/* ================================================================= */}
       {/* LEFT SIDEBAR (WhatsApp Web / Telegram Desktop Style)              */}
       {/* ================================================================= */}
-      <aside className="w-[340px] xl:w-[370px] shrink-0 bg-white border-r border-slate-200 flex flex-col">
-        {/* Sidebar Row 1: Brand + Editable Office Name + Bell + Auto-Save Folder */}
-        <div className="px-3.5 py-2.5 border-b border-slate-200 space-y-2.5 shrink-0">
+      <aside className="w-[320px] xl:w-[344px] shrink-0 bg-white border-r border-slate-200/90 flex flex-col">
+        {/* Sidebar Row 1: Brand + Editable Office Name + Auto-Save + Bell */}
+        <div className="px-3 py-2.5 border-b border-slate-200/80 space-y-2 shrink-0">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <img
@@ -591,7 +664,7 @@ export function DesktopMessengerView({
                       }
                     }}
                     aria-label="Office desk name"
-                    className="w-36 px-2 py-1 text-xs font-semibold bg-slate-50 border border-orange-500 rounded-md text-slate-900 focus:outline-none"
+                    className="w-32 px-2 py-1 text-xs font-semibold bg-slate-50 border border-orange-500 rounded-md text-slate-900 focus:outline-none"
                   />
                   <button
                     type="button"
@@ -620,7 +693,7 @@ export function DesktopMessengerView({
               )}
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
                 onClick={onToggleAutoSave}
@@ -671,15 +744,15 @@ export function DesktopMessengerView({
             </div>
           </div>
 
-          {/* Sidebar Row 2: Receiving PC selector + Search */}
-          <div className="flex items-center gap-2">
-            <label className="inline-flex items-center gap-1.5 h-9 pl-2.5 pr-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-500 shrink-0 focus-within:border-orange-600">
+          {/* Sidebar Row 2: Receiving PC selector + Search + subtle All Inbox toggle */}
+          <div className="flex items-center gap-1.5">
+            <label className="inline-flex items-center gap-1.5 h-8 pl-2 pr-1 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-500 shrink-0 focus-within:border-orange-500">
               <Monitor className="w-3.5 h-3.5 text-slate-500 shrink-0" />
               <select
                 value={receivingPc}
                 onChange={(e) => onSelectReceivingPc(e.target.value as TargetPc)}
                 aria-label="Receiving PC"
-                className="bg-transparent text-xs font-semibold text-slate-900 focus:outline-none cursor-pointer pr-1"
+                className="bg-transparent text-xs font-semibold text-slate-900 focus:outline-none cursor-pointer pr-0.5 max-w-[106px]"
               >
                 {TARGET_PCS.map((pc) => (
                   <option key={pc} value={pc}>
@@ -695,11 +768,26 @@ export function DesktopMessengerView({
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search chats or files..."
+                placeholder="Search..."
                 aria-label="Search chats or files"
-                className="w-full h-9 pl-8 pr-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:border-orange-600"
+                className="w-full h-8 pl-8 pr-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:border-orange-500"
               />
             </div>
+
+            <button
+              type="button"
+              onClick={() => setShowAllInbox((prev) => !prev)}
+              aria-pressed={showAllInbox}
+              aria-label={showAllInbox ? 'Hide All Inbox' : 'Show All Inbox'}
+              title={showAllInbox ? 'Hide All Inbox view' : 'Show All Inbox view'}
+              className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                showAllInbox
+                  ? 'bg-slate-900 border-slate-900 text-white'
+                  : 'bg-slate-50 border-slate-200 text-slate-400 hover:text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <Inbox className="w-3.5 h-3.5" />
+            </button>
           </div>
 
           {/* Quick Filter Segmented Controls (All / Pending / Print / Urgent) */}
@@ -722,7 +810,7 @@ export function DesktopMessengerView({
                   key={tab.id}
                   type="button"
                   onClick={() => setQuickFilter(tab.id)}
-                  className={`py-1.5 px-1.5 rounded-md text-[11px] font-semibold transition-colors inline-flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer ${
+                  className={`py-1 px-1.5 rounded-md text-[11px] font-semibold transition-colors inline-flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer ${
                     active
                       ? tab.id === 'urgent'
                         ? 'bg-red-600 text-white shadow-2xs'
@@ -755,64 +843,66 @@ export function DesktopMessengerView({
         </div>
 
         {/* Sidebar Chat List */}
-        <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
-          {/* Pinned "All Inbox" Conversation */}
-          <button
-            type="button"
-            onClick={() => setSelectedThreadKey('ALL')}
-            className={`w-full px-3.5 py-3 flex items-center gap-3 text-left transition-colors cursor-pointer ${
-              selectedThreadKey === 'ALL' ? 'bg-slate-100/90' : 'hover:bg-slate-50'
-            }`}
-          >
-            <div className="w-10 h-10 rounded-full bg-slate-900 text-white flex items-center justify-center shrink-0">
-              <Inbox className="w-5 h-5" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-display text-sm font-bold text-slate-900 truncate">
-                  All Inbox
-                </span>
-                {allLatestTime && (
-                  <span className="text-[11px] text-slate-400 font-mono tabular-nums shrink-0">
-                    {allLatestTime}
-                  </span>
-                )}
+        <div className="flex-1 overflow-y-auto divide-y divide-slate-100/90">
+          {/* Optional "All Inbox" Conversation (hidden by default) */}
+          {showAllInbox && (
+            <button
+              type="button"
+              onClick={() => setSelectedThreadKey('ALL')}
+              className={`w-full px-3 py-2.5 flex items-center gap-2.5 text-left transition-colors cursor-pointer ${
+                selectedThreadKey === 'ALL' ? 'bg-slate-100/90' : 'hover:bg-slate-50'
+              }`}
+            >
+              <div className="w-9 h-9 rounded-full bg-slate-900 text-white flex items-center justify-center shrink-0">
+                <Inbox className="w-4 h-4" />
               </div>
-              <div className="mt-0.5 flex items-center justify-between gap-2">
-                <p className="text-xs text-slate-500 truncate">{allLatestPreview}</p>
-                {globalCounts.pending > 0 && (
-                  <span
-                    className={`min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-bold font-mono tabular-nums inline-flex items-center justify-center shrink-0 ${
-                      globalCounts.urgent > 0
-                        ? 'bg-red-600 text-white'
-                        : 'bg-orange-600 text-white'
-                    }`}
-                  >
-                    {globalCounts.pending}
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-display text-[13.5px] font-bold text-slate-900 truncate">
+                    All Inbox
                   </span>
-                )}
+                  {allLatestTime && (
+                    <span className="text-[11px] text-slate-400 font-mono tabular-nums shrink-0">
+                      {allLatestTime}
+                    </span>
+                  )}
+                </div>
+                <div className="mt-0.5 flex items-center justify-between gap-2">
+                  <p className="text-xs text-slate-500 truncate">{allLatestPreview}</p>
+                  {globalCounts.pending > 0 && (
+                    <span
+                      className={`min-w-[18px] h-[18px] px-1.5 rounded-full text-[10px] font-bold font-mono tabular-nums inline-flex items-center justify-center shrink-0 ${
+                        globalCounts.urgent > 0
+                          ? 'bg-red-600 text-white'
+                          : 'bg-orange-600 text-white'
+                      }`}
+                    >
+                      {globalCounts.pending}
+                    </span>
+                  )}
+                </div>
               </div>
-            </div>
-          </button>
+            </button>
+          )}
 
           {/* Grouped Sender Conversations */}
           {loading ? (
-            <div className="p-3.5 space-y-3">
+            <div className="p-3 space-y-3">
               {[1, 2, 3].map((n) => (
-                <div key={n} className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-full bg-slate-100 shrink-0" />
+                <div key={n} className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-full bg-slate-100 shrink-0" />
                   <div className="flex-1 space-y-1.5">
                     <div className="h-3.5 w-28 bg-slate-100 rounded" />
-                    <div className="h-3 w-44 bg-slate-100 rounded" />
+                    <div className="h-3 w-40 bg-slate-100 rounded" />
                   </div>
                 </div>
               ))}
             </div>
           ) : visibleSidebarThreads.length === 0 ? (
             <div className="px-5 py-10 text-center">
-              <p className="text-xs font-semibold text-slate-700">No matching senders</p>
+              <p className="text-xs font-semibold text-slate-700">No chats yet</p>
               <p className="text-[11px] text-slate-500 mt-1">
-                Incoming files from staff phones appear here grouped by sender.
+                Incoming messages from staff phones appear here.
               </p>
             </div>
           ) : (
@@ -824,7 +914,7 @@ export function DesktopMessengerView({
                   key={thread.key}
                   type="button"
                   onClick={() => setSelectedThreadKey(thread.key)}
-                  className={`w-full px-3.5 py-3 flex items-center gap-3 text-left transition-colors cursor-pointer ${
+                  className={`w-full px-3 py-2.5 flex items-center gap-2.5 text-left transition-colors cursor-pointer ${
                     active ? 'bg-slate-100/90' : 'hover:bg-slate-50'
                   }`}
                 >
@@ -832,16 +922,16 @@ export function DesktopMessengerView({
                     name={thread.senderName}
                     role={thread.senderRole}
                     avatarUrl={thread.senderAvatar}
-                    size="md"
+                    size="sm"
                   />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-sm font-semibold text-slate-900 truncate">
+                      <div className="flex items-center gap-1 min-w-0">
+                        <span className="text-[13.5px] font-semibold text-slate-900 truncate">
                           {thread.displayName}
                         </span>
                         {thread.senderName.trim() && (
-                          <span className="text-[11px] text-slate-500 shrink-0">
+                          <span className="text-[11px] text-slate-400 shrink-0">
                             · {thread.senderRole}
                           </span>
                         )}
@@ -854,7 +944,7 @@ export function DesktopMessengerView({
                       <p className="text-xs text-slate-500 truncate">{thread.lastPreview}</p>
                       {thread.pendingCount > 0 && (
                         <span
-                          className={`min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-bold font-mono tabular-nums inline-flex items-center justify-center shrink-0 ${
+                          className={`min-w-[18px] h-[18px] px-1.5 rounded-full text-[10px] font-bold font-mono tabular-nums inline-flex items-center justify-center shrink-0 ${
                             thread.urgentPendingCount > 0
                               ? 'bg-red-600 text-white'
                               : 'bg-slate-900 text-white'
@@ -875,9 +965,9 @@ export function DesktopMessengerView({
       {/* ================================================================= */}
       {/* RIGHT MAIN CHAT AREA                                              */}
       {/* ================================================================= */}
-      <section className="flex-1 flex flex-col min-w-0 bg-[#edf1f5]">
+      <section className="flex-1 flex flex-col min-w-0 bg-[#F1F5F9]">
         {/* Chat Thread Header */}
-        <header className="h-14 shrink-0 bg-white border-b border-slate-200 px-5 flex items-center justify-between gap-4">
+        <header className="h-14 shrink-0 bg-white border-b border-slate-200/80 px-5 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             {activeThread ? (
               <UserAvatar
@@ -892,31 +982,41 @@ export function DesktopMessengerView({
               </div>
             )}
             <div className="min-w-0">
-              <h1 className="font-display text-sm font-bold text-slate-900 truncate">
-                {activeThread ? activeThread.displayName : 'All Inbox'}
+              <h1 className="font-display text-sm font-bold text-slate-900 truncate leading-tight">
+                {activeThread
+                  ? activeThread.displayName
+                  : selectedThreadKey === 'ALL'
+                    ? 'All Inbox'
+                    : 'Messages'}
               </h1>
-              <div className="flex items-center gap-1.5 text-xs text-slate-500 truncate">
-                {activeThread && (
+              <div className="flex items-center gap-1.5 text-xs text-slate-500 truncate mt-0.5">
+                {activeThread ? (
                   <>
                     <span>{activeThread.senderRole}</span>
-                    <span aria-hidden="true">·</span>
+                    {activeThread.pendingCount > 0 && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono tabular-nums">
+                          {activeThread.pendingCount} pending
+                        </span>
+                      </>
+                    )}
                   </>
+                ) : selectedThreadKey === 'ALL' ? (
+                  <span className="font-mono tabular-nums">{globalCounts.pending} pending</span>
+                ) : (
+                  <span>Select a staff chat</span>
                 )}
-                <span className="font-mono tabular-nums">
-                  {activeThread ? activeThread.pendingCount : globalCounts.pending} pending
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>Receiving: {receivingPc}</span>
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             {globalCounts.urgent > 0 && quickFilter !== 'urgent' && (
               <button
                 type="button"
                 onClick={() => setQuickFilter('urgent')}
-                className="h-8 px-3 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                className="h-8 px-2.5 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
               >
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                 <span className="font-mono tabular-nums">{globalCounts.urgent} Urgent</span>
@@ -932,6 +1032,17 @@ export function DesktopMessengerView({
                 className="h-8 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold whitespace-nowrap cursor-pointer"
               >
                 Show all
+              </button>
+            )}
+            {activeChatItemCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteChat(true)}
+                aria-label="Delete chat"
+                title={`Delete chat (${activeChatItemCount} ${activeChatItemCount === 1 ? 'item' : 'items'})`}
+                className="w-8 h-8 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4" />
               </button>
             )}
           </div>
@@ -959,21 +1070,19 @@ export function DesktopMessengerView({
         )}
 
         {/* Live Chat Bubbles Stream */}
-        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3.5">
+        <div className="flex-1 overflow-y-auto px-6 py-5 space-y-3">
           {chatFeed.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center px-6 py-12">
-              <div className="w-12 h-12 rounded-2xl bg-white border border-slate-200 flex items-center justify-center mb-3">
+              <div className="w-11 h-11 rounded-2xl bg-white border border-slate-200/80 shadow-2xs flex items-center justify-center mb-3">
                 <Inbox className="w-5 h-5 text-slate-400" />
               </div>
               <p className="font-display text-sm font-bold text-slate-900">
                 {activeThread
                   ? `No matching messages from ${activeThread.displayName}`
-                  : receivingPc === 'All PCs'
-                    ? 'No messages received yet'
-                    : `No messages for ${receivingPc} yet`}
+                  : 'No messages received yet'}
               </p>
-              <p className="text-xs text-slate-500 mt-1 max-w-sm">
-                Files, photos, voice instructions, and notes sent from staff phones arrive here live.
+              <p className="text-xs text-slate-500 mt-1 max-w-xs">
+                Files, photos, voice notes, and text sent from staff phones arrive here live.
               </p>
             </div>
           ) : (
@@ -987,28 +1096,10 @@ export function DesktopMessengerView({
                 const isDeleting = busyId === ret.id;
 
                 return (
-                  <div key={entry.id} className="flex justify-end">
-                    <div className="max-w-md bg-slate-900 text-white rounded-2xl rounded-br-sm px-3.5 py-2.5 shadow-2xs space-y-2">
-                      <div className="flex items-center justify-between gap-4 text-[11px] text-slate-300">
-                        <span className="font-semibold text-orange-400">
-                          Sent to {ret.recipientRole}
-                        </span>
-                        <div className="inline-flex items-center gap-2 font-mono tabular-nums">
-                          <span>{time.clock}</span>
-                          <button
-                            type="button"
-                            disabled={isDeleting}
-                            onClick={() => void handleDeleteReturn(ret)}
-                            aria-label="Delete sent item"
-                            className="text-slate-400 hover:text-red-400 cursor-pointer disabled:opacity-40"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        </div>
-                      </div>
-
+                  <div key={entry.id} className="group/outgoing flex justify-end">
+                    <div className="max-w-[380px] bg-slate-900 text-white rounded-2xl rounded-br-sm px-3.5 py-2.5 shadow-xs space-y-2">
                       {isText ? (
-                        <p className="text-sm text-white whitespace-pre-wrap break-words leading-snug">
+                        <p className="text-[13.5px] text-white whitespace-pre-wrap break-words leading-snug">
                           {ret.note || ret.fileName}
                         </p>
                       ) : (
@@ -1031,6 +1122,23 @@ export function DesktopMessengerView({
                           )}
                         </>
                       )}
+
+                      <div className="flex items-center justify-between gap-3 text-[11px] text-slate-400">
+                        <span className="truncate">To {ret.recipientRole}</span>
+                        <div className="inline-flex items-center gap-1.5 font-mono tabular-nums shrink-0">
+                          <span>{time.clock}</span>
+                          <button
+                            type="button"
+                            disabled={isDeleting}
+                            onClick={() => void handleDeleteReturn(ret)}
+                            aria-label="Delete sent item"
+                            title="Delete"
+                            className="text-slate-400 hover:text-red-400 opacity-0 group-hover/outgoing:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer disabled:opacity-40"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
                     </div>
                   </div>
                 );
@@ -1053,81 +1161,73 @@ export function DesktopMessengerView({
               const isPrinting = printingId === item.id;
               const isDownloading = downloadingId === item.id;
               const isCopied = copiedId === item.id;
+              const showConfirmDelete = confirmDeleteId === item.id;
 
               return (
                 <div key={entry.id} className="space-y-1.5">
-                  <div className="flex items-start gap-2.5 max-w-2xl">
-                    <UserAvatar
-                      name={item.senderName}
-                      role={item.senderRole}
-                      avatarUrl={item.senderAvatar}
-                      size="sm"
-                      className="mt-0.5"
-                    />
+                  <div className="group/bubble flex items-start gap-2.5">
+                    {!activeThread && (
+                      <UserAvatar
+                        name={item.senderName}
+                        role={item.senderRole}
+                        avatarUrl={item.senderAvatar}
+                        size="sm"
+                        className="mt-0.5 shrink-0"
+                      />
+                    )}
 
                     <div
-                      className={`flex-1 min-w-0 rounded-2xl rounded-tl-sm border px-3.5 py-2.5 shadow-2xs space-y-2.5 transition-colors ${
+                      className={`w-full max-w-[420px] rounded-2xl rounded-tl-sm border px-3.5 py-2.5 space-y-2 transition-colors ${
                         isUrgentPending
-                          ? 'bg-red-50/90 border-red-300'
+                          ? 'bg-white border-red-200/90 border-l-[3px] border-l-red-500 shadow-xs'
                           : isDone
-                            ? 'bg-white/75 border-slate-200/80'
-                            : 'bg-white border-slate-200'
+                            ? 'bg-white/80 border-slate-200/70 shadow-2xs'
+                            : 'bg-white border-slate-200/80 shadow-xs'
                       }`}
                     >
-                      {/* Clean Unboxed Header Metadata Line */}
-                      <div className="flex items-center justify-between gap-3 flex-wrap text-xs">
-                        <div className="flex items-center gap-1.5 flex-wrap min-w-0">
-                          <span className="font-display font-bold text-slate-900">
-                            {item.senderName.trim() || item.senderRole}
-                          </span>
-                          {item.senderName.trim() && (
+                      {/* Minimal Top Metadata Row */}
+                      <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                        <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                          {!activeThread && (
                             <>
+                              <span className="font-display font-bold text-slate-900 truncate max-w-[140px]">
+                                {item.senderName.trim() || item.senderRole}
+                              </span>
                               <span className="text-slate-300" aria-hidden="true">·</span>
-                              <span className="text-slate-500 font-medium">{item.senderRole}</span>
                             </>
                           )}
-                          <span className="text-slate-300" aria-hidden="true">·</span>
                           <TaskMiniLabel tag={item.taskTag} />
                           {isUrgent && (
-                            <>
-                              <span className="text-slate-300" aria-hidden="true">·</span>
-                              <span className="font-bold text-red-600 inline-flex items-center gap-0.5">
-                                <AlertTriangle className="w-3 h-3 shrink-0" />
-                                <span>URGENT</span>
-                              </span>
-                            </>
+                            <span className="px-1.5 py-0.5 rounded bg-red-50 text-red-600 text-[10px] font-bold tracking-wide inline-flex items-center gap-0.5">
+                              <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                              <span>URGENT</span>
+                            </span>
                           )}
-                          <span className="text-slate-300" aria-hidden="true">·</span>
-                          <span className="text-[11px] text-slate-500 inline-flex items-center gap-1">
-                            {item.transferMode === 'wifi' ? (
-                              <>
-                                <Wifi className="w-3 h-3 text-emerald-600 shrink-0" />
-                                <span className="text-emerald-700 font-medium">Direct Wi-Fi</span>
-                              </>
-                            ) : (
-                              <>
-                                <Cloud className="w-3 h-3 text-sky-600 shrink-0" />
-                                <span>Cloud</span>
-                              </>
-                            )}
-                          </span>
+                          {item.transferMode === 'wifi' && (
+                            <span
+                              title="Received via Direct Wi-Fi"
+                              className="text-emerald-600 inline-flex items-center"
+                            >
+                              <Wifi className="w-3 h-3 shrink-0" />
+                            </span>
+                          )}
                           {savedTransferIds.has(item.id) && (
-                            <>
-                              <span className="text-slate-300" aria-hidden="true">·</span>
-                              <span className="text-[11px] font-semibold text-emerald-700 inline-flex items-center gap-0.5">
-                                <Check className="w-3 h-3 shrink-0" />
-                                <span>Saved</span>
-                              </span>
-                            </>
+                            <span
+                              title="Auto-saved to PC folder"
+                              className="text-[11px] font-medium text-emerald-700 inline-flex items-center gap-0.5"
+                            >
+                              <Check className="w-3 h-3 shrink-0" />
+                              <span>Saved</span>
+                            </span>
                           )}
                         </div>
 
                         <span className="text-[11px] text-slate-400 font-mono tabular-nums shrink-0">
-                          {time.clock} · {time.relative}
+                          {time.clock}
                         </span>
                       </div>
 
-                      {/* Image Preview Thumbnail */}
+                      {/* Image Preview (clean rounded image only, no duplicate filename/size box) */}
                       {isImage && (
                         <TransferImageThumb
                           transfer={item}
@@ -1135,27 +1235,28 @@ export function DesktopMessengerView({
                         />
                       )}
 
-                      {/* Document Card (for non-text, non-voice files) */}
-                      {!isText && !isVoiceOnly && (
-                        <div className="flex items-center gap-2.5 bg-slate-50 border border-slate-200/80 rounded-xl p-2.5">
+                      {/* Compact Document Card (for PDF, Excel, Word, PPTX, etc. — never duplicated for images) */}
+                      {!isText && !isVoiceOnly && !isImage && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenPreview(item)}
+                          title={item.fileName}
+                          className="w-full flex items-center gap-2.5 bg-slate-50/90 hover:bg-slate-100/90 border border-slate-200/70 rounded-xl p-2.5 text-left transition-colors cursor-pointer"
+                        >
                           <FileTypeIcon ext={item.fileExt} size="sm" />
                           <div className="min-w-0 flex-1">
-                            <button
-                              type="button"
-                              onClick={() => onOpenPreview(item)}
-                              className={`text-sm font-semibold text-left truncate block w-full hover:underline cursor-pointer ${
+                            <p
+                              className={`text-[13px] font-semibold truncate ${
                                 isDone ? 'text-slate-500 line-through' : 'text-slate-900'
                               }`}
-                              title={item.fileName}
                             >
                               {item.fileName}
-                            </button>
+                            </p>
                             <p className="text-[11px] text-slate-500 font-mono tabular-nums">
-                              {getFileCategory(item.fileExt)} · {formatFileSize(item.fileSize)} · To:{' '}
-                              {item.targetPc}
+                              {getFileCategory(item.fileExt)} · {formatFileSize(item.fileSize)}
                             </p>
                           </div>
-                        </div>
+                        </button>
                       )}
 
                       {/* Inline Voice Note Player */}
@@ -1171,26 +1272,26 @@ export function DesktopMessengerView({
                       {/* Text Message or Attached Note */}
                       {isText ? (
                         <p
-                          className={`text-sm whitespace-pre-wrap break-words leading-relaxed ${
+                          className={`text-[13.5px] whitespace-pre-wrap break-words leading-relaxed ${
                             isDone ? 'text-slate-500 line-through' : 'text-slate-900'
                           }`}
                         >
                           {item.note || item.fileName}
                         </p>
                       ) : item.note ? (
-                        <p className="text-sm text-slate-700 whitespace-pre-wrap break-words leading-snug">
+                        <p className="text-[13px] text-slate-700 whitespace-pre-wrap break-words leading-snug">
                           {item.note}
                         </p>
                       ) : null}
 
-                      {/* 1-Click Action Row */}
-                      <div className="pt-1 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap">
-                        <div className="flex items-center gap-1.5 flex-wrap">
+                      {/* Sleek Compact Action Strip */}
+                      <div className="pt-1.5 border-t border-slate-100 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1">
                           {isText ? (
                             <button
                               type="button"
                               onClick={() => void handleCopyText(item)}
-                              className={`h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                              className={`h-7 px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
                                 isCopied
                                   ? 'bg-emerald-600 text-white'
                                   : 'bg-slate-900 hover:bg-slate-800 text-white'
@@ -1199,7 +1300,7 @@ export function DesktopMessengerView({
                               {isCopied ? (
                                 <>
                                   <Check className="w-3.5 h-3.5" />
-                                  <span>Copied!</span>
+                                  <span>Copied</span>
                                 </>
                               ) : (
                                 <>
@@ -1214,71 +1315,49 @@ export function DesktopMessengerView({
                                 type="button"
                                 disabled={isPrinting}
                                 onClick={() => void handleDirectPrint(item)}
-                                className="h-8 px-3 rounded-lg bg-orange-600 hover:bg-orange-700 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                                className="h-7 px-2.5 rounded-lg bg-orange-600 hover:bg-orange-700 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                               >
                                 {isPrinting ? (
-                                  <>
-                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                    <span>Printing...</span>
-                                  </>
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
                                 ) : (
-                                  <>
-                                    <Printer className="w-3.5 h-3.5" />
-                                    <span>Print</span>
-                                  </>
+                                  <Printer className="w-3.5 h-3.5" />
                                 )}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onOpenPreview(item)}
-                                className="h-8 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold transition-colors cursor-pointer"
-                              >
-                                Open
+                                <span>{isPrinting ? 'Printing...' : 'Print'}</span>
                               </button>
                               <button
                                 type="button"
                                 disabled={isDownloading}
                                 onClick={() => void handleDirectDownload(item)}
-                                className="h-8 px-2.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
+                                aria-label={`Download ${item.fileName}`}
+                                title="Download"
+                                className="h-7 w-7 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
                               >
                                 {isDownloading ? (
                                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                                 ) : (
                                   <Download className="w-3.5 h-3.5" />
                                 )}
-                                <span>Download</span>
                               </button>
                             </>
                           ) : !isVoiceOnly ? (
-                            <>
-                              <button
-                                type="button"
-                                disabled={isDownloading}
-                                onClick={() => void handleDirectDownload(item)}
-                                className="h-8 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                              >
-                                {isDownloading ? (
-                                  <>
-                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                    <span>Saving...</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <Download className="w-3.5 h-3.5" />
-                                    <span>Download</span>
-                                  </>
-                                )}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onOpenPreview(item)}
-                                className="h-8 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold transition-colors cursor-pointer"
-                              >
-                                Open
-                              </button>
-                            </>
+                            <button
+                              type="button"
+                              disabled={isDownloading}
+                              onClick={() => void handleDirectDownload(item)}
+                              className="h-7 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                            >
+                              {isDownloading ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Download className="w-3.5 h-3.5" />
+                              )}
+                              <span>{isDownloading ? 'Saving...' : 'Download'}</span>
+                            </button>
                           ) : null}
+                        </div>
 
+                        <div className="flex items-center gap-1">
+                          {/* Hover-revealed Reply & Delete */}
                           <button
                             type="button"
                             onClick={() => {
@@ -1286,44 +1365,20 @@ export function DesktopMessengerView({
                               setComposerFile(null);
                               composerInputRef.current?.focus();
                             }}
-                            className="h-8 px-2.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                            aria-label="Reply"
+                            title="Reply"
+                            className="h-7 w-7 rounded-lg text-slate-400 hover:text-slate-800 hover:bg-slate-100 flex items-center justify-center opacity-0 group-hover/bubble:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
                           >
                             <Reply className="w-3.5 h-3.5" />
-                            <span>Reply</span>
-                          </button>
-                        </div>
-
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => void handleToggle(item)}
-                            className={`h-8 px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 ${
-                              isDone
-                                ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
-                                : 'bg-white border-amber-300 text-amber-800 hover:bg-amber-50'
-                            }`}
-                          >
-                            {isDone ? (
-                              <>
-                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                                <span>Done</span>
-                              </>
-                            ) : (
-                              <>
-                                <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                                <span>Mark Done</span>
-                              </>
-                            )}
                           </button>
 
-                          {confirmDeleteId === item.id ? (
+                          {showConfirmDelete ? (
                             <div className="inline-flex items-center gap-1">
                               <button
                                 type="button"
                                 disabled={isBusy}
                                 onClick={() => void handleDelete(item)}
-                                className="h-8 px-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer"
+                                className="h-7 px-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-semibold cursor-pointer"
                               >
                                 Delete
                               </button>
@@ -1331,7 +1386,7 @@ export function DesktopMessengerView({
                                 type="button"
                                 onClick={() => setConfirmDeleteId(null)}
                                 aria-label="Cancel delete"
-                                className="h-8 w-7 flex items-center justify-center text-slate-500 hover:text-slate-900 rounded-lg cursor-pointer"
+                                className="h-7 w-6 flex items-center justify-center text-slate-400 hover:text-slate-800 rounded-lg cursor-pointer"
                               >
                                 <X className="w-3.5 h-3.5" />
                               </button>
@@ -1341,11 +1396,33 @@ export function DesktopMessengerView({
                               type="button"
                               onClick={() => setConfirmDeleteId(item.id)}
                               aria-label={`Delete ${item.fileName}`}
-                              className="h-8 w-8 flex items-center justify-center text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
+                              title="Delete"
+                              className="h-7 w-7 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 flex items-center justify-center opacity-0 group-hover/bubble:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           )}
+
+                          {/* Compact Done Toggle */}
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleToggle(item)}
+                            aria-label={isDone ? 'Mark as pending' : 'Mark as done'}
+                            title={isDone ? 'Done (click to reopen)' : 'Mark done'}
+                            className={`h-7 px-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 ${
+                              isDone
+                                ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                : 'text-slate-500 hover:text-emerald-700 hover:bg-emerald-50'
+                            }`}
+                          >
+                            <CheckCircle2
+                              className={`w-3.5 h-3.5 shrink-0 ${
+                                isDone ? 'text-emerald-600' : 'text-slate-400'
+                              }`}
+                            />
+                            {isDone && <span>Done</span>}
+                          </button>
                         </div>
                       </div>
                     </div>
@@ -1354,11 +1431,11 @@ export function DesktopMessengerView({
                   {/* Right-aligned PC Quick Reply Bubble for this item */}
                   {item.pcReply && (
                     <div className="flex justify-end">
-                      <div className="max-w-md bg-slate-900 text-white rounded-2xl rounded-br-sm px-3.5 py-2 shadow-2xs space-y-1">
+                      <div className="max-w-[380px] bg-slate-900 text-white rounded-2xl rounded-br-sm px-3.5 py-2 shadow-xs space-y-0.5">
                         <p className="text-[11px] text-slate-400 truncate">
                           Re: {isText ? item.note : item.fileName}
                         </p>
-                        <p className="text-sm font-medium text-white break-words">
+                        <p className="text-[13.5px] font-medium text-white break-words">
                           {item.pcReply}
                         </p>
                       </div>
@@ -1529,6 +1606,67 @@ export function DesktopMessengerView({
           </form>
         </div>
       </section>
+
+      {/* Delete Full Chat Confirmation Dialog */}
+      {confirmDeleteChat && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="sitedrop-delete-chat-title"
+          className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => {
+            if (!deletingChat) setConfirmDeleteChat(false);
+          }}
+        >
+          <div
+            className="w-full max-w-sm bg-white rounded-2xl border border-slate-200 shadow-xl p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="space-y-1.5">
+              <h2
+                id="sitedrop-delete-chat-title"
+                className="font-display text-base font-bold text-slate-900"
+              >
+                Delete chat with {activeThread ? activeThread.displayName : 'All Inbox'}?
+              </h2>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                This will permanently remove {activeChatItemCount}{' '}
+                {activeChatItemCount === 1 ? 'message' : 'messages'} and all attached files from
+                Firestore and cloud storage.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={deletingChat}
+                onClick={() => setConfirmDeleteChat(false)}
+                className="h-9 px-3.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingChat}
+                onClick={() => void handleConfirmDeleteChat()}
+                className="h-9 px-3.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                {deletingChat ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Deleting...</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Delete Chat</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

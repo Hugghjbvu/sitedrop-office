@@ -564,6 +564,43 @@ function SiteDropWorkspace() {
     [previewTransferId]
   );
 
+  const handleDeleteTransfers = useCallback(
+    async (items: FileTransfer[]) => {
+      if (items.length === 0) return;
+      const deletingIds = new Set(items.map((item) => item.id));
+      if (previewTransferId && deletingIds.has(previewTransferId)) {
+        setPreviewTransferId(null);
+      }
+
+      const wifiItems = items.filter((item) => item.transferMode === 'wifi');
+      const cloudItems = items.filter((item) => item.transferMode !== 'wifi');
+
+      const tasks: Promise<unknown>[] = [];
+
+      if (wifiItems.length > 0) {
+        for (const item of wifiItems) {
+          tasks.push(deleteLocalWifiTransfer(item.id));
+        }
+        setWifiTransfers((prev) => prev.filter((item) => !deletingIds.has(item.id)));
+      }
+
+      for (const item of cloudItems) {
+        tasks.push(removeTransfer(item));
+      }
+
+      const results = await Promise.allSettled(tasks);
+      const firstRejected = results.find(
+        (res): res is PromiseRejectedResult => res.status === 'rejected'
+      );
+      if (firstRejected) {
+        throw firstRejected.reason instanceof Error
+          ? firstRejected.reason
+          : new Error('Some messages could not be deleted.');
+      }
+    },
+    [previewTransferId]
+  );
+
   const handleRenameOffice = useCallback(async (nextName: string) => {
     const saved = await renameOffice(nextName);
     setOfficeName(saved);
@@ -600,6 +637,7 @@ function SiteDropWorkspace() {
         onToggleStatus={handleToggleStatus}
         onSendReply={handleSendReply}
         onDeleteTransfer={handleDeleteTransfer}
+        onDeleteTransfers={handleDeleteTransfers}
       />
 
       <FilePreviewModal
