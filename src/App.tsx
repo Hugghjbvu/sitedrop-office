@@ -246,13 +246,20 @@ function SiteDropWorkspace() {
     }
   }, []);
 
-  // Ensure the shared "Main Site Office" document exists and sync its display name
+  // Ensure the shared office document exists and sync its display name
   useEffect(() => {
     let cancelled = false;
+    const normalizeOfficeTitle = (raw: string): string => {
+      const trimmed = raw.trim();
+      if (!trimmed || trimmed.toLowerCase() === 'main site office') {
+        return DEFAULT_OFFICE_NAME;
+      }
+      return trimmed;
+    };
 
     void ensureSharedOffice()
       .then((office) => {
-        if (!cancelled) setOfficeName(office.name);
+        if (!cancelled) setOfficeName(normalizeOfficeTitle(office.name));
       })
       .catch((error) => {
         if (!cancelled) {
@@ -267,7 +274,7 @@ function SiteDropWorkspace() {
         if (snap.exists()) {
           const data = snap.data();
           if (typeof data.name === 'string' && data.name.trim()) {
-            setOfficeName(data.name);
+            setOfficeName(normalizeOfficeTitle(data.name));
           }
         }
       },

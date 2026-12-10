@@ -647,17 +647,17 @@ export function DesktopMessengerView({
       {/* LEFT SIDEBAR (WhatsApp Web / Telegram Desktop Style)              */}
       {/* ================================================================= */}
       <aside className="w-[320px] xl:w-[344px] shrink-0 bg-white border-r border-slate-200/90 flex flex-col">
-        {/* Sidebar Row 1: Brand + Editable Office Name + Auto-Save + Bell */}
-        <div className="px-3 py-2.5 border-b border-slate-200/80 space-y-2 shrink-0">
+        {/* Sidebar Row 1: Crisp Logo + Construction Office File Desk + Auto-Save + Bell */}
+        <div className="px-3 py-2.5 border-b border-slate-200/80 space-y-2.5 shrink-0">
           <div className="pwa-titlebar-drag flex items-center justify-between gap-2 min-h-[34px]">
             <div className="flex items-center gap-2 min-w-0">
               <img
                 src="./icon.svg"
-                alt="SiteDrop"
-                width={28}
-                height={28}
+                alt="Construction Office File Desk"
+                width={30}
+                height={30}
                 draggable={false}
-                className="w-7 h-7 rounded-[7px] shrink-0 select-none"
+                className="w-[30px] h-[30px] rounded-[7px] shrink-0 select-none shadow-2xs"
               />
               {editingName ? (
                 <div className="flex items-center gap-1 min-w-0">
@@ -675,7 +675,7 @@ export function DesktopMessengerView({
                       }
                     }}
                     aria-label="Office desk name"
-                    className="w-32 px-2 py-1 text-xs font-semibold bg-slate-50 border border-orange-500 rounded-md text-slate-900 focus:outline-none"
+                    className="w-36 px-2 py-1 text-xs font-semibold bg-slate-50 border border-orange-500 rounded-md text-slate-900 focus:outline-none"
                   />
                   <button
                     type="button"
@@ -694,11 +694,22 @@ export function DesktopMessengerView({
                     setEditingName(true);
                   }}
                   title="Rename office workspace"
-                  className="group inline-flex items-center gap-1.5 min-w-0 text-left cursor-pointer"
+                  className="group inline-flex items-center gap-1.5 min-w-0 text-left cursor-pointer antialiased"
                 >
-                  <span className="font-display text-sm font-bold tracking-tight text-slate-900 truncate">
-                    {officeName}
-                  </span>
+                  {officeName.trim().toLowerCase() === 'construction office file desk' ? (
+                    <span className="min-w-0 flex flex-col justify-center">
+                      <span className="font-display text-[12.5px] font-bold tracking-[-0.015em] text-slate-900 leading-[1.15] truncate">
+                        Construction Office
+                      </span>
+                      <span className="font-display text-[11px] font-semibold tracking-[0.005em] text-slate-500 leading-[1.15] truncate mt-0.5">
+                        File Desk
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="font-display text-[13px] font-bold tracking-[-0.015em] text-slate-900 leading-tight line-clamp-2">
+                      {officeName}
+                    </span>
+                  )}
                   <Pencil className="w-3 h-3 text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
                 </button>
               )}

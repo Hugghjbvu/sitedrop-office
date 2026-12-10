@@ -22,7 +22,7 @@ export type TransferStatus = 'pending' | 'done';
 export type AppView = 'upload' | 'inbox';
 
 export const SHARED_OFFICE_ID = 'main-site-office';
-export const DEFAULT_OFFICE_NAME = 'Main Site Office';
+export const DEFAULT_OFFICE_NAME = 'Construction Office File Desk';
 
 export interface Office {
   id: string;
