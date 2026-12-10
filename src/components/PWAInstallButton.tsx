@@ -40,12 +40,12 @@ export function PWAInstallButton() {
             role="dialog"
             aria-modal="true"
             aria-label="Install SiteDrop on iPhone or iPad"
-            className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+            className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 animate-backdrop-in"
             onClick={(e) => {
               if (e.target === e.currentTarget) setShowIOSGuide(false);
             }}
           >
-            <div className="w-full max-w-xs bg-white border border-slate-200 rounded-2xl p-5">
+            <div className="w-full max-w-xs bg-white border border-slate-200 rounded-2xl p-5 shadow-xl animate-modal-in">
               <div className="flex items-center justify-between gap-3 mb-3">
                 <h2 className="font-display text-base font-semibold text-slate-900">
                   Install SiteDrop

@@ -16,7 +16,7 @@ import type { VoiceNoteAttachment } from '../types';
 
 const MIN_HOLD_DURATION_MS = 500;
 const SLIDE_CANCEL_THRESHOLD_PX = 70;
-const SLIDE_LOCK_THRESHOLD_PX = 60;
+const SLIDE_LOCK_THRESHOLD_PX = 50;
 const HOLD_HINT_DURATION_MS = 1800;
 
 interface UseHoldToRecordVoiceOptions {
@@ -60,13 +60,15 @@ export function useHoldToRecordVoice({
 
   const recorderRef = useRef<ActiveVoiceRecorder | null>(null);
   const gestureIdRef = useRef(0);
-  const isHoldingRef = useRef(false);
+  const isRecordingRef = useRef(false);
   const isLockedRef = useRef(false);
+  const isCancelledRef = useRef(false);
   const activePointerIdRef = useRef<number | null>(null);
   const startXRef = useRef(0);
   const startYRef = useRef(0);
   const pressStartMsRef = useRef(0);
   const hintTimerRef = useRef<number | null>(null);
+  const touchMoveBlockerRef = useRef<((ev: TouchEvent) => void) | null>(null);
 
   const onSendRef = useRef(onSendVoiceNote);
   const onErrorRef = useRef(onError);
@@ -78,6 +80,24 @@ export function useHoldToRecordVoice({
   useEffect(() => {
     onErrorRef.current = onError;
   }, [onError]);
+
+  const removeTouchMoveBlocker = useCallback(() => {
+    if (touchMoveBlockerRef.current) {
+      window.removeEventListener('touchmove', touchMoveBlockerRef.current);
+      touchMoveBlockerRef.current = null;
+    }
+  }, []);
+
+  const attachTouchMoveBlocker = useCallback(() => {
+    removeTouchMoveBlocker();
+    const blocker = (ev: TouchEvent) => {
+      if (isRecordingRef.current && !isLockedRef.current) {
+        ev.preventDefault();
+      }
+    };
+    touchMoveBlockerRef.current = blocker;
+    window.addEventListener('touchmove', blocker, { passive: false });
+  }, [removeTouchMoveBlocker]);
 
   const showBriefHint = useCallback((text: string) => {
     setHintText(text);
@@ -92,9 +112,11 @@ export function useHoldToRecordVoice({
 
   const abortRecording = useCallback(() => {
     gestureIdRef.current += 1;
-    isHoldingRef.current = false;
+    isRecordingRef.current = false;
     isLockedRef.current = false;
+    isCancelledRef.current = true;
     activePointerIdRef.current = null;
+    removeTouchMoveBlocker();
 
     const active = recorderRef.current;
     recorderRef.current = null;
@@ -107,15 +129,17 @@ export function useHoldToRecordVoice({
     setRecordingSec(0);
     setDragLeftPx(0);
     setDragUpPx(0);
-  }, []);
+  }, [removeTouchMoveBlocker]);
 
   const sendLockedRecording = useCallback(() => {
     if (!isLockedRef.current) return;
 
     gestureIdRef.current += 1;
-    isHoldingRef.current = false;
+    isRecordingRef.current = false;
     isLockedRef.current = false;
+    isCancelledRef.current = false;
     activePointerIdRef.current = null;
+    removeTouchMoveBlocker();
 
     const active = recorderRef.current;
     recorderRef.current = null;
@@ -133,16 +157,17 @@ export function useHoldToRecordVoice({
         void onSendRef.current(attachment);
       }
     });
-  }, []);
+  }, [removeTouchMoveBlocker]);
 
   useEffect(() => {
     return () => {
       if (hintTimerRef.current !== null) {
         window.clearTimeout(hintTimerRef.current);
       }
+      removeTouchMoveBlocker();
       abortRecording();
     };
-  }, [abortRecording]);
+  }, [abortRecording, removeTouchMoveBlocker]);
 
   const handlePointerDown = useCallback(
     (e: PointerEvent<HTMLButtonElement>) => {
@@ -159,7 +184,7 @@ export function useHoldToRecordVoice({
       }
       setHintText(null);
 
-      // Capture pointer so horizontal/vertical drags & release are tracked reliably
+      // Capture pointer so finger/mouse drags stay tracked smoothly outside the button
       try {
         e.currentTarget.setPointerCapture(e.pointerId);
       } catch {
@@ -167,12 +192,16 @@ export function useHoldToRecordVoice({
       }
 
       const gestureId = ++gestureIdRef.current;
-      isHoldingRef.current = true;
+      isRecordingRef.current = true;
       isLockedRef.current = false;
+      isCancelledRef.current = false;
       activePointerIdRef.current = e.pointerId;
       startXRef.current = e.clientX;
       startYRef.current = e.clientY;
       pressStartMsRef.current = Date.now();
+
+      // Prevent mobile Safari/Chrome from stealing upward swipe for scroll or pull-to-refresh
+      attachTouchMoveBlocker();
 
       setIsRecording(true);
       setIsLocked(false);
@@ -182,16 +211,23 @@ export function useHoldToRecordVoice({
 
       void startVoiceNoteRecording({
         onTick: (sec) => {
-          if (gestureIdRef.current === gestureId && (isHoldingRef.current || isLockedRef.current)) {
+          if (
+            gestureIdRef.current === gestureId &&
+            !isCancelledRef.current &&
+            (isRecordingRef.current || isLockedRef.current)
+          ) {
             setRecordingSec(sec);
           }
         },
         onAutoComplete: (attachment, errMsg) => {
           if (gestureIdRef.current !== gestureId) return;
-          isHoldingRef.current = false;
+          isRecordingRef.current = false;
           isLockedRef.current = false;
+          isCancelledRef.current = false;
           activePointerIdRef.current = null;
           recorderRef.current = null;
+          removeTouchMoveBlocker();
+
           setIsRecording(false);
           setIsLocked(false);
           setRecordingSec(0);
@@ -210,7 +246,11 @@ export function useHoldToRecordVoice({
         .then((active) => {
           // If the user released or cancelled while getUserMedia / permission prompt was open,
           // stop all audio tracks immediately so recording never gets stuck.
-          if (gestureIdRef.current !== gestureId || (!isHoldingRef.current && !isLockedRef.current)) {
+          if (
+            gestureIdRef.current !== gestureId ||
+            isCancelledRef.current ||
+            (!isRecordingRef.current && !isLockedRef.current)
+          ) {
             active.cancel();
             return;
           }
@@ -218,10 +258,13 @@ export function useHoldToRecordVoice({
         })
         .catch((err: unknown) => {
           if (gestureIdRef.current !== gestureId) return;
-          isHoldingRef.current = false;
+          isRecordingRef.current = false;
           isLockedRef.current = false;
+          isCancelledRef.current = true;
           activePointerIdRef.current = null;
           recorderRef.current = null;
+          removeTouchMoveBlocker();
+
           setIsRecording(false);
           setIsLocked(false);
           setRecordingSec(0);
@@ -237,21 +280,21 @@ export function useHoldToRecordVoice({
           onErrorRef.current?.(msg);
         });
     },
-    [disabled, voiceSupported]
+    [attachTouchMoveBlocker, disabled, removeTouchMoveBlocker, voiceSupported]
   );
 
   const handlePointerMove = useCallback(
     (e: PointerEvent<HTMLButtonElement>) => {
-      if (!isHoldingRef.current || isLockedRef.current) return;
+      if (!isRecordingRef.current || isLockedRef.current || isCancelledRef.current) return;
       if (activePointerIdRef.current !== null && activePointerIdRef.current !== e.pointerId) {
         return;
       }
 
-      const deltaLeft = Math.max(0, startXRef.current - e.clientX);
       const deltaUp = Math.max(0, startYRef.current - e.clientY);
+      const deltaLeft = Math.max(0, startXRef.current - e.clientX);
 
-      // Slide UP >= 60px -> switch to hands-free Locked Recording mode
-      if (deltaUp >= SLIDE_LOCK_THRESHOLD_PX && deltaUp > deltaLeft) {
+      // Slide UP >= 50px -> immediately lock recording for hands-free capture
+      if (deltaUp >= SLIDE_LOCK_THRESHOLD_PX) {
         try {
           if (e.currentTarget.hasPointerCapture(e.pointerId)) {
             e.currentTarget.releasePointerCapture(e.pointerId);
@@ -259,17 +302,17 @@ export function useHoldToRecordVoice({
         } catch {
           // Ignore release errors
         }
-        isHoldingRef.current = false;
         isLockedRef.current = true;
         activePointerIdRef.current = null;
+        removeTouchMoveBlocker();
         setIsLocked(true);
         setDragLeftPx(0);
         setDragUpPx(0);
         return;
       }
 
-      // Slide LEFT >= 70px -> cancel and discard recording
-      if (deltaLeft >= SLIDE_CANCEL_THRESHOLD_PX && deltaLeft >= deltaUp) {
+      // Slide LEFT >= 70px (while not locked) -> cancel and discard recording
+      if (!isLockedRef.current && deltaLeft >= SLIDE_CANCEL_THRESHOLD_PX) {
         try {
           if (e.currentTarget.hasPointerCapture(e.pointerId)) {
             e.currentTarget.releasePointerCapture(e.pointerId);
@@ -281,7 +324,7 @@ export function useHoldToRecordVoice({
         return;
       }
 
-      if (deltaUp > deltaLeft) {
+      if (deltaUp >= deltaLeft) {
         setDragUpPx(deltaUp);
         setDragLeftPx(0);
       } else {
@@ -289,13 +332,14 @@ export function useHoldToRecordVoice({
         setDragUpPx(0);
       }
     },
-    [abortRecording]
+    [abortRecording, removeTouchMoveBlocker]
   );
 
   const handlePointerUp = useCallback(
     (e: PointerEvent<HTMLButtonElement>) => {
+      // If locked hands-free, DO NOT stop or send — wait for explicit Send or Trash tap
       if (isLockedRef.current) return;
-      if (!isHoldingRef.current) return;
+      if (!isRecordingRef.current || isCancelledRef.current) return;
       if (activePointerIdRef.current !== null && activePointerIdRef.current !== e.pointerId) {
         return;
       }
@@ -311,9 +355,11 @@ export function useHoldToRecordVoice({
       const heldMs = Date.now() - pressStartMsRef.current;
       const active = recorderRef.current;
 
-      isHoldingRef.current = false;
+      isRecordingRef.current = false;
       activePointerIdRef.current = null;
       recorderRef.current = null;
+      removeTouchMoveBlocker();
+
       setIsRecording(false);
       setRecordingSec(0);
       setDragLeftPx(0);
@@ -322,6 +368,7 @@ export function useHoldToRecordVoice({
       // Released before getUserMedia resolved (e.g. brief tap or first-time permission dialog)
       if (!active) {
         gestureIdRef.current += 1;
+        isCancelledRef.current = true;
         if (heldMs < MIN_HOLD_DURATION_MS) {
           showBriefHint('Hold to record');
         }
@@ -331,6 +378,7 @@ export function useHoldToRecordVoice({
       // Brief tap (< 0.5s): discard recording and show subtle hint
       if (heldMs < MIN_HOLD_DURATION_MS) {
         gestureIdRef.current += 1;
+        isCancelledRef.current = true;
         active.cancel();
         showBriefHint('Hold to record');
         return;
@@ -343,13 +391,13 @@ export function useHoldToRecordVoice({
         }
       });
     },
-    [showBriefHint]
+    [removeTouchMoveBlocker, showBriefHint]
   );
 
   const handlePointerCancel = useCallback(
     (e: PointerEvent<HTMLButtonElement>) => {
       if (isLockedRef.current) return;
-      if (!isHoldingRef.current) return;
+      if (!isRecordingRef.current || isCancelledRef.current) return;
       if (activePointerIdRef.current !== null && activePointerIdRef.current !== e.pointerId) {
         return;
       }

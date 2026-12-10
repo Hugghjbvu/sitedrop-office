@@ -58,7 +58,7 @@ export function saveUserProfile(profile: UserProfile): UserProfile {
 }
 
 /**
- * Generates a compact 96x96 center-cropped JPEG data URL strictly for the user's profile avatar
+ * Generates a crisp 400x400 center-cropped JPEG data URL strictly for the user's profile avatar
  * (never used on transferred files or photos, which remain 100% uncompressed).
  */
 export async function createAvatarDataUrl(file: File): Promise<string> {
@@ -71,7 +71,7 @@ export async function createAvatarDataUrl(file: File): Promise<string> {
       el.src = objectUrl;
     });
 
-    const size = 96;
+    const size = 400;
     const canvas = document.createElement('canvas');
     canvas.width = size;
     canvas.height = size;
@@ -84,11 +84,13 @@ export async function createAvatarDataUrl(file: File): Promise<string> {
 
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, size, size);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
 
-    let dataUrl = canvas.toDataURL('image/jpeg', 0.76);
+    let dataUrl = canvas.toDataURL('image/jpeg', 0.92);
     if (dataUrl.length > BLUEPRINT_LIMITS.SENDER_AVATAR_MAX_LENGTH) {
-      dataUrl = canvas.toDataURL('image/jpeg', 0.52);
+      dataUrl = canvas.toDataURL('image/jpeg', 0.85);
     }
     return sanitizeSenderAvatar(dataUrl);
   } finally {

@@ -89,7 +89,7 @@ export function FromOfficeDrawer({ open, items, onClose }: FromOfficeDrawerProps
       role="dialog"
       aria-modal="true"
       aria-label="Files from Office PC"
-      className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex justify-end"
+      className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex justify-end animate-backdrop-in"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           closeViewer();
@@ -97,7 +97,7 @@ export function FromOfficeDrawer({ open, items, onClose }: FromOfficeDrawerProps
         }
       }}
     >
-      <div className="w-full max-w-md bg-white h-full flex flex-col shadow-2xl">
+      <div className="w-full max-w-md bg-white h-full flex flex-col shadow-2xl animate-drawer-right">
         <div className="px-4 py-3.5 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
           <div className="inline-flex items-center gap-2">
             <Inbox className="w-4 h-4 text-amber-600 shrink-0" />

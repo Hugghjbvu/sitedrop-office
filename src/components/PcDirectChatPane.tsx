@@ -421,7 +421,7 @@ export function PcDirectChatPane({
       )}
 
       {/* Messages Canvas */}
-      <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3">
+      <div key={peerPc} className="flex-1 overflow-y-auto px-5 py-4 space-y-3 animate-tab-fade">
         {messages.length === 0 ? (
           <div className="h-full flex items-center justify-center">
             <div className="text-center space-y-2">
@@ -449,7 +449,7 @@ export function PcDirectChatPane({
             return (
               <div
                 key={msg.id}
-                className={`group flex ${isMine ? 'justify-end' : 'justify-start'}`}
+                className={`group flex animate-msg-in ${isMine ? 'justify-end' : 'justify-start'}`}
               >
                 <div
                   className={`max-w-[420px] rounded-2xl shadow-2xs overflow-hidden ${
@@ -669,7 +669,7 @@ export function PcDirectChatPane({
                     onClick={() => fileInputRef.current?.click()}
                     aria-label={`Attach files for ${peerPc}`}
                     title="Attach images or files (up to 50 MB)"
-                    className="w-11 h-11 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-50"
+                    className="w-11 h-11 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center shrink-0 transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-50"
                   >
                     <Paperclip className="w-[22px] h-[22px]" />
                   </button>
@@ -692,7 +692,7 @@ export function PcDirectChatPane({
                   disabled={sending}
                   aria-label="Send"
                   title="Send"
-                  className="w-12 h-12 rounded-full bg-slate-900 hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400 text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:cursor-not-allowed shadow-xs"
+                  className="w-12 h-12 rounded-full bg-slate-900 hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400 text-white flex items-center justify-center shrink-0 transition-all duration-150 active:scale-95 cursor-pointer disabled:cursor-not-allowed shadow-xs"
                 >
                   {sending ? (
                     <Loader2 className="w-[22px] h-[22px] animate-spin" />
@@ -702,29 +702,30 @@ export function PcDirectChatPane({
                 </button>
               ) : (
                 <div className="relative shrink-0">
-                  {recording && <VoiceLockHintBadge dragUpPx={dragUpPx} />}
-                  {voiceHintText && (
-                    <div
-                      role="status"
-                      className="absolute right-0 bottom-full mb-2 px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-medium whitespace-nowrap shadow-md pointer-events-none"
-                    >
-                      {voiceHintText}
-                    </div>
-                  )}
                   <button
+                    key="pc-mic-record-btn"
                     type="button"
                     disabled={sending || !voiceSupported}
                     {...micButtonHandlers}
                     aria-label="Hold to record voice note"
                     title="Hold to record, slide up to lock, slide left to cancel"
-                    className={`w-12 h-12 rounded-full flex items-center justify-center shrink-0 touch-none select-none transition-all cursor-pointer disabled:opacity-40 shadow-xs ${
+                    className={`w-12 h-12 rounded-full flex items-center justify-center shrink-0 touch-none select-none transition-all duration-150 cursor-pointer disabled:opacity-40 shadow-xs ${
                       recording
                         ? 'bg-red-600 text-white scale-110 ring-4 ring-red-500/25 shadow-md'
-                        : 'bg-slate-900 hover:bg-slate-800 text-white'
+                        : 'bg-slate-900 hover:bg-slate-800 active:scale-95 text-white'
                     }`}
                   >
                     <Mic className="w-[22px] h-[22px] pointer-events-none" />
                   </button>
+                  {recording && <VoiceLockHintBadge dragUpPx={dragUpPx} />}
+                  {voiceHintText && (
+                    <div
+                      role="status"
+                      className="absolute right-0 bottom-full mb-2 px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-medium whitespace-nowrap shadow-md pointer-events-none animate-pop-up"
+                    >
+                      {voiceHintText}
+                    </div>
+                  )}
                 </div>
               )}
             </>

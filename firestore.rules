@@ -96,7 +96,7 @@ service cloud.firestore {
         data.officeId == officeId &&
         data.senderRole is string && data.senderRole.size() >= 1 && data.senderRole.size() <= 40 &&
         data.senderName is string && data.senderName.size() >= 0 && data.senderName.size() <= 60 &&
-        (!('senderAvatar' in data) || (data.senderAvatar is string && data.senderAvatar.size() >= 0 && data.senderAvatar.size() <= 25000)) &&
+        (!('senderAvatar' in data) || (data.senderAvatar is string && data.senderAvatar.size() >= 0 && data.senderAvatar.size() <= 200000)) &&
         (!('senderDeviceId' in data) || (data.senderDeviceId is string && data.senderDeviceId.size() >= 0 && data.senderDeviceId.size() <= 128 && data.senderDeviceId.matches('^[a-zA-Z0-9_\\-]*$'))) &&
         data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180 &&
         data.fileExt is string && data.fileExt.size() >= 1 && data.fileExt.size() <= 12 && data.fileExt.matches('^[a-z0-9]+$') &&

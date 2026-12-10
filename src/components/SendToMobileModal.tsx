@@ -106,12 +106,12 @@ export function SendToMobileModal({ open, fromPc, onClose }: SendToMobileModalPr
       role="dialog"
       aria-modal="true"
       aria-label="Send file to mobile"
-      className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4 animate-backdrop-in"
       onClick={(e) => {
         if (e.target === e.currentTarget && !sending) onClose();
       }}
     >
-      <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xl">
+      <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xl animate-modal-in">
         <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3">
           <div className="inline-flex items-center gap-2">
             <Smartphone className="w-4 h-4 text-amber-600 shrink-0" />

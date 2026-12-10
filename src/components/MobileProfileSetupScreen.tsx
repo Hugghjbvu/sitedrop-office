@@ -1,12 +1,12 @@
-import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { ArrowRight, Camera, Trash2 } from 'lucide-react';
-import { createAvatarDataUrl } from '../lib/profileStore';
 import {
   BLUEPRINT_LIMITS,
   PRESET_SENDER_ROLES,
   type PresetSenderRole,
   type UserProfile,
 } from '../types';
+import { AvatarCropModal } from './AvatarCropModal';
 import { UserAvatar } from './UserAvatar';
 
 interface MobileProfileSetupScreenProps {
@@ -44,31 +44,42 @@ export function MobileProfileSetupScreen({
   );
   const [customRole, setCustomRole] = useState(initialRole.customRole);
   const [avatar, setAvatar] = useState(initialProfile.avatar);
-  const [busyAvatar, setBusyAvatar] = useState(false);
+  const [cropImageSrc, setCropImageSrc] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (cropImageSrc) {
+        URL.revokeObjectURL(cropImageSrc);
+      }
+    };
+  }, [cropImageSrc]);
 
   const effectiveRole =
     selectedPreset === 'Others' ? customRole.trim() || 'Others' : selectedPreset;
 
-  const handleAvatarChange = async (e: ChangeEvent<HTMLInputElement>) => {
+  const closeCropper = () => {
+    setCropImageSrc((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+  };
+
+  const handleAvatarChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (fileRef.current) fileRef.current.value = '';
     if (!file) return;
-    setErrorMsg(null);
-    setBusyAvatar(true);
-    try {
-      const dataUrl = await createAvatarDataUrl(file);
-      if (!dataUrl) {
-        setErrorMsg('Please choose a valid JPG, PNG, or WebP photo.');
-      } else {
-        setAvatar(dataUrl);
-      }
-    } catch {
-      setErrorMsg('Could not load that image. Please try another photo.');
-    } finally {
-      setBusyAvatar(false);
+    if (!file.type.startsWith('image/')) {
+      setErrorMsg('Please choose a valid JPG, PNG, or WebP photo.');
+      return;
     }
+    setErrorMsg(null);
+    const nextUrl = URL.createObjectURL(file);
+    setCropImageSrc((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return nextUrl;
+    });
   };
 
   const handleSubmit = (e: FormEvent) => {
@@ -95,7 +106,7 @@ export function MobileProfileSetupScreen({
         ref={fileRef}
         type="file"
         accept="image/*"
-        onChange={(e) => void handleAvatarChange(e)}
+        onChange={handleAvatarChange}
         className="sr-only"
       />
 
@@ -123,10 +134,9 @@ export function MobileProfileSetupScreen({
             <div className="flex flex-col items-center gap-2.5">
               <button
                 type="button"
-                disabled={busyAvatar}
                 onClick={() => fileRef.current?.click()}
                 aria-label="Upload profile photo"
-                className="relative group rounded-full cursor-pointer disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-orange-500"
+                className="relative group rounded-full cursor-pointer transition-all duration-150 active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-orange-500"
               >
                 <div className="md:scale-125 md:my-2 transition-transform group-hover:opacity-95">
                   <UserAvatar
@@ -205,7 +215,7 @@ export function MobileProfileSetupScreen({
                       key={preset}
                       type="button"
                       onClick={() => setSelectedPreset(preset)}
-                      className={`min-h-[44px] md:min-h-[54px] px-2.5 py-2 rounded-xl text-xs md:text-[13px] font-semibold border transition-colors cursor-pointer text-center leading-tight ${
+                      className={`min-h-[44px] md:min-h-[54px] px-2.5 py-2 rounded-xl text-xs md:text-[13px] font-semibold border transition-all duration-150 active:scale-95 cursor-pointer text-center leading-tight ${
                         active
                           ? 'bg-slate-900 border-slate-900 text-white shadow-xs'
                           : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100 hover:border-slate-300'
@@ -218,7 +228,7 @@ export function MobileProfileSetupScreen({
               </div>
 
               {selectedPreset === 'Others' && (
-                <div className="mt-3">
+                <div className="mt-3 animate-tab-fade">
                   <input
                     id="sitedrop-setup-custom-role"
                     type="text"
@@ -236,8 +246,8 @@ export function MobileProfileSetupScreen({
             {/* Continue CTA */}
             <button
               type="submit"
-              disabled={!name.trim() || busyAvatar}
-              className="w-full min-h-[48px] md:min-h-[52px] px-4 py-2.5 bg-orange-600 hover:bg-orange-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-sm font-semibold rounded-xl transition-colors inline-flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed shadow-xs"
+              disabled={!name.trim()}
+              className="w-full min-h-[48px] md:min-h-[52px] px-4 py-2.5 bg-orange-600 hover:bg-orange-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-sm font-semibold rounded-xl transition-all duration-150 active:scale-95 inline-flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed shadow-xs"
             >
               <span>Continue</span>
               <ArrowRight className="w-4 h-4 shrink-0" />
@@ -245,6 +255,16 @@ export function MobileProfileSetupScreen({
           </div>
         </section>
       </div>
+
+      <AvatarCropModal
+        open={cropImageSrc !== null}
+        imageSrc={cropImageSrc}
+        onCancel={closeCropper}
+        onSave={(croppedDataUrl) => {
+          setAvatar(croppedDataUrl);
+          closeCropper();
+        }}
+      />
     </form>
   );
 }

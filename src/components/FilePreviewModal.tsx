@@ -207,12 +207,12 @@ export function FilePreviewModal({
       role="dialog"
       aria-modal="true"
       aria-label={`Preview ${transfer.fileName}`}
-      className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6"
+      className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 animate-backdrop-in"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-5xl max-h-[92vh] bg-white border border-slate-200 rounded-2xl overflow-hidden flex flex-col">
+      <div className="w-full max-w-5xl max-h-[92vh] bg-white border border-slate-200 rounded-2xl overflow-hidden flex flex-col shadow-2xl animate-modal-in">
         {/* Header Bar */}
         <div className="px-4 sm:px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 bg-white">
           <div className="flex items-center gap-3 min-w-0 flex-1">

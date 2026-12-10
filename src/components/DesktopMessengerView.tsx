@@ -1097,7 +1097,7 @@ export function DesktopMessengerView({
               role="tab"
               aria-selected={sidebarTab === 'staff'}
               onClick={() => handleSelectSidebarTab('staff')}
-              className={`h-8 px-2.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+              className={`h-8 px-2.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-all duration-150 active:scale-95 cursor-pointer ${
                 sidebarTab === 'staff'
                   ? 'bg-white text-slate-900 shadow-2xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -1124,7 +1124,7 @@ export function DesktopMessengerView({
               role="tab"
               aria-selected={sidebarTab === 'office'}
               onClick={() => handleSelectSidebarTab('office')}
-              className={`h-8 px-2.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+              className={`h-8 px-2.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-all duration-150 active:scale-95 cursor-pointer ${
                 sidebarTab === 'office'
                   ? 'bg-white text-slate-900 shadow-2xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -1144,7 +1144,7 @@ export function DesktopMessengerView({
             <div
               role="group"
               aria-label="Quick filter"
-              className="grid grid-cols-4 gap-1 p-0.5 bg-slate-100 rounded-lg"
+              className="grid grid-cols-4 gap-1 p-0.5 bg-slate-100 rounded-lg animate-tab-fade"
             >
               {(
                 [
@@ -1160,7 +1160,7 @@ export function DesktopMessengerView({
                     key={tab.id}
                     type="button"
                     onClick={() => setQuickFilter(tab.id)}
-                    className={`py-1 px-1.5 rounded-md text-[11px] font-semibold transition-colors inline-flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer ${
+                    className={`py-1 px-1.5 rounded-md text-[11px] font-semibold transition-all duration-150 active:scale-95 inline-flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer ${
                       active
                         ? tab.id === 'urgent'
                           ? 'bg-red-600 text-white shadow-2xs'
@@ -1194,7 +1194,7 @@ export function DesktopMessengerView({
         </div>
 
         {/* Dedicated Sidebar Chat List (Staff Tab OR Office PCs Tab — never mixed) */}
-        <div className="flex-1 overflow-y-auto">
+        <div key={sidebarTab} className="flex-1 overflow-y-auto animate-tab-fade">
           {sidebarTab === 'office' ? (
             <div>
               <div className="px-3 py-2 border-b border-slate-100 flex items-center justify-between gap-2 bg-slate-50/60">
@@ -1517,7 +1517,7 @@ export function DesktopMessengerView({
         )}
 
         {/* Live Chat Bubbles Stream */}
-        <div className="flex-1 overflow-y-auto px-6 py-5 space-y-3">
+        <div key={selectedThreadKey} className="flex-1 overflow-y-auto px-6 py-5 space-y-3 animate-tab-fade">
           {chatFeed.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center px-6 py-12">
               <div className="w-10 h-10 rounded-2xl bg-white border border-slate-200/80 flex items-center justify-center mb-2">
@@ -1537,7 +1537,7 @@ export function DesktopMessengerView({
                 const isDeleting = busyId === ret.id;
 
                 return (
-                  <div key={entry.id} className="group/outgoing flex justify-end">
+                  <div key={entry.id} className="group/outgoing flex justify-end animate-msg-in">
                     <div className="max-w-[380px] bg-slate-900 text-white rounded-2xl rounded-br-sm px-3.5 py-2.5 shadow-xs space-y-2">
                       {isVoice && ret.fileUrl ? (
                         <VoiceNotePlayer
@@ -1611,7 +1611,7 @@ export function DesktopMessengerView({
               const isCopied = copiedId === item.id;
 
               return (
-                <div key={entry.id} className="space-y-1.5">
+                <div key={entry.id} className="space-y-1.5 animate-msg-in">
                   <div className="group/bubble flex items-start gap-2.5">
                     {!activeThread && (
                       <UserAvatar
@@ -2011,7 +2011,7 @@ export function DesktopMessengerView({
                       onClick={() => fileInputRef.current?.click()}
                       aria-label="Attach file to send to mobile"
                       title="Send file (PDF, Image, Excel, Word, PPTX) back to mobile"
-                      className="w-11 h-11 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-50"
+                      className="w-11 h-11 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center shrink-0 transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-50"
                     >
                       <Paperclip className="w-[22px] h-[22px]" />
                     </button>
@@ -2039,7 +2039,7 @@ export function DesktopMessengerView({
                     disabled={composerSending}
                     aria-label="Send"
                     title="Send"
-                    className="w-12 h-12 rounded-full bg-slate-900 hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400 text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:cursor-not-allowed shadow-xs"
+                    className="w-12 h-12 rounded-full bg-slate-900 hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400 text-white flex items-center justify-center shrink-0 transition-all duration-150 active:scale-95 cursor-pointer disabled:cursor-not-allowed shadow-xs"
                   >
                     {composerSending ? (
                       <Loader2 className="w-[22px] h-[22px] animate-spin" />
@@ -2049,29 +2049,30 @@ export function DesktopMessengerView({
                   </button>
                 ) : (
                   <div className="relative shrink-0">
-                    {officeRecording && <VoiceLockHintBadge dragUpPx={officeDragUpPx} />}
-                    {officeVoiceHint && (
-                      <div
-                        role="status"
-                        className="absolute right-0 bottom-full mb-2 px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-medium whitespace-nowrap shadow-md pointer-events-none"
-                      >
-                        {officeVoiceHint}
-                      </div>
-                    )}
                     <button
+                      key="office-mic-record-btn"
                       type="button"
                       disabled={composerSending || !officeVoiceSupported}
                       {...officeMicHandlers}
                       aria-label="Hold to record voice note"
                       title="Hold to record, slide up to lock, slide left to cancel"
-                      className={`w-12 h-12 rounded-full flex items-center justify-center shrink-0 touch-none select-none transition-all cursor-pointer disabled:opacity-40 shadow-xs ${
+                      className={`w-12 h-12 rounded-full flex items-center justify-center shrink-0 touch-none select-none transition-all duration-150 cursor-pointer disabled:opacity-40 shadow-xs ${
                         officeRecording
                           ? 'bg-red-600 text-white scale-110 ring-4 ring-red-500/25 shadow-md'
-                          : 'bg-slate-900 hover:bg-slate-800 text-white'
+                          : 'bg-slate-900 hover:bg-slate-800 active:scale-95 text-white'
                       }`}
                     >
                       <Mic className="w-[22px] h-[22px] pointer-events-none" />
                     </button>
+                    {officeRecording && <VoiceLockHintBadge dragUpPx={officeDragUpPx} />}
+                    {officeVoiceHint && (
+                      <div
+                        role="status"
+                        className="absolute right-0 bottom-full mb-2 px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-medium whitespace-nowrap shadow-md pointer-events-none animate-pop-up"
+                      >
+                        {officeVoiceHint}
+                      </div>
+                    )}
                   </div>
                 )}
               </>

@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Camera, Trash2, X } from 'lucide-react';
-import { createAvatarDataUrl } from '../lib/profileStore';
 import {
   BLUEPRINT_LIMITS,
   PRESET_SENDER_ROLES,
   type PresetSenderRole,
   type UserProfile,
 } from '../types';
+import { AvatarCropModal } from './AvatarCropModal';
 import { UserAvatar } from './UserAvatar';
 
 interface ProfileModalProps {
@@ -43,12 +43,26 @@ export function ProfileModal({ open, profile, onSave, onClose }: ProfileModalPro
   const [customRole, setCustomRole] = useState<string>(initialRole.customRole);
   const [name, setName] = useState<string>(profile.name);
   const [avatar, setAvatar] = useState<string>(profile.avatar);
-  const [busyAvatar, setBusyAvatar] = useState(false);
+  const [cropImageSrc, setCropImageSrc] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (!open) return;
+    return () => {
+      if (cropImageSrc) {
+        URL.revokeObjectURL(cropImageSrc);
+      }
+    };
+  }, [cropImageSrc]);
+
+  useEffect(() => {
+    if (!open) {
+      setCropImageSrc((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
+      return;
+    }
     const nextRole = splitRoleState(profile.role);
     setSelectedPreset(nextRole.selectedPreset);
     setCustomRole(nextRole.customRole);
@@ -60,35 +74,38 @@ export function ProfileModal({ open, profile, onSave, onClose }: ProfileModalPro
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !cropImageSrc) onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  }, [open, cropImageSrc, onClose]);
 
   if (!open) return null;
 
   const effectiveRole =
     selectedPreset === 'Others' ? customRole.trim() || 'Others' : selectedPreset;
 
-  const handleAvatarChange = async (e: ChangeEvent<HTMLInputElement>) => {
+  const closeCropper = () => {
+    setCropImageSrc((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+  };
+
+  const handleAvatarChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (fileRef.current) fileRef.current.value = '';
     if (!file) return;
-    setErrorMsg(null);
-    setBusyAvatar(true);
-    try {
-      const dataUrl = await createAvatarDataUrl(file);
-      if (!dataUrl) {
-        setErrorMsg('Please choose a valid JPG, PNG, or WebP image.');
-      } else {
-        setAvatar(dataUrl);
-      }
-    } catch {
-      setErrorMsg('Could not load that image. Please try another photo.');
-    } finally {
-      setBusyAvatar(false);
+    if (!file.type.startsWith('image/')) {
+      setErrorMsg('Please choose a valid JPG, PNG, or WebP image.');
+      return;
     }
+    setErrorMsg(null);
+    const nextUrl = URL.createObjectURL(file);
+    setCropImageSrc((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return nextUrl;
+    });
   };
 
   const handleSubmit = (e: FormEvent) => {
@@ -107,12 +124,12 @@ export function ProfileModal({ open, profile, onSave, onClose }: ProfileModalPro
       role="dialog"
       aria-modal="true"
       aria-label="Profile settings"
-      className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-backdrop-in"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget && !cropImageSrc) onClose();
       }}
     >
-      <div className="w-full sm:max-w-sm max-h-[92dvh] bg-white border-t sm:border border-slate-200 rounded-t-3xl sm:rounded-2xl overflow-hidden shadow-xl flex flex-col">
+      <div className="w-full sm:max-w-sm max-h-[92dvh] bg-white border-t sm:border border-slate-200 rounded-t-3xl sm:rounded-2xl overflow-hidden shadow-xl flex flex-col animate-sheet-in">
         <div className="sm:hidden flex justify-center pt-2.5 pb-1 shrink-0">
           <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
         </div>
@@ -122,7 +139,7 @@ export function ProfileModal({ open, profile, onSave, onClose }: ProfileModalPro
             type="button"
             onClick={onClose}
             aria-label="Close profile settings"
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-400 hover:text-slate-900 hover:bg-slate-100 rounded-full cursor-pointer"
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-400 hover:text-slate-900 hover:bg-slate-100 rounded-full transition-all duration-150 active:scale-95 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -144,10 +161,9 @@ export function ProfileModal({ open, profile, onSave, onClose }: ProfileModalPro
               <UserAvatar name={name} role={effectiveRole} avatarUrl={avatar} size="lg" />
               <button
                 type="button"
-                disabled={busyAvatar}
                 onClick={() => fileRef.current?.click()}
                 aria-label="Upload profile photo"
-                className="absolute -bottom-1 -right-1 w-8 h-8 rounded-full bg-orange-600 hover:bg-orange-700 text-white border-2 border-white flex items-center justify-center shadow-sm cursor-pointer disabled:opacity-60"
+                className="absolute -bottom-1 -right-1 w-8 h-8 rounded-full bg-orange-600 hover:bg-orange-700 text-white border-2 border-white flex items-center justify-center shadow-sm transition-all duration-150 active:scale-95 cursor-pointer"
               >
                 <Camera className="w-3.5 h-3.5" />
               </button>
@@ -156,23 +172,22 @@ export function ProfileModal({ open, profile, onSave, onClose }: ProfileModalPro
               ref={fileRef}
               type="file"
               accept="image/*"
-              onChange={(e) => void handleAvatarChange(e)}
+              onChange={handleAvatarChange}
               className="sr-only"
             />
             <div className="flex items-center gap-3 text-xs">
               <button
                 type="button"
-                disabled={busyAvatar}
                 onClick={() => fileRef.current?.click()}
-                className="font-semibold text-orange-700 hover:text-orange-800 cursor-pointer"
+                className="font-semibold text-orange-700 hover:text-orange-800 transition-all duration-150 active:scale-95 cursor-pointer"
               >
-                {busyAvatar ? 'Processing...' : avatar ? 'Change photo' : 'Upload photo'}
+                {avatar ? 'Change photo' : 'Upload photo'}
               </button>
               {avatar && (
                 <button
                   type="button"
                   onClick={() => setAvatar('')}
-                  className="inline-flex items-center gap-1 font-medium text-slate-500 hover:text-red-600 cursor-pointer"
+                  className="inline-flex items-center gap-1 font-medium text-slate-500 hover:text-red-600 transition-all duration-150 active:scale-95 cursor-pointer"
                 >
                   <Trash2 className="w-3 h-3" />
                   <span>Remove</span>
@@ -217,7 +232,7 @@ export function ProfileModal({ open, profile, onSave, onClose }: ProfileModalPro
                     key={preset}
                     type="button"
                     onClick={() => setSelectedPreset(preset)}
-                    className={`min-h-[42px] px-2 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer text-center leading-tight ${
+                    className={`min-h-[42px] px-2 py-2 rounded-xl text-xs font-semibold border transition-all duration-150 active:scale-95 cursor-pointer text-center leading-tight ${
                       active
                         ? 'bg-slate-900 border-slate-900 text-white'
                         : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
@@ -230,7 +245,7 @@ export function ProfileModal({ open, profile, onSave, onClose }: ProfileModalPro
             </div>
 
             {selectedPreset === 'Others' && (
-              <div className="mt-2.5">
+              <div className="mt-2.5 animate-tab-fade">
                 <label
                   htmlFor="sitedrop-profile-custom-role"
                   className="block text-[11px] font-semibold text-slate-600 mb-1"
@@ -252,13 +267,23 @@ export function ProfileModal({ open, profile, onSave, onClose }: ProfileModalPro
 
           <button
             type="submit"
-            disabled={!name.trim() || busyAvatar}
-            className="w-full min-h-[46px] px-4 py-2.5 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 text-white text-sm font-semibold rounded-xl transition-colors cursor-pointer disabled:cursor-not-allowed"
+            disabled={!name.trim()}
+            className="w-full min-h-[46px] px-4 py-2.5 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 text-white text-sm font-semibold rounded-xl transition-all duration-150 active:scale-95 cursor-pointer disabled:cursor-not-allowed"
           >
             Save Profile
           </button>
         </form>
       </div>
+
+      <AvatarCropModal
+        open={cropImageSrc !== null}
+        imageSrc={cropImageSrc}
+        onCancel={closeCropper}
+        onSave={(croppedDataUrl) => {
+          setAvatar(croppedDataUrl);
+          closeCropper();
+        }}
+      />
     </div>
   );
 }

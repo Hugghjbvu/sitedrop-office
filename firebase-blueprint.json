@@ -86,8 +86,8 @@
         "senderAvatar": {
           "type": "string",
           "minLength": 0,
-          "maxLength": 25000,
-          "description": "Optional compact 96x96 profile picture data URL for chat avatars."
+          "maxLength": 200000,
+          "description": "Optional crisp 400x400 profile picture data URL for chat avatars."
         },
         "senderDeviceId": {
           "type": "string",

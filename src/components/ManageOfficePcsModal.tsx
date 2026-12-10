@@ -138,13 +138,13 @@ export function ManageOfficePcsModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="sitedrop-manage-pcs-title"
-      className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[1px] flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[1px] flex items-center justify-center p-4 animate-backdrop-in"
       onClick={() => {
         if (!isBusy) onClose();
       }}
     >
       <div
-        className="w-full max-w-[440px] bg-white rounded-2xl border border-slate-200 shadow-xl overflow-hidden flex flex-col max-h-[85dvh]"
+        className="w-full max-w-[440px] bg-white rounded-2xl border border-slate-200 shadow-xl overflow-hidden flex flex-col max-h-[85dvh] animate-modal-in"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -193,7 +193,7 @@ export function ManageOfficePcsModal({
           <button
             type="submit"
             disabled={isBusy || !newPcName.trim()}
-            className="h-9 px-3.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:cursor-not-allowed"
+            className="h-9 px-3.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all duration-150 active:scale-95 cursor-pointer disabled:cursor-not-allowed"
           >
             {adding ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />

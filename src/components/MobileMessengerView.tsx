@@ -1221,7 +1221,7 @@ export function MobileMessengerView({
                 wifiStatus === 'connected' ? 'Direct Wi-Fi' : 'Cloud'
               })`}
               title={wifiStatus === 'connected' ? 'Direct Wi-Fi Connected' : 'Cloud Mode'}
-              className="h-9 px-3 rounded-full bg-slate-100 hover:bg-slate-200/80 active:bg-slate-200 border border-slate-200/90 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+              className="h-9 px-3 rounded-full bg-slate-100 hover:bg-slate-200/80 active:bg-slate-200 border border-slate-200/90 transition-all duration-150 active:scale-95 inline-flex items-center gap-1.5 cursor-pointer"
             >
               <span
                 aria-hidden="true"
@@ -1232,13 +1232,17 @@ export function MobileMessengerView({
               <span className="text-[13px] font-semibold text-slate-800 leading-none whitespace-nowrap">
                 {targetPc}
               </span>
-              <ChevronDown className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              <ChevronDown
+                className={`w-3.5 h-3.5 text-slate-500 shrink-0 transition-transform duration-150 ${
+                  pcMenuOpen ? 'rotate-180' : ''
+                }`}
+              />
             </button>
 
             {pcMenuOpen && (
               <div
                 role="menu"
-                className="absolute right-0 top-full mt-1.5 w-52 bg-white border border-slate-200 rounded-xl shadow-lg py-1 z-40"
+                className="absolute right-0 top-full mt-1.5 w-52 bg-white border border-slate-200 rounded-xl shadow-lg py-1 z-40 animate-dropdown-in"
               >
                 <div className="px-3 py-1.5 border-b border-slate-100 flex items-center justify-between gap-2">
                   <span className="text-[11px] font-semibold text-slate-400">Send To PC</span>
@@ -1350,7 +1354,7 @@ export function MobileMessengerView({
               return (
                 <div
                   key={entry.id}
-                  className="group flex items-end gap-2 max-w-[88%] md:max-w-[460px]"
+                  className="group flex items-end gap-2 max-w-[88%] md:max-w-[460px] animate-msg-in"
                 >
                   <UserAvatar name={ret.fromPc} role="Office" size="xs" />
                   <div className="bg-white border border-slate-200/90 text-slate-900 rounded-2xl rounded-bl-sm px-3 py-2.5 shadow-2xs space-y-2 min-w-0">
@@ -1447,7 +1451,7 @@ export function MobileMessengerView({
             const isDone = entry.status === 'done';
 
             return (
-              <div key={entry.id} className="space-y-1.5">
+              <div key={entry.id} className="space-y-1.5 animate-msg-in">
                 <div className="group flex justify-end">
                   <div
                     className={`max-w-[85%] md:max-w-[460px] rounded-2xl rounded-br-sm px-3 py-2.5 shadow-2xs space-y-2 ${
@@ -1671,7 +1675,7 @@ export function MobileMessengerView({
                   type="button"
                   disabled={submitting}
                   onClick={() => setTaskTag(tag)}
-                  className={`px-2.5 py-1 min-h-[30px] rounded-md text-xs font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer ${
+                  className={`px-2.5 py-1 min-h-[30px] rounded-md text-xs font-semibold inline-flex items-center gap-1 transition-all duration-150 active:scale-95 whitespace-nowrap cursor-pointer ${
                     active
                       ? 'bg-white text-slate-900 shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -1689,7 +1693,7 @@ export function MobileMessengerView({
             disabled={submitting}
             aria-pressed={urgent}
             onClick={() => setUrgent((v) => !v)}
-            className={`px-2.5 py-1 min-h-[30px] rounded-lg text-xs font-semibold border inline-flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer ${
+            className={`px-2.5 py-1 min-h-[30px] rounded-lg text-xs font-semibold border inline-flex items-center gap-1 transition-all duration-150 active:scale-95 whitespace-nowrap cursor-pointer ${
               urgent
                 ? 'bg-red-600 border-red-600 text-white'
                 : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
@@ -1746,7 +1750,7 @@ export function MobileMessengerView({
                     onClick={() => docInputRef.current?.click()}
                     aria-label="Attach documents (PDF, Excel, Word, PowerPoint)"
                     title="Documents (PDF, Excel, Word, PPTX)"
-                    className="w-[42px] h-[42px] sm:w-11 sm:h-11 rounded-full flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition-colors shrink-0 cursor-pointer disabled:opacity-40"
+                    className="w-[42px] h-[42px] sm:w-11 sm:h-11 rounded-full flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition-all duration-150 active:scale-95 shrink-0 cursor-pointer disabled:opacity-40"
                   >
                     <Paperclip className="w-[22px] h-[22px]" />
                   </button>
@@ -1756,7 +1760,7 @@ export function MobileMessengerView({
                     onClick={() => galleryInputRef.current?.click()}
                     aria-label="Choose photos from gallery"
                     title="Photos / Gallery"
-                    className="w-[42px] h-[42px] sm:w-11 sm:h-11 rounded-full flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition-colors shrink-0 cursor-pointer disabled:opacity-40"
+                    className="w-[42px] h-[42px] sm:w-11 sm:h-11 rounded-full flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition-all duration-150 active:scale-95 shrink-0 cursor-pointer disabled:opacity-40"
                   >
                     <ImageIcon className="w-[22px] h-[22px]" />
                   </button>
@@ -1766,7 +1770,7 @@ export function MobileMessengerView({
                     onClick={() => cameraInputRef.current?.click()}
                     aria-label="Take a photo with camera"
                     title="Camera"
-                    className="md:hidden w-[42px] h-[42px] sm:w-11 sm:h-11 rounded-full flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition-colors shrink-0 cursor-pointer disabled:opacity-40"
+                    className="md:hidden w-[42px] h-[42px] sm:w-11 sm:h-11 rounded-full flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition-all duration-150 active:scale-95 shrink-0 cursor-pointer disabled:opacity-40"
                   >
                     <Camera className="w-[22px] h-[22px]" />
                   </button>
@@ -1789,7 +1793,7 @@ export function MobileMessengerView({
                   type="submit"
                   disabled={submitting}
                   aria-label="Send"
-                  className="w-12 h-12 rounded-full bg-orange-600 hover:bg-orange-700 disabled:bg-slate-300 text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:cursor-not-allowed shadow-xs"
+                  className="w-12 h-12 rounded-full bg-orange-600 hover:bg-orange-700 disabled:bg-slate-300 text-white flex items-center justify-center shrink-0 transition-all duration-150 active:scale-95 cursor-pointer disabled:cursor-not-allowed shadow-xs"
                 >
                   {submitting ? (
                     <Loader2 className="w-[22px] h-[22px] animate-spin" />
@@ -1799,29 +1803,30 @@ export function MobileMessengerView({
                 </button>
               ) : (
                 <div className="relative shrink-0">
-                  {recording && <VoiceLockHintBadge dragUpPx={dragUpPx} />}
-                  {voiceHintText && (
-                    <div
-                      role="status"
-                      className="absolute right-0 bottom-full mb-2 px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-medium whitespace-nowrap shadow-md pointer-events-none"
-                    >
-                      {voiceHintText}
-                    </div>
-                  )}
                   <button
+                    key="staff-mic-record-btn"
                     type="button"
                     disabled={submitting || !voiceSupported}
                     {...micButtonHandlers}
                     aria-label="Hold to record voice note"
                     title="Hold to record, slide up to lock, slide left to cancel"
-                    className={`w-12 h-12 rounded-full flex items-center justify-center shrink-0 touch-none select-none transition-all cursor-pointer disabled:opacity-40 shadow-xs ${
+                    className={`w-12 h-12 rounded-full flex items-center justify-center shrink-0 touch-none select-none transition-all duration-150 cursor-pointer disabled:opacity-40 shadow-xs ${
                       recording
                         ? 'bg-red-600 text-white scale-110 ring-4 ring-red-500/25 shadow-md'
-                        : 'bg-slate-900 hover:bg-slate-800 text-white'
+                        : 'bg-slate-900 hover:bg-slate-800 active:scale-95 text-white'
                     }`}
                   >
                     <Mic className="w-[22px] h-[22px] pointer-events-none" />
                   </button>
+                  {recording && <VoiceLockHintBadge dragUpPx={dragUpPx} />}
+                  {voiceHintText && (
+                    <div
+                      role="status"
+                      className="absolute right-0 bottom-full mb-2 px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-medium whitespace-nowrap shadow-md pointer-events-none animate-pop-up"
+                    >
+                      {voiceHintText}
+                    </div>
+                  )}
                 </div>
               )}
             </>
@@ -1868,7 +1873,7 @@ export function MobileMessengerView({
           role="dialog"
           aria-modal="true"
           aria-label={imageViewer.name}
-          className="fixed inset-0 z-50 bg-slate-950/85 flex flex-col"
+          className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-xs flex flex-col animate-backdrop-in"
           onClick={(e) => {
             if (e.target === e.currentTarget) closeViewer();
           }}
@@ -1879,7 +1884,7 @@ export function MobileMessengerView({
               type="button"
               onClick={closeViewer}
               aria-label="Close preview"
-              className="w-10 h-10 rounded-full hover:bg-white/10 flex items-center justify-center cursor-pointer shrink-0"
+              className="w-10 h-10 rounded-full hover:bg-white/10 flex items-center justify-center transition-all duration-150 active:scale-95 cursor-pointer shrink-0"
             >
               <X className="w-5 h-5" />
             </button>
@@ -1889,13 +1894,13 @@ export function MobileMessengerView({
               <iframe
                 src={imageViewer.url}
                 title={imageViewer.name}
-                className="w-full h-full bg-white rounded-xl border-0"
+                className="w-full h-full bg-white rounded-xl border-0 animate-modal-in"
               />
             ) : (
               <img
                 src={imageViewer.url}
                 alt={imageViewer.name}
-                className="max-w-full max-h-full object-contain rounded-xl"
+                className="max-w-full max-h-full object-contain rounded-xl animate-modal-in"
               />
             )}
           </div>
