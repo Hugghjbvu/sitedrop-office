@@ -31,12 +31,14 @@ import {
   syncLocalWifiReceiptStatus,
 } from './lib/officeStore';
 import {
+  getDesktopNotificationPermission,
   loadPcAlertsEnabled,
   notifyIncomingTransfer,
   playNotificationChime,
   requestDesktopNotificationPermission,
   savePcAlertsEnabled,
   unlockAlertAudio,
+  type DesktopNotificationPermission,
 } from './lib/pcAlerts';
 import { isValidStorageFileUrl, sanitizeStoragePath } from './lib/supabaseStorage';
 import {
@@ -113,6 +115,9 @@ function SiteDropWorkspace() {
   const [alertsEnabled, setAlertsEnabled] = useState<boolean>(() =>
     typeof window === 'undefined' ? true : loadPcAlertsEnabled()
   );
+  const [notificationPermission, setNotificationPermission] =
+    useState<DesktopNotificationPermission>(() => getDesktopNotificationPermission());
+  const [blockedHintDismissed, setBlockedHintDismissed] = useState(false);
 
   // PC -> Mobile reverse files & messages (shared live across Desktop & Mobile)
   const [officeReturns, setOfficeReturns] = useState<OfficeReturn[]>([]);
@@ -151,13 +156,29 @@ function SiteDropWorkspace() {
     alertsEnabledRef.current = alertsEnabled;
   }, [alertsEnabled]);
 
-  // Unlock Web Audio context on first desktop interaction so incoming chimes play cleanly
+  // Unlock Web Audio context on first desktop interaction & keep Notification permission in sync
   useEffect(() => {
-    if (!isDesktop || !alertsEnabled) return;
+    if (!isDesktop) return;
+    const syncPermission = () => {
+      if (document.visibilityState === 'visible') {
+        const latest = getDesktopNotificationPermission();
+        setNotificationPermission(latest);
+        if (latest !== 'denied') setBlockedHintDismissed(false);
+      }
+    };
+    document.addEventListener('visibilitychange', syncPermission);
+
+    if (!alertsEnabled) {
+      return () => {
+        document.removeEventListener('visibilitychange', syncPermission);
+      };
+    }
+
     const unlock = () => unlockAlertAudio();
     window.addEventListener('pointerdown', unlock, { passive: true, once: true });
     window.addEventListener('keydown', unlock, { passive: true, once: true });
     return () => {
+      document.removeEventListener('visibilitychange', syncPermission);
       window.removeEventListener('pointerdown', unlock);
       window.removeEventListener('keydown', unlock);
     };
@@ -498,7 +519,21 @@ function SiteDropWorkspace() {
     }
   }, [autoSaveTarget, transfers]);
 
-  const handleToggleAlerts = useCallback(() => {
+  const handleToggleAlerts = useCallback(async () => {
+    const currentPerm = getDesktopNotificationPermission();
+    setNotificationPermission(currentPerm);
+
+    // If alerts are ON but browser notification permission hasn't been requested yet,
+    // clicking the Bell explicitly triggers the browser Allow prompt instead of muting.
+    if (alertsEnabled && currentPerm === 'default') {
+      unlockAlertAudio();
+      playNotificationChime(false);
+      const nextPerm = await requestDesktopNotificationPermission();
+      setNotificationPermission(nextPerm);
+      if (nextPerm === 'denied') setBlockedHintDismissed(false);
+      return;
+    }
+
     if (alertsEnabled) {
       setAlertsEnabled(false);
       savePcAlertsEnabled(false);
@@ -507,9 +542,11 @@ function SiteDropWorkspace() {
 
     setAlertsEnabled(true);
     savePcAlertsEnabled(true);
+    setBlockedHintDismissed(false);
     unlockAlertAudio();
-    void requestDesktopNotificationPermission();
     playNotificationChime(false);
+    const nextPerm = await requestDesktopNotificationPermission();
+    setNotificationPermission(nextPerm);
   }, [alertsEnabled]);
 
   const previewTransfer = useMemo(
@@ -625,7 +662,12 @@ function SiteDropWorkspace() {
         autoSaveFolderName={autoSaveTarget?.rootName ?? null}
         onToggleAutoSave={() => void handleToggleAutoSave()}
         alertsEnabled={alertsEnabled}
-        onToggleAlerts={handleToggleAlerts}
+        notificationPermission={notificationPermission}
+        showNotificationsBlockedHint={
+          alertsEnabled && notificationPermission === 'denied' && !blockedHintDismissed
+        }
+        onDismissNotificationsBlockedHint={() => setBlockedHintDismissed(true)}
+        onToggleAlerts={() => void handleToggleAlerts()}
         transfers={transfers}
         officeReturns={officeReturns}
         savedTransferIds={savedTransferIds}

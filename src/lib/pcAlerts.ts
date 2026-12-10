@@ -121,7 +121,16 @@ export function playNotificationChime(urgent = false): void {
   }
 }
 
-export async function requestDesktopNotificationPermission(): Promise<NotificationPermission | 'unsupported'> {
+export type DesktopNotificationPermission = NotificationPermission | 'unsupported';
+
+export function getDesktopNotificationPermission(): DesktopNotificationPermission {
+  if (typeof window === 'undefined' || !('Notification' in window)) {
+    return 'unsupported';
+  }
+  return Notification.permission;
+}
+
+export async function requestDesktopNotificationPermission(): Promise<DesktopNotificationPermission> {
   if (typeof window === 'undefined' || !('Notification' in window)) {
     return 'unsupported';
   }
@@ -148,17 +157,8 @@ export function showDesktopTransferNotification(
 
   const isText = isTextOnlyTransfer(transfer);
   const isVoice = isVoiceOnlyTransfer(transfer);
-  const title = isVoice
-    ? urgent
-      ? `URGENT Voice Note from ${senderLabel}`
-      : `SiteDrop Voice Note from ${senderLabel}`
-    : isText
-      ? urgent
-        ? `URGENT Message from ${senderLabel}`
-        : `SiteDrop Message from ${senderLabel}`
-      : urgent
-        ? `URGENT · ${transfer.taskTag} from ${senderLabel}`
-        : `SiteDrop · ${transfer.taskTag} from ${senderLabel}`;
+  const prefix = urgent ? `URGENT · ${transfer.taskTag}` : `SiteDrop · ${transfer.taskTag}`;
+  const title = `${prefix} — ${senderLabel}`;
 
   const bodyLines = isVoice
     ? [`Voice Note (${formatVoiceDuration(transfer.voiceNoteDurationSec ?? 0)})`]
@@ -166,24 +166,69 @@ export function showDesktopTransferNotification(
       ? [transfer.note.trim() || transfer.fileName]
       : [transfer.fileName];
   if (!isText && transfer.note.trim()) {
-    bodyLines.push(`Note: ${transfer.note.trim()}`);
+    bodyLines.push(transfer.note.trim());
   }
 
-  try {
-    const notification = new Notification(title, {
-      body: bodyLines.join('\n'),
-      icon: './icon-192.png',
-      tag: `sitedrop_${transfer.id}`,
-      requireInteraction: urgent,
-    });
+  const iconUrl = new URL('./icon-192.png', window.location.href).href;
+  const options: NotificationOptions = {
+    body: bodyLines.join('\n'),
+    icon: iconUrl,
+    badge: iconUrl,
+    tag: `sitedrop_${transfer.id}`,
+    requireInteraction: urgent,
+    silent: false,
+    data: {
+      transferId: transfer.id,
+      url: window.location.href,
+    },
+  };
 
-    notification.onclick = () => {
-      window.focus();
-      notification.close();
-    };
-  } catch {
-    // Some browsers restrict constructor Notification when SW-only notifications are enforced
+  const fallbackToWindowNotification = () => {
+    try {
+      const notification = new Notification(title, options);
+      notification.onclick = () => {
+        window.focus();
+        notification.close();
+      };
+    } catch {
+      // Some browsers restrict constructor Notification when SW-only notifications are enforced
+    }
+  };
+
+  if ('serviceWorker' in navigator) {
+    if (navigator.serviceWorker.controller) {
+      void navigator.serviceWorker.ready
+        .then((reg) => {
+          if (typeof reg.showNotification === 'function') {
+            return reg.showNotification(title, options);
+          }
+          fallbackToWindowNotification();
+        })
+        .catch(() => {
+          fallbackToWindowNotification();
+        });
+      return;
+    }
+
+    if (typeof navigator.serviceWorker.getRegistration === 'function') {
+      void navigator.serviceWorker
+        .getRegistration()
+        .then((reg) => {
+          if (reg && reg.active && typeof reg.showNotification === 'function') {
+            return navigator.serviceWorker.ready.then((readyReg) =>
+              readyReg.showNotification(title, options)
+            );
+          }
+          fallbackToWindowNotification();
+        })
+        .catch(() => {
+          fallbackToWindowNotification();
+        });
+      return;
+    }
   }
+
+  fallbackToWindowNotification();
 }
 
 export function notifyIncomingTransfer(transfer: FileTransfer): void {

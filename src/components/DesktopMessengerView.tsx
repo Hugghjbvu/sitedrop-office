@@ -29,7 +29,10 @@ import {
   sendOfficeReturnFile,
   sendOfficeReturnTextMessage,
 } from '../lib/officeStore';
-import { isUrgentTransfer } from '../lib/pcAlerts';
+import {
+  isUrgentTransfer,
+  type DesktopNotificationPermission,
+} from '../lib/pcAlerts';
 import {
   FILE_INPUT_ACCEPT,
   formatFileSize,
@@ -88,6 +91,9 @@ interface DesktopMessengerViewProps {
   autoSaveFolderName: string | null;
   onToggleAutoSave: () => void;
   alertsEnabled: boolean;
+  notificationPermission: DesktopNotificationPermission;
+  showNotificationsBlockedHint: boolean;
+  onDismissNotificationsBlockedHint: () => void;
   onToggleAlerts: () => void;
   transfers: FileTransfer[];
   officeReturns: OfficeReturn[];
@@ -157,6 +163,9 @@ export function DesktopMessengerView({
   autoSaveFolderName,
   onToggleAutoSave,
   alertsEnabled,
+  notificationPermission,
+  showNotificationsBlockedHint,
+  onDismissNotificationsBlockedHint,
   onToggleAlerts,
   transfers,
   officeReturns,
@@ -727,24 +736,59 @@ export function DesktopMessengerView({
                 type="button"
                 onClick={onToggleAlerts}
                 aria-pressed={alertsEnabled}
-                aria-label={alertsEnabled ? 'Mute sound alerts' : 'Enable sound alerts'}
+                aria-label={
+                  alertsEnabled && notificationPermission === 'default'
+                    ? 'Enable desktop popup notifications'
+                    : alertsEnabled
+                      ? 'Mute sound and desktop alerts'
+                      : 'Enable sound and desktop alerts'
+                }
                 title={
                   alertsEnabled
-                    ? 'Sound & Desktop Alerts: ON (click to mute)'
-                    : 'Sound & Desktop Alerts: OFF (click to enable)'
+                    ? notificationPermission === 'default'
+                      ? 'Sound ON · Click to allow Windows desktop popups'
+                      : notificationPermission === 'denied'
+                        ? 'Sound ON · Desktop popups blocked in browser settings (click to mute)'
+                        : 'Sound & Windows Desktop Alerts: ON (click to mute)'
+                    : 'Alerts OFF (click to enable sound & Windows desktop popups)'
                 }
-                className={`w-8 h-8 rounded-lg border flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
+                className={`relative w-8 h-8 rounded-lg border flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
                   alertsEnabled
                     ? 'bg-orange-50 border-orange-300 text-orange-700 hover:bg-orange-100'
                     : 'bg-white border-slate-200 text-slate-400 hover:text-slate-700 hover:bg-slate-50'
                 }`}
               >
                 {alertsEnabled ? <Bell className="w-4 h-4" /> : <BellOff className="w-4 h-4" />}
+                {alertsEnabled && notificationPermission === 'default' && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-orange-600 ring-2 ring-white"
+                  />
+                )}
               </button>
 
               <PWAInstallButton />
             </div>
           </div>
+
+          {showNotificationsBlockedHint && (
+            <div
+              role="status"
+              className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-200/80 text-[11px] text-amber-900"
+            >
+              <span className="truncate">
+                Popups blocked — allow notifications in browser site settings.
+              </span>
+              <button
+                type="button"
+                onClick={onDismissNotificationsBlockedHint}
+                aria-label="Dismiss notification hint"
+                className="text-amber-600 hover:text-amber-950 shrink-0 cursor-pointer"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          )}
 
           {/* Sidebar Row 2: Receiving PC selector + Search + subtle All Inbox toggle */}
           <div className="flex items-center gap-1.5">
