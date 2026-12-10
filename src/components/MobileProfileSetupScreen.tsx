@@ -102,23 +102,23 @@ export function MobileProfileSetupScreen({
       {/* Full-Screen 2-Column Split on Desktop (>= 768px), Compact Single Column on Mobile (< 768px) */}
       <div className="min-h-full md:h-full w-full px-4 py-6 pb-[calc(24px+env(safe-area-inset-bottom))] md:p-0 flex flex-col justify-center md:grid md:grid-cols-2">
         {/* LEFT HALF: Deep Navy Panel on Desktop, Top Card Section on Mobile */}
-        <section className="w-full max-w-[400px] md:max-w-none mx-auto bg-white md:bg-[#0F172A] border border-b-0 md:border-0 border-slate-200/90 rounded-t-2xl md:rounded-none px-5 pt-6 pb-5 md:px-12 md:py-10 flex flex-col items-center justify-center">
-          <div className="w-full max-w-[340px] flex flex-col items-center gap-6 md:gap-8">
-            {/* Logo & Title */}
-            <div className="flex items-center gap-3">
-              <img
-                src="./icon.svg"
-                alt="Site Drop"
-                width={40}
-                height={40}
-                draggable={false}
-                className="w-10 h-10 md:w-11 md:h-11 rounded-[10px] shrink-0 select-none shadow-sm"
-              />
-              <h1 className="font-display text-xl md:text-2xl font-bold tracking-[-0.02em] text-slate-900 md:text-white whitespace-nowrap">
-                Site Drop
-              </h1>
-            </div>
+        <section className="relative w-full max-w-[400px] md:max-w-none mx-auto bg-white md:bg-[#0F172A] border border-b-0 md:border-0 border-slate-200/90 rounded-t-2xl md:rounded-none px-5 pt-5 pb-5 md:px-12 md:py-10 flex flex-col items-center justify-center">
+          {/* Logo & Title pinned top-left */}
+          <div className="self-start mb-5 md:mb-0 md:absolute md:top-6 md:left-7 flex items-center gap-3">
+            <img
+              src="./icon.svg"
+              alt="Site Drop"
+              width={40}
+              height={40}
+              draggable={false}
+              className="w-10 h-10 md:w-11 md:h-11 rounded-[10px] shrink-0 select-none shadow-sm"
+            />
+            <h1 className="font-display text-xl md:text-2xl font-bold tracking-[-0.02em] text-slate-900 md:text-white whitespace-nowrap">
+              Site Drop
+            </h1>
+          </div>
 
+          <div className="w-full max-w-[340px] flex flex-col items-center gap-6 md:gap-8">
             {/* Large Tap-to-Upload Profile Photo Circle */}
             <div className="flex flex-col items-center gap-2.5">
               <button

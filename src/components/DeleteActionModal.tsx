@@ -16,7 +16,6 @@ export function DeleteActionModal({
   open,
   mode,
   title,
-  subtitle,
   busy = false,
   onDeleteForMe,
   onDeleteForEveryone,
@@ -36,14 +35,6 @@ export function DeleteActionModal({
   if (!open) return null;
 
   const forMeLabel = mode === 'chat' ? 'Clear for Me' : 'Delete for Me';
-  const forMeDesc =
-    mode === 'chat'
-      ? 'Hides messages on this device only'
-      : 'Hides this message on this device only';
-  const forEveryoneDesc =
-    mode === 'chat'
-      ? 'Deletes all messages and files for everyone'
-      : 'Removes this message and file for everyone';
 
   return (
     <div
@@ -56,63 +47,46 @@ export function DeleteActionModal({
       }}
     >
       <div
-        className="w-full max-w-[340px] bg-white rounded-2xl border border-slate-200 shadow-xl p-5 space-y-4"
+        className="w-full max-w-[280px] bg-white rounded-2xl border border-slate-200 shadow-xl p-4 space-y-3"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="space-y-1">
-          <h2
-            id="sitedrop-delete-action-title"
-            className="font-display text-[15px] font-bold text-slate-900 leading-snug"
-          >
-            {title}
-          </h2>
-          {subtitle && (
-            <p className="text-xs text-slate-500 truncate leading-relaxed">{subtitle}</p>
-          )}
-        </div>
+        <h2
+          id="sitedrop-delete-action-title"
+          className="font-display text-[15px] font-bold text-slate-900 text-center leading-snug px-1"
+        >
+          {title}
+        </h2>
 
         <div className="flex flex-col gap-2">
           <button
             type="button"
             disabled={busy}
             onClick={onDeleteForEveryone}
-            className="w-full px-3.5 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 active:bg-red-800 text-white text-left flex items-center gap-3 transition-colors cursor-pointer disabled:opacity-60"
+            className="w-full h-10 px-3.5 rounded-xl bg-red-600 hover:bg-red-700 active:bg-red-800 text-white text-[13px] font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap transition-colors cursor-pointer disabled:opacity-60"
           >
-            <div className="w-8 h-8 rounded-lg bg-white/15 flex items-center justify-center shrink-0">
-              {busy ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Trash2 className="w-4 h-4" />
-              )}
-            </div>
-            <div className="min-w-0 flex-1">
-              <p className="text-[13px] font-semibold leading-tight">
-                {busy ? 'Deleting...' : 'Delete for Everyone'}
-              </p>
-              <p className="text-[11px] text-red-100 leading-tight mt-0.5">{forEveryoneDesc}</p>
-            </div>
+            {busy ? (
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+            ) : (
+              <Trash2 className="w-4 h-4 shrink-0" />
+            )}
+            <span>{busy ? 'Deleting...' : 'Delete for Everyone'}</span>
           </button>
 
           <button
             type="button"
             disabled={busy}
             onClick={onDeleteForMe}
-            className="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200/80 active:bg-slate-200 text-slate-900 text-left flex items-center gap-3 transition-colors cursor-pointer disabled:opacity-50"
+            className="w-full h-10 px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200/80 active:bg-slate-200 text-slate-800 text-[13px] font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap transition-colors cursor-pointer disabled:opacity-50"
           >
-            <div className="w-8 h-8 rounded-lg bg-white border border-slate-200/80 text-slate-600 flex items-center justify-center shrink-0">
-              <EyeOff className="w-4 h-4" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <p className="text-[13px] font-semibold leading-tight">{forMeLabel}</p>
-              <p className="text-[11px] text-slate-500 leading-tight mt-0.5">{forMeDesc}</p>
-            </div>
+            <EyeOff className="w-4 h-4 text-slate-600 shrink-0" />
+            <span>{forMeLabel}</span>
           </button>
 
           <button
             type="button"
             disabled={busy}
             onClick={onCancel}
-            className="w-full h-9 rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+            className="w-full h-9 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100 text-[13px] font-semibold transition-colors cursor-pointer disabled:opacity-50"
           >
             Cancel
           </button>
