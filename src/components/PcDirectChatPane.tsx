@@ -703,7 +703,7 @@ export function PcDirectChatPane({
               {recording ? (
                 <VoiceHoldRecordingBar recordingSec={recordSeconds} dragLeftPx={dragLeftPx} />
               ) : (
-                <div className="flex-1 min-w-0 flex items-end gap-1 bg-slate-100 rounded-[24px] px-1.5 py-1 min-h-[48px] border border-transparent focus-within:border-slate-300 focus-within:bg-white transition-colors">
+                <div className="flex-1 min-w-0 flex items-end gap-1 bg-slate-100 rounded-[24px] min-h-[46px] px-2 py-1 border border-transparent focus-within:border-slate-300 focus-within:bg-white transition-colors">
                   <AttachPopupMenu
                     variant="pill"
                     disabled={sending}
@@ -720,7 +720,6 @@ export function PcDirectChatPane({
                     maxLength={BLUEPRINT_LIMITS.NOTE_MAX_LENGTH}
                     placeholder="Type a message..."
                     ariaLabel={`Message to ${peerPc}`}
-                    className="px-2 py-2"
                   />
                 </div>
               )}

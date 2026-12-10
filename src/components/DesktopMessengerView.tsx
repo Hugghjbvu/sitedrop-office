@@ -2133,7 +2133,7 @@ export function DesktopMessengerView({
                     dragLeftPx={officeDragLeftPx}
                   />
                 ) : (
-                  <div className="flex-1 min-w-0 flex items-end gap-1 bg-slate-100 rounded-[24px] px-1.5 py-1 min-h-[48px] border border-transparent focus-within:border-slate-300 focus-within:bg-white transition-colors">
+                  <div className="flex-1 min-w-0 flex items-end gap-1 bg-slate-100 rounded-[24px] min-h-[46px] px-2 py-1 border border-transparent focus-within:border-slate-300 focus-within:bg-white transition-colors">
                     <AttachPopupMenu
                       variant="pill"
                       disabled={composerSending}
@@ -2155,7 +2155,6 @@ export function DesktopMessengerView({
                       }
                       placeholder="Type a message..."
                       ariaLabel="Type a message"
-                      className="px-2 py-2"
                     />
                   </div>
                 )}
