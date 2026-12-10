@@ -8,7 +8,9 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { getFriendlyErrorMessage } from '../lib/friendlyErrors';
 import { BLUEPRINT_LIMITS, type OfficePc, type OfficePcName } from '../types';
+import { ErrorBanner } from './ErrorBanner';
 
 interface ManageOfficePcsModalProps {
   open: boolean;
@@ -86,7 +88,7 @@ export function ManageOfficePcsModal({
       await onAddPc(trimmed);
       setNewPcName('');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not add PC.');
+      setErrorMsg(getFriendlyErrorMessage(err));
     } finally {
       setAdding(false);
     }
@@ -113,7 +115,7 @@ export function ManageOfficePcsModal({
       await onRenamePc(pc, trimmed);
       setEditingId(null);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not rename PC.');
+      setErrorMsg(getFriendlyErrorMessage(err));
     } finally {
       setSavingId(null);
     }
@@ -127,7 +129,7 @@ export function ManageOfficePcsModal({
       await onDeletePc(pc);
       setConfirmRemoveId(null);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not remove PC.');
+      setErrorMsg(getFriendlyErrorMessage(err));
     } finally {
       setRemovingId(null);
     }
@@ -205,14 +207,12 @@ export function ManageOfficePcsModal({
         </form>
 
         {/* Error Notice */}
-        {errorMsg && (
-          <div
-            role="alert"
-            className="mx-5 mt-3 px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-xs font-medium text-red-700 shrink-0"
-          >
-            {errorMsg}
-          </div>
-        )}
+        <ErrorBanner
+          message={errorMsg}
+          onDismiss={() => setErrorMsg(null)}
+          variant="red"
+          className="mx-5 mt-3"
+        />
 
         {/* Active Office PCs List */}
         <div className="flex-1 overflow-y-auto divide-y divide-slate-100">

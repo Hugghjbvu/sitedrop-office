@@ -13,6 +13,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { copyImageUrlToClipboard, copyTextToClipboard } from '../lib/copyImage';
+import { getFriendlyErrorMessage } from '../lib/friendlyErrors';
 import { downloadTransferBlob } from '../lib/officeStore';
 import {
   formatFileSize,
@@ -98,16 +99,7 @@ export function FilePreviewModal({
       })
       .catch((error) => {
         if (cancelled) return;
-        let msg = 'Unable to load this file.';
-        if (error instanceof Error) {
-          try {
-            const parsed = JSON.parse(error.message) as { error?: string };
-            msg = parsed?.error || error.message;
-          } catch {
-            msg = error.message;
-          }
-        }
-        setErrorMsg(msg);
+        setErrorMsg(getFriendlyErrorMessage(error));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);

@@ -7,6 +7,7 @@ import {
   type MouseEvent,
   type PointerEvent,
 } from 'react';
+import { getFriendlyErrorMessage } from '../lib/friendlyErrors';
 import {
   isVoiceRecordingSupported,
   startVoiceNoteRecording,
@@ -235,7 +236,7 @@ export function useHoldToRecordVoice({
           setDragUpPx(0);
 
           if (errMsg) {
-            onErrorRef.current?.(errMsg);
+            onErrorRef.current?.(getFriendlyErrorMessage(errMsg));
             return;
           }
           if (attachment) {
@@ -271,13 +272,7 @@ export function useHoldToRecordVoice({
           setDragLeftPx(0);
           setDragUpPx(0);
 
-          const msg =
-            err instanceof DOMException && err.name === 'NotAllowedError'
-              ? 'Allow microphone access to record a voice note.'
-              : err instanceof Error
-                ? err.message
-                : 'Could not start voice recording.';
-          onErrorRef.current?.(msg);
+          onErrorRef.current?.(getFriendlyErrorMessage(err));
         });
     },
     [attachTouchMoveBlocker, disabled, removeTouchMoveBlocker, voiceSupported]

@@ -81,9 +81,12 @@ import {
   type TaskTag,
   type VoiceNoteAttachment,
 } from '../types';
+import { getFriendlyErrorMessage } from '../lib/friendlyErrors';
+import { isDesktopAutoSaveAvailable } from '../lib/pcAutoSave';
 import { AttachPopupMenu } from './AttachPopupMenu';
 import { AutoGrowTextarea } from './AutoGrowTextarea';
 import { DeleteActionModal } from './DeleteActionModal';
+import { ErrorBanner } from './ErrorBanner';
 import { FileTypeIcon } from './FileTypeIcon';
 import { ManageOfficePcsModal } from './ManageOfficePcsModal';
 import { PcDirectChatPane } from './PcDirectChatPane';
@@ -656,8 +659,11 @@ export function DesktopMessengerView({
 
   const handleToggle = async (item: FileTransfer) => {
     setBusyId(item.id);
+    setActionError(null);
     try {
       await onToggleStatus(item);
+    } catch (err) {
+      setActionError(getFriendlyErrorMessage(err));
     } finally {
       setBusyId(null);
     }
@@ -709,8 +715,8 @@ export function DesktopMessengerView({
       copyTimerRef.current = window.setTimeout(() => {
         setCopiedId((cur) => (cur === item.id ? null : cur));
       }, 2_000);
-    } catch {
-      setActionError('Could not copy text to clipboard.');
+    } catch (err) {
+      setActionError(getFriendlyErrorMessage(err));
     }
   };
 
@@ -726,7 +732,7 @@ export function DesktopMessengerView({
         setCopiedId((cur) => (cur === item.id ? null : cur));
       }, 1_500);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Could not copy image to clipboard.');
+      setActionError(getFriendlyErrorMessage(err));
     } finally {
       setCopyingImageId((cur) => (cur === item.id ? null : cur));
     }
@@ -744,7 +750,7 @@ export function DesktopMessengerView({
         setCopiedId((cur) => (cur === ret.id ? null : cur));
       }, 1_500);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Could not copy image to clipboard.');
+      setActionError(getFriendlyErrorMessage(err));
     } finally {
       setCopyingImageId((cur) => (cur === ret.id ? null : cur));
     }
@@ -767,7 +773,7 @@ export function DesktopMessengerView({
         setCopiedId((cur) => (cur === id ? null : cur));
       }, 1_500);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Could not copy to clipboard.');
+      setActionError(getFriendlyErrorMessage(err));
     }
   };
 
@@ -777,7 +783,7 @@ export function DesktopMessengerView({
     try {
       await printTransferDirectly(item);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Could not open print dialog.');
+      setActionError(getFriendlyErrorMessage(err));
     } finally {
       setPrintingId((cur) => (cur === item.id ? null : cur));
     }
@@ -789,7 +795,7 @@ export function DesktopMessengerView({
     try {
       await downloadTransferDirectly(item);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Could not download file.');
+      setActionError(getFriendlyErrorMessage(err));
     } finally {
       setDownloadingId((cur) => (cur === item.id ? null : cur));
     }
@@ -804,7 +810,7 @@ export function DesktopMessengerView({
       await onSendReply(target, label, markDone);
       setReplyTarget(null);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Could not send quick reply.');
+      setActionError(getFriendlyErrorMessage(err));
     } finally {
       setComposerSending(false);
     }
@@ -817,12 +823,12 @@ export function DesktopMessengerView({
     if (!chosen) return;
     const valErr = validateSelectedFile(chosen);
     if (valErr) {
-      setActionError(valErr);
+      setActionError(getFriendlyErrorMessage(valErr));
       return;
     }
     const sizeErr = validateCloudFileSize(chosen);
     if (sizeErr) {
-      setActionError('Maximum file size to send back to mobile is 50 MB.');
+      setActionError(getFriendlyErrorMessage(sizeErr));
       return;
     }
     setReplyTarget(null);
@@ -864,7 +870,7 @@ export function DesktopMessengerView({
         setComposerText('');
       }
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Could not send to mobile.');
+      setActionError(getFriendlyErrorMessage(err));
     } finally {
       setComposerSending(false);
       setComposerProgress(0);
@@ -883,7 +889,7 @@ export function DesktopMessengerView({
           voiceNote,
         });
       } catch (err) {
-        setActionError(err instanceof Error ? err.message : 'Could not send voice note.');
+        setActionError(getFriendlyErrorMessage(err));
       } finally {
         setComposerSending(false);
       }
@@ -943,9 +949,13 @@ export function DesktopMessengerView({
                 type="button"
                 onClick={onToggleAutoSave}
                 title={
-                  autoSaveActive
-                    ? `Auto-saving to ${autoSaveFolderName ? `${autoSaveFolderName}/SiteDrop/<Name - Dept>` : 'SiteDrop/<Name - Dept>'} (click to turn off)`
-                    : 'Auto-Save Folder: Pick Downloads to auto-save into SiteDrop/<Name - Department>/'
+                  isDesktopAutoSaveAvailable()
+                    ? autoSaveActive
+                      ? `Auto-saving to ${autoSaveFolderName || 'selected folder'} (click to change folder)`
+                      : 'Auto-Save Folder: Click to choose permanent auto-save folder'
+                    : autoSaveActive
+                      ? `Auto-saving to ${autoSaveFolderName ? `${autoSaveFolderName}/SiteDrop/<Name - Dept>` : 'SiteDrop/<Name - Dept>'} (click to turn off)`
+                      : 'Auto-Save Folder: Pick Downloads to auto-save into SiteDrop/<Name - Department>/'
                 }
                 className={`h-8 px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
                   autoSaveActive
@@ -1497,25 +1507,15 @@ export function DesktopMessengerView({
         </header>
 
         {/* Auto-Save / Action Error Notice */}
-        {(autoSaveError || actionError) && (
-          <div
-            role="alert"
-            className="mx-5 mt-3 px-3.5 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center justify-between gap-3 shrink-0"
-          >
-            <span>{actionError || autoSaveError}</span>
-            <button
-              type="button"
-              onClick={() => {
-                if (actionError) setActionError(null);
-                if (autoSaveError) onDismissAutoSaveError();
-              }}
-              aria-label="Dismiss error"
-              className="text-amber-700 hover:text-amber-950 p-1 cursor-pointer shrink-0"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
+        <ErrorBanner
+          message={actionError || autoSaveError}
+          onDismiss={() => {
+            if (actionError) setActionError(null);
+            if (autoSaveError) onDismissAutoSaveError();
+          }}
+          variant="amber"
+          className="mx-5 mt-3"
+        />
 
         {/* Live Chat Bubbles Stream */}
         <div

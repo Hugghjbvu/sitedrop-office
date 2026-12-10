@@ -54,9 +54,11 @@ import {
   type PcDirectMessage,
   type VoiceNoteAttachment,
 } from '../types';
+import { getFriendlyErrorMessage } from '../lib/friendlyErrors';
 import { AttachPopupMenu } from './AttachPopupMenu';
 import { AutoGrowTextarea } from './AutoGrowTextarea';
 import { DeleteActionModal } from './DeleteActionModal';
+import { ErrorBanner } from './ErrorBanner';
 import { FileTypeIcon } from './FileTypeIcon';
 import { TransferImageThumb } from './TransferImageThumb';
 import { VoiceNotePlayer } from './VoiceNotePlayer';
@@ -139,7 +141,7 @@ export function PcDirectChatPane({
     for (const file of picked) {
       const err = validateSelectedFile(file);
       if (err) {
-        setActionError(err);
+        setActionError(getFriendlyErrorMessage(err));
         continue;
       }
       valid.push(file);
@@ -162,7 +164,7 @@ export function PcDirectChatPane({
           note: '',
         });
       } catch (err) {
-        setActionError(err instanceof Error ? err.message : 'Unable to send voice note.');
+        setActionError(getFriendlyErrorMessage(err));
       } finally {
         setSending(false);
       }
@@ -233,11 +235,7 @@ export function PcDirectChatPane({
 
         const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
         if (failed) {
-          setActionError(
-            failed.reason instanceof Error
-              ? failed.reason.message
-              : 'One or more files could not be sent.'
-          );
+          setActionError(getFriendlyErrorMessage(failed.reason));
         } else {
           setAttachedFiles([]);
           setComposerText('');
@@ -252,7 +250,7 @@ export function PcDirectChatPane({
       });
       setComposerText('');
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Unable to send message.');
+      setActionError(getFriendlyErrorMessage(err));
     } finally {
       setSending(false);
       setUploadPercent(0);
@@ -265,7 +263,7 @@ export function PcDirectChatPane({
     try {
       await printTransferDirectly(pcMessageToTransferAdapter(msg));
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Could not open print dialog.');
+      setActionError(getFriendlyErrorMessage(err));
     } finally {
       setPrintingId(null);
     }
@@ -277,7 +275,7 @@ export function PcDirectChatPane({
     try {
       await downloadTransferDirectly(pcMessageToTransferAdapter(msg));
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Could not download file.');
+      setActionError(getFriendlyErrorMessage(err));
     } finally {
       setDownloadingId(null);
     }
@@ -313,7 +311,7 @@ export function PcDirectChatPane({
         setCopiedId((cur) => (cur === msg.id ? null : cur));
       }, 1_500);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Could not copy image to clipboard.');
+      setActionError(getFriendlyErrorMessage(err));
     } finally {
       setCopyingImageId((cur) => (cur === msg.id ? null : cur));
     }
@@ -331,7 +329,7 @@ export function PcDirectChatPane({
         setCopiedId((cur) => (cur === msg.id ? null : cur));
       }, 1_500);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Could not copy to clipboard.');
+      setActionError(getFriendlyErrorMessage(err));
     }
   };
 
@@ -391,25 +389,15 @@ export function PcDirectChatPane({
       </header>
 
       {/* Error Banner */}
-      {(autoSaveError || actionError) && (
-        <div
-          role="alert"
-          className="mx-5 mt-3 px-3.5 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center justify-between gap-3 shrink-0"
-        >
-          <span>{actionError || autoSaveError}</span>
-          <button
-            type="button"
-            onClick={() => {
-              if (actionError) setActionError(null);
-              if (autoSaveError) onDismissAutoSaveError();
-            }}
-            aria-label="Dismiss error"
-            className="text-amber-700 hover:text-amber-950 p-1 cursor-pointer shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
+      <ErrorBanner
+        message={actionError || autoSaveError}
+        onDismiss={() => {
+          if (actionError) setActionError(null);
+          if (autoSaveError) onDismissAutoSaveError();
+        }}
+        variant="amber"
+        className="mx-5 mt-3"
+      />
 
       {/* Messages Canvas */}
       <div

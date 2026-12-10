@@ -11,11 +11,10 @@ import {
   Plus,
   X,
 } from 'lucide-react';
-import {
-  formatOfficeAuthError,
-  signInOfficeWithEmail,
-} from '../lib/officeAuth';
+import { signInOfficeWithEmail } from '../lib/officeAuth';
+import { getFriendlyErrorMessage } from '../lib/friendlyErrors';
 import { BLUEPRINT_LIMITS, type OfficePc, type OfficePcName } from '../types';
+import { ErrorBanner } from './ErrorBanner';
 
 export function OfficeLoginView() {
   const [email, setEmail] = useState('');
@@ -39,7 +38,7 @@ export function OfficeLoginView() {
     try {
       await signInOfficeWithEmail(trimmedEmail, password);
     } catch (err) {
-      setErrorMsg(formatOfficeAuthError(err));
+      setErrorMsg(getFriendlyErrorMessage(err));
     } finally {
       setSubmitting(false);
     }
@@ -62,14 +61,11 @@ export function OfficeLoginView() {
           </h1>
         </div>
 
-        {errorMsg && (
-          <div
-            role="alert"
-            className="px-3.5 py-2.5 rounded-xl bg-red-50 border border-red-200 text-xs font-medium text-red-700"
-          >
-            {errorMsg}
-          </div>
-        )}
+        <ErrorBanner
+          message={errorMsg}
+          onDismiss={() => setErrorMsg(null)}
+          variant="red"
+        />
 
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
           <div className="space-y-1.5">
@@ -188,7 +184,7 @@ export function OfficePcIdentityPicker({
       setShowAddForm(false);
       onSelectPc(created.name);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not add PC.');
+      setErrorMsg(getFriendlyErrorMessage(err));
     } finally {
       setAdding(false);
     }
@@ -247,11 +243,11 @@ export function OfficePcIdentityPicker({
         {/* Add New PC Action */}
         {showAddForm ? (
           <form onSubmit={(e) => void handleAddSubmit(e)} className="space-y-2 pt-1">
-            {errorMsg && (
-              <p role="alert" className="text-xs font-medium text-red-600">
-                {errorMsg}
-              </p>
-            )}
+            <ErrorBanner
+              message={errorMsg}
+              onDismiss={() => setErrorMsg(null)}
+              variant="red"
+            />
             <div className="flex items-center gap-2">
               <input
                 type="text"

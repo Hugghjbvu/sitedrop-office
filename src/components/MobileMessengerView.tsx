@@ -102,9 +102,11 @@ import {
   type UserProfile,
   type VoiceNoteAttachment,
 } from '../types';
+import { getFriendlyErrorMessage } from '../lib/friendlyErrors';
 import { AttachPopupMenu } from './AttachPopupMenu';
 import { AutoGrowTextarea } from './AutoGrowTextarea';
 import { DeleteActionModal } from './DeleteActionModal';
+import { ErrorBanner } from './ErrorBanner';
 import { FileTypeIcon } from './FileTypeIcon';
 import {
   VoiceHoldRecordingBar,
@@ -368,7 +370,7 @@ export function MobileMessengerView({
 
     for (const file of incomingFiles) {
       const err = validateSelectedFile(file);
-      if (err) errs.push(`${file.name}: ${err}`);
+      if (err) errs.push(getFriendlyErrorMessage(err));
       else valid.push(file);
     }
 
@@ -384,8 +386,7 @@ export function MobileMessengerView({
       });
     }
 
-    if (errs.length === 1) setErrorMsg(errs[0]);
-    else if (errs.length > 1) setErrorMsg(`${errs.length} files skipped. ${errs[0]}`);
+    if (errs.length >= 1) setErrorMsg(errs[0]);
   }, []);
 
   // Consume Android Share Target files (?shared=1) into composer tray
@@ -571,7 +572,7 @@ export function MobileMessengerView({
         setLocalSentItems(nextLocal);
         setUrgent(false);
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'Could not send voice note.');
+        setErrorMsg(getFriendlyErrorMessage(err));
       } finally {
         setSubmitting(false);
         setBatchProgress(null);
@@ -646,7 +647,7 @@ export function MobileMessengerView({
         setNote('');
         setUrgent(false);
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'Could not send message.');
+        setErrorMsg(getFriendlyErrorMessage(err));
       } finally {
         setSubmitting(false);
         setBatchProgress(null);
@@ -785,7 +786,7 @@ export function MobileMessengerView({
       setNote('');
       setUrgent(false);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not send file.';
+      const msg = getFriendlyErrorMessage(err);
       if (completedIds.size > 0) {
         setSelectedItems((prev) => {
           for (const item of prev) {
@@ -818,7 +819,7 @@ export function MobileMessengerView({
       document.body.removeChild(a);
       window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not download file from office.');
+      setErrorMsg(getFriendlyErrorMessage(err));
     } finally {
       setDownloadingReturnId(null);
     }
@@ -848,7 +849,7 @@ export function MobileMessengerView({
         return { name: ret.fileName, url, blobUrl: true };
       });
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not open preview.');
+      setErrorMsg(getFriendlyErrorMessage(err));
     } finally {
       setDownloadingReturnId(null);
     }
@@ -884,7 +885,7 @@ export function MobileMessengerView({
       await copyLoadedImageToClipboard(() => downloadOfficeReturnBlob(ret));
       markImageCopied(ret.id);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not copy image to clipboard.');
+      setErrorMsg(getFriendlyErrorMessage(err));
     } finally {
       setCopyingImageId((cur) => (cur === ret.id ? null : cur));
     }
@@ -906,7 +907,7 @@ export function MobileMessengerView({
       }
       markImageCopied(id);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not copy image to clipboard.');
+      setErrorMsg(getFriendlyErrorMessage(err));
     } finally {
       setCopyingImageId((cur) => (cur === id ? null : cur));
     }
@@ -925,7 +926,7 @@ export function MobileMessengerView({
       await copyTextToClipboard(payload);
       markImageCopied(id);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not copy to clipboard.');
+      setErrorMsg(getFriendlyErrorMessage(err));
     }
   };
 
@@ -938,7 +939,7 @@ export function MobileMessengerView({
       if (viewerCopyTimerRef.current !== null) window.clearTimeout(viewerCopyTimerRef.current);
       viewerCopyTimerRef.current = window.setTimeout(() => setViewerCopiedImage(false), 1_500);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not copy image to clipboard.');
+      setErrorMsg(getFriendlyErrorMessage(err));
     } finally {
       setViewerCopyingImage(false);
     }
@@ -1307,22 +1308,12 @@ export function MobileMessengerView({
       </header>
 
       {/* Error Banner */}
-      {errorMsg && (
-        <div
-          role="alert"
-          className="shrink-0 mx-3 mt-2 px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 flex items-center justify-between gap-2"
-        >
-          <span className="min-w-0 break-words">{errorMsg}</span>
-          <button
-            type="button"
-            onClick={() => setErrorMsg(null)}
-            aria-label="Dismiss error"
-            className="p-1 text-red-500 hover:text-red-800 cursor-pointer shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
+      <ErrorBanner
+        message={errorMsg}
+        onDismiss={() => setErrorMsg(null)}
+        variant="red"
+        className="mx-3 mt-2"
+      />
 
       {/* 2. Chat Feed (Middle — locked with zero scroll when empty; scrolls only with messages) */}
       <div

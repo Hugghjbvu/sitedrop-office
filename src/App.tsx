@@ -6,14 +6,19 @@ import { FilePreviewModal } from './components/FilePreviewModal';
 import { MobileMessengerView } from './components/MobileMessengerView';
 import { OfficeLoginView, OfficePcIdentityPicker } from './components/OfficeLoginView';
 import {
+  isDesktopAutoSaveAvailable,
   isDirectoryPickerSupported,
+  loadDesktopAutoSaveTarget,
   loadPersistedSavedIds,
   persistSavedIds,
   pickAutoSaveDirectory,
+  pickDesktopAutoSaveTarget,
   saveTransferBlobToFolder,
+  saveTransferToDesktopDisk,
   type AutoSaveTarget,
-} from './lib/autoSaveFolder';
+} from './lib/pcAutoSave';
 import { db, handleFirestoreError, OperationType } from './lib/firebase';
+import { getFriendlyErrorMessage } from './lib/friendlyErrors';
 import { loadLocalPcWifiMessages } from './lib/localPcWifiStore';
 import {
   loadLocalWifiTransfers,
@@ -253,6 +258,24 @@ function OfficeDeskWorkspace({
     autoSaveTargetRef.current = autoSaveTarget;
   }, [autoSaveTarget]);
 
+  // On Office Dashboard load inside the Windows Desktop App, restore permanent Auto-Save automatically
+  useEffect(() => {
+    if (!isDesktopAutoSaveAvailable()) return;
+    let cancelled = false;
+    void loadDesktopAutoSaveTarget()
+      .then((target) => {
+        if (cancelled || !target) return;
+        autoSaveTargetRef.current = target;
+        setAutoSaveTarget(target);
+      })
+      .catch((err) => {
+        console.error('[SiteDrop Desktop Auto-Save] Failed to load config:', err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   useEffect(() => {
     myPcRef.current = myPc;
     presenceControllerRef.current?.updateReceivingPc(myPc);
@@ -310,30 +333,60 @@ function OfficeDeskWorkspace({
 
     autoSaveInFlightIdsRef.current.add(transfer.id);
     try {
-      let blob: Blob;
-      try {
-        blob = await downloadTransferBlob(transfer);
-      } catch (firstErr) {
-        if (transfer.transferMode === 'cloud' && !transfer.fileUrl && transfer.chunkCount > 0) {
-          await new Promise((resolve) => setTimeout(resolve, 2_000));
-          blob = await downloadTransferBlob(transfer);
+      let savedOk = false;
+
+      if (target.mode === 'desktop') {
+        if (transfer.transferMode === 'cloud' && transfer.fileUrl) {
+          // Cloud file with URL: let the native desktop app download & write directly
+          const res = await saveTransferToDesktopDisk(transfer);
+          savedOk = Boolean(res?.ok);
         } else {
-          throw firstErr;
+          // Direct Wi-Fi local blob (or legacy chunked Cloud file)
+          let blob: Blob;
+          try {
+            blob = await downloadTransferBlob(transfer);
+          } catch (firstErr) {
+            if (transfer.transferMode === 'cloud' && !transfer.fileUrl && transfer.chunkCount > 0) {
+              await new Promise((resolve) => setTimeout(resolve, 2_000));
+              blob = await downloadTransferBlob(transfer);
+            } else {
+              throw firstErr;
+            }
+          }
+          if (!autoSaveTargetRef.current) return;
+          const res = await saveTransferToDesktopDisk(transfer, blob);
+          savedOk = Boolean(res?.ok);
         }
+      } else {
+        // Browser File System Access API fallback (Chrome / Edge)
+        let blob: Blob;
+        try {
+          blob = await downloadTransferBlob(transfer);
+        } catch (firstErr) {
+          if (transfer.transferMode === 'cloud' && !transfer.fileUrl && transfer.chunkCount > 0) {
+            await new Promise((resolve) => setTimeout(resolve, 2_000));
+            blob = await downloadTransferBlob(transfer);
+          } else {
+            throw firstErr;
+          }
+        }
+
+        const latestTarget = autoSaveTargetRef.current;
+        if (!latestTarget || latestTarget.mode !== 'browser') return;
+
+        await saveTransferBlobToFolder(latestTarget, transfer, blob);
+        savedOk = true;
       }
 
-      const latestTarget = autoSaveTargetRef.current;
-      if (!latestTarget) return;
-
-      await saveTransferBlobToFolder(latestTarget, transfer, blob);
-
-      setSavedTransferIds((prev) => {
-        if (prev.has(transfer.id)) return prev;
-        const next = new Set(prev);
-        next.add(transfer.id);
-        persistSavedIds(next);
-        return next;
-      });
+      if (savedOk) {
+        setSavedTransferIds((prev) => {
+          if (prev.has(transfer.id)) return prev;
+          const next = new Set(prev);
+          next.add(transfer.id);
+          persistSavedIds(next);
+          return next;
+        });
+      }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'NotAllowedError') {
         setAutoSaveTarget(null);
@@ -356,19 +409,37 @@ function OfficeDeskWorkspace({
 
     autoSaveInFlightIdsRef.current.add(message.id);
     try {
-      const blob = await downloadPcMessageBlob(message);
-      const latestTarget = autoSaveTargetRef.current;
-      if (!latestTarget) return;
+      const adapted = pcMessageToTransferAdapter(message);
+      let savedOk = false;
 
-      await saveTransferBlobToFolder(latestTarget, pcMessageToTransferAdapter(message), blob);
+      if (target.mode === 'desktop') {
+        if (message.transferMode === 'cloud' && message.fileUrl) {
+          const res = await saveTransferToDesktopDisk(adapted);
+          savedOk = Boolean(res?.ok);
+        } else {
+          const blob = await downloadPcMessageBlob(message);
+          if (!autoSaveTargetRef.current) return;
+          const res = await saveTransferToDesktopDisk(adapted, blob);
+          savedOk = Boolean(res?.ok);
+        }
+      } else {
+        const blob = await downloadPcMessageBlob(message);
+        const latestTarget = autoSaveTargetRef.current;
+        if (!latestTarget || latestTarget.mode !== 'browser') return;
 
-      setSavedTransferIds((prev) => {
-        if (prev.has(message.id)) return prev;
-        const next = new Set(prev);
-        next.add(message.id);
-        persistSavedIds(next);
-        return next;
-      });
+        await saveTransferBlobToFolder(latestTarget, adapted, blob);
+        savedOk = true;
+      }
+
+      if (savedOk) {
+        setSavedTransferIds((prev) => {
+          if (prev.has(message.id)) return prev;
+          const next = new Set(prev);
+          next.add(message.id);
+          persistSavedIds(next);
+          return next;
+        });
+      }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'NotAllowedError') {
         setAutoSaveTarget(null);
@@ -526,6 +597,13 @@ function OfficeDeskWorkspace({
 
         if (!hasLoadedCloudSnapshotRef.current) {
           knownCloudIdsRef.current = new Set(list.map((item) => item.id));
+          // Mark older historical transfers from before startup as baseline so native auto-save only saves newly arriving files
+          for (const item of list) {
+            const createdAtMs = item.createdAt ? item.createdAt.toMillis() : null;
+            if (createdAtMs !== null && createdAtMs < subscriptionStartedAtMs - 60_000) {
+              autoSaveBaselineIdsRef.current.add(item.id);
+            }
+          }
           hasLoadedCloudSnapshotRef.current = true;
         } else {
           const byId = new Map(list.map((item) => [item.id, item]));
@@ -570,9 +648,20 @@ function OfficeDeskWorkspace({
 
   // Subscribe to private PC-to-PC Cloud messages for this PC identity
   useEffect(() => {
+    const pcSubStartedAtMs = Date.now();
+    let initialLoaded = false;
     return subscribePcDirectMessages(
       myPc,
       (messages) => {
+        if (!initialLoaded) {
+          initialLoaded = true;
+          for (const msg of messages) {
+            const createdAtMs = msg.createdAt ? msg.createdAt.toMillis() : null;
+            if (createdAtMs !== null && createdAtMs < pcSubStartedAtMs - 60_000) {
+              autoSaveBaselineIdsRef.current.add(msg.id);
+            }
+          }
+        }
         setCloudPcMessages(messages);
       },
       (addedIncoming) => {
@@ -648,6 +737,33 @@ function OfficeDeskWorkspace({
 
   const handleToggleAutoSave = useCallback(async () => {
     setAutoSaveError(null);
+
+    // Inside the Site Drop Windows Desktop App: let user pick/change permanent folder anytime
+    if (isDesktopAutoSaveAvailable()) {
+      try {
+        const picked = await pickDesktopAutoSaveTarget();
+        if (picked === undefined) return; // User canceled dialog
+        if (picked) {
+          if (!autoSaveTarget) {
+            autoSaveBaselineIdsRef.current = new Set([
+              ...autoSaveBaselineIdsRef.current,
+              ...transfers.map((t) => t.id),
+              ...pcMessages.map((m) => m.id),
+            ]);
+          }
+          autoSaveTargetRef.current = picked;
+          setAutoSaveTarget(picked);
+        } else {
+          autoSaveTargetRef.current = null;
+          setAutoSaveTarget(null);
+        }
+      } catch (err) {
+        setAutoSaveError(getFriendlyErrorMessage(err));
+      }
+      return;
+    }
+
+    // Browser fallback (Chrome / Edge File System Access API)
     if (autoSaveTarget) {
       setAutoSaveTarget(null);
       autoSaveBaselineIdsRef.current = new Set();
@@ -669,9 +785,7 @@ function OfficeDeskWorkspace({
       ]);
       setAutoSaveTarget(picked);
     } catch (err) {
-      setAutoSaveError(
-        err instanceof Error ? err.message : 'Unable to access the selected folder.'
-      );
+      setAutoSaveError(getFriendlyErrorMessage(err));
     }
   }, [autoSaveTarget, transfers, pcMessages]);
 

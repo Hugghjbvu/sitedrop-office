@@ -1,5 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { getFriendlyErrorMessage } from '../lib/friendlyErrors';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -17,24 +18,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   }
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
-    let message = 'Something went wrong while loading the office desk.';
-    try {
-      const parsed = JSON.parse(error.message) as { error?: string };
-      if (parsed?.error) {
-        if (parsed.error.toLowerCase().includes('quota exceeded')) {
-          message = 'Daily database quota exceeded. Please try again tomorrow after midnight Pacific.';
-        } else if (parsed.error.toLowerCase().includes('permission')) {
-          message = 'Unable to access the Main Site Office database right now. Please reload the page.';
-        } else {
-          message = parsed.error;
-        }
-      }
-    } catch {
-      if (error.message && error.message.length < 220) {
-        message = error.message;
-      }
-    }
-    return { hasError: true, message };
+    return { hasError: true, message: getFriendlyErrorMessage(error) };
   }
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
