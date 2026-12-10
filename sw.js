@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sitedrop-shell-v5';
+const CACHE_NAME = 'sitedrop-shell-v6';
 const SHARE_CACHE_NAME = 'sitedrop-share-target-v1';
 const APP_SHELL = ['./', './index.html', './manifest.json', './icon.svg', './icon-192.png', './icon-512.png'];
 
@@ -154,5 +154,29 @@ self.addEventListener('fetch', (event) => {
         .catch(() => cached);
       return cached || networkFetch;
     })
+  );
+});
+
+// Bring the SiteDrop desktop window straight to the front when clicking a Windows OS notification
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const targetUrl =
+    (event.notification.data && event.notification.data.url) ||
+    (self.registration ? self.registration.scope : './');
+
+  event.waitUntil(
+    self.clients
+      .matchAll({ type: 'window', includeUncontrolled: true })
+      .then((clientList) => {
+        for (const client of clientList) {
+          if ('focus' in client) {
+            return client.focus();
+          }
+        }
+        if (self.clients.openWindow) {
+          return self.clients.openWindow(targetUrl);
+        }
+        return undefined;
+      })
   );
 });
