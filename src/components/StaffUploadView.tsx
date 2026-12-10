@@ -26,6 +26,12 @@ import {
   X,
 } from 'lucide-react';
 import {
+  getDetectedNetworkKind,
+  getInitialDisplayWifiStatus,
+  subscribeNetworkChanges,
+  type DetectedNetworkKind,
+} from '../lib/networkMode';
+import {
   sendFileTransfer,
   sendTextMessageTransfer,
   sendVoiceNoteTransfer,
@@ -168,9 +174,14 @@ export function StaffUploadView({ onSenderRoleChange }: StaffUploadViewProps = {
   const [sentIdsInBatch, setSentIdsInBatch] = useState<Set<string>>(() => new Set());
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [sentNotice, setSentNotice] = useState<SentNotice | null>(null);
+  const [networkKind, setNetworkKind] = useState<DetectedNetworkKind>(() =>
+    getDetectedNetworkKind()
+  );
   const [onlinePeers, setOnlinePeers] = useState<OnlineOfficePeer[]>([]);
   const [presenceLoaded, setPresenceLoaded] = useState(false);
-  const [wifiStatus, setWifiStatus] = useState<WifiLinkStatus>('checking');
+  const [wifiStatus, setWifiStatus] = useState<WifiLinkStatus>(() =>
+    getInitialDisplayWifiStatus()
+  );
 
   // Short voice note recording state (up to 30 seconds)
   const voiceSupported = useMemo(() => isVoiceRecordingSupported(), []);
@@ -224,24 +235,38 @@ export function StaffUploadView({ onSenderRoleChange }: StaffUploadViewProps = {
   }, []);
 
   useEffect(() => {
+    return subscribeNetworkChanges((nextKind) => {
+      setNetworkKind(nextKind);
+    });
+  }, []);
+
+  useEffect(() => {
     const pool = new DirectWifiPreconnector(setWifiStatus);
     preconnectorRef.current = pool;
+    setWifiStatus(pool.getStatus());
     return () => {
       preconnectorRef.current = null;
       pool.destroy();
     };
   }, []);
 
+  const isCellularOrOffline = networkKind === 'cellular' || networkKind === 'offline';
+
   useEffect(() => {
+    if (isCellularOrOffline) {
+      setOnlinePeers([]);
+      setPresenceLoaded(false);
+      return;
+    }
     return subscribeOnlineOfficePeers((peers, loaded) => {
       setOnlinePeers(peers);
       setPresenceLoaded(loaded);
     });
-  }, []);
+  }, [isCellularOrOffline]);
 
   const matchingPeers = useMemo(
-    () => filterMatchingPeers(onlinePeers, targetPc),
-    [onlinePeers, targetPc]
+    () => (isCellularOrOffline ? [] : filterMatchingPeers(onlinePeers, targetPc)),
+    [isCellularOrOffline, onlinePeers, targetPc]
   );
 
   // Pre-connect WebRTC DataChannel in the background as soon as matching online PC(s) are detected
@@ -836,19 +861,11 @@ export function StaffUploadView({ onSenderRoleChange }: StaffUploadViewProps = {
               <span
                 aria-hidden="true"
                 className={`w-2 h-2 rounded-full shrink-0 ${
-                  wifiStatus === 'connected'
-                    ? 'bg-emerald-500'
-                    : wifiStatus === 'checking'
-                      ? 'bg-slate-300 animate-pulse'
-                      : 'bg-slate-400'
+                  wifiStatus === 'connected' ? 'bg-emerald-500' : 'bg-sky-500'
                 }`}
               />
               <span>
-                {wifiStatus === 'connected'
-                  ? 'Direct Wi-Fi Connected'
-                  : wifiStatus === 'checking'
-                    ? 'Checking...'
-                    : 'Cloud Mode'}
+                {wifiStatus === 'connected' ? 'Direct Wi-Fi Connected' : 'Cloud Mode'}
               </span>
             </span>
           </div>

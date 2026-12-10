@@ -30,6 +30,12 @@ import {
 } from 'lucide-react';
 import { createChatThumbDataUrl, loadLocalSentItems, saveLocalSentItem } from '../lib/localSentStore';
 import {
+  getDetectedNetworkKind,
+  getInitialDisplayWifiStatus,
+  subscribeNetworkChanges,
+  type DetectedNetworkKind,
+} from '../lib/networkMode';
+import {
   downloadOfficeReturnBlob,
   sendFileTransfer,
   sendTextMessageTransfer,
@@ -195,10 +201,15 @@ export function MobileMessengerView({
   const [batchProgress, setBatchProgress] = useState<BatchProgress | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Live Direct Wi-Fi status
+  // Live Direct Wi-Fi status (0ms instant cellular -> Cloud, or last-known status with silent background WebRTC)
+  const [networkKind, setNetworkKind] = useState<DetectedNetworkKind>(() =>
+    getDetectedNetworkKind()
+  );
   const [onlinePeers, setOnlinePeers] = useState<OnlineOfficePeer[]>([]);
   const [presenceLoaded, setPresenceLoaded] = useState(false);
-  const [wifiStatus, setWifiStatus] = useState<WifiLinkStatus>('checking');
+  const [wifiStatus, setWifiStatus] = useState<WifiLinkStatus>(() =>
+    getInitialDisplayWifiStatus()
+  );
 
   // Voice recording state
   const voiceSupported = useMemo(() => isVoiceRecordingSupported(), []);
@@ -278,26 +289,41 @@ export function MobileMessengerView({
     };
   }, [stopVoicePreview]);
 
-  // Direct Wi-Fi background preconnector
+  // Listen to live Network Information API ("change"), online, offline, and visibilitychange events
+  useEffect(() => {
+    return subscribeNetworkChanges((nextKind) => {
+      setNetworkKind(nextKind);
+    });
+  }, []);
+
+  // Direct Wi-Fi background preconnector (silently pre-connects on Wi-Fi, completely skipped on cellular SIM)
   useEffect(() => {
     const pool = new DirectWifiPreconnector(setWifiStatus);
     preconnectorRef.current = pool;
+    setWifiStatus(pool.getStatus());
     return () => {
       preconnectorRef.current = null;
       pool.destroy();
     };
   }, []);
 
+  const isCellularOrOffline = networkKind === 'cellular' || networkKind === 'offline';
+
   useEffect(() => {
+    if (isCellularOrOffline) {
+      setOnlinePeers([]);
+      setPresenceLoaded(false);
+      return;
+    }
     return subscribeOnlineOfficePeers((peers, loaded) => {
       setOnlinePeers(peers);
       setPresenceLoaded(loaded);
     });
-  }, []);
+  }, [isCellularOrOffline]);
 
   const matchingPeers = useMemo(
-    () => filterMatchingPeers(onlinePeers, targetPc),
-    [onlinePeers, targetPc]
+    () => (isCellularOrOffline ? [] : filterMatchingPeers(onlinePeers, targetPc)),
+    [isCellularOrOffline, onlinePeers, targetPc]
   );
 
   useEffect(() => {
@@ -918,29 +944,15 @@ export function MobileMessengerView({
               onClick={() => setPcMenuOpen((v) => !v)}
               aria-expanded={pcMenuOpen}
               aria-label={`Target PC: ${targetPc} (${
-                wifiStatus === 'connected'
-                  ? 'Direct Wi-Fi'
-                  : wifiStatus === 'checking'
-                    ? 'Checking'
-                    : 'Cloud'
+                wifiStatus === 'connected' ? 'Direct Wi-Fi' : 'Cloud'
               })`}
-              title={
-                wifiStatus === 'connected'
-                  ? 'Direct Wi-Fi Connected'
-                  : wifiStatus === 'checking'
-                    ? 'Checking Direct Wi-Fi...'
-                    : 'Cloud Mode'
-              }
+              title={wifiStatus === 'connected' ? 'Direct Wi-Fi Connected' : 'Cloud Mode'}
               className="h-9 px-3 rounded-full bg-slate-100 hover:bg-slate-200/80 active:bg-slate-200 border border-slate-200/90 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
             >
               <span
                 aria-hidden="true"
                 className={`w-2 h-2 rounded-full shrink-0 ${
-                  wifiStatus === 'connected'
-                    ? 'bg-emerald-500'
-                    : wifiStatus === 'checking'
-                      ? 'bg-slate-400 animate-pulse'
-                      : 'bg-sky-500'
+                  wifiStatus === 'connected' ? 'bg-emerald-500' : 'bg-sky-500'
                 }`}
               />
               <span className="text-[13px] font-semibold text-slate-800 leading-none whitespace-nowrap">
@@ -958,28 +970,16 @@ export function MobileMessengerView({
                   <span className="text-[11px] font-semibold text-slate-400">Send To PC</span>
                   <span
                     className={`inline-flex items-center gap-1 text-[11px] font-semibold ${
-                      wifiStatus === 'connected'
-                        ? 'text-emerald-600'
-                        : wifiStatus === 'checking'
-                          ? 'text-slate-400'
-                          : 'text-sky-600'
+                      wifiStatus === 'connected' ? 'text-emerald-600' : 'text-sky-600'
                     }`}
                   >
                     <span
                       aria-hidden="true"
                       className={`w-1.5 h-1.5 rounded-full ${
-                        wifiStatus === 'connected'
-                          ? 'bg-emerald-500'
-                          : wifiStatus === 'checking'
-                            ? 'bg-slate-400'
-                            : 'bg-sky-500'
+                        wifiStatus === 'connected' ? 'bg-emerald-500' : 'bg-sky-500'
                       }`}
                     />
-                    {wifiStatus === 'connected'
-                      ? 'Direct Wi-Fi'
-                      : wifiStatus === 'checking'
-                        ? 'Checking...'
-                        : 'Cloud'}
+                    {wifiStatus === 'connected' ? 'Direct Wi-Fi' : 'Cloud'}
                   </span>
                 </div>
                 {TARGET_PCS.map((pc) => {

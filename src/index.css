@@ -20,7 +20,7 @@
 
   html {
     font-family: var(--font-sans);
-    background-color: #f8fafc;
+    background-color: #ffffff;
     color: #0f172a;
   }
 
@@ -30,6 +30,33 @@
   h4 {
     font-family: var(--font-display);
     text-wrap: balance;
+  }
+}
+
+/* Native Windows Desktop PWA Window Controls Overlay support */
+.pwa-titlebar-drag {
+  -webkit-app-region: drag;
+  app-region: drag;
+  user-select: none;
+}
+
+.pwa-titlebar-drag button,
+.pwa-titlebar-drag a,
+.pwa-titlebar-drag input,
+.pwa-titlebar-drag select,
+.pwa-titlebar-drag textarea,
+.pwa-titlebar-drag label,
+.pwa-titlebar-drag [role="button"],
+.pwa-no-drag {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+@media (display-mode: window-controls-overlay) {
+  .pwa-wco-right-safe {
+    padding-right: calc(
+      100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 12px
+    );
   }
 }
 

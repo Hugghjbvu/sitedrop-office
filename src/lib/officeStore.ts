@@ -30,6 +30,7 @@ import {
 } from '../types';
 import { reassembleChunksToBlob } from './fileChunks';
 import { db, handleFirestoreError, OperationType } from './firebase';
+import { isDirectWifiBlockedByNetwork } from './networkMode';
 import { getLocalWifiBlob } from './localWifiStore';
 import {
   buildStoragePath,
@@ -328,117 +329,123 @@ async function sendTransferCore(
   const transferId = generateTransferDocId();
 
   // 1. Stream immediately over pre-connected Direct Wi-Fi DataChannel (0ms handshake!)
+  //    On cellular SIM data (or offline), skip WebRTC checks completely and go straight to Cloud Mode.
   const preconnector = input.preconnector ?? null;
-  if (preconnector) {
-    const linkStatus = preconnector.getStatus();
-    const needsRetryForLargeFile = input.file.size > BLUEPRINT_LIMITS.CLOUD_FILE_SIZE_MAX_BYTES;
+  if (!isDirectWifiBlockedByNetwork()) {
+    if (preconnector) {
+      if (!preconnector.isDisabledByNetwork()) {
+        const needsRetryForLargeFile = input.file.size > BLUEPRINT_LIMITS.CLOUD_FILE_SIZE_MAX_BYTES;
+        const canTryWifi =
+          preconnector.hasOpenChannel() || preconnector.isConnecting() || needsRetryForLargeFile;
 
-    if (linkStatus === 'connected' || linkStatus === 'checking' || needsRetryForLargeFile) {
-      if (!preconnector.hasOpenChannel()) {
-        await ensureSharedOffice();
-      }
-      onProgress?.({
-        mode: 'wifi',
-        stage: preconnector.hasOpenChannel() ? 'transferring' : 'connecting',
-        completedChunks: 0,
-        totalChunks: 1,
-        percent: preconnector.hasOpenChannel() ? 1 : 5,
-      });
-
-      const deliveredViaWifi = await preconnector.sendFile(
-        {
-          file: input.file,
-          transferId,
-          senderRole: cleanSenderRole,
-          senderName: cleanSenderName,
-          senderAvatar: cleanSenderAvatar,
-          senderDeviceId,
-          targetPc: cleanTargetPc,
-          taskTag: input.taskTag,
-          note: cleanNote,
-          voiceNoteData: voiceData,
-          voiceNoteMimeType: voiceMime,
-          voiceNoteDurationSec: voiceDurationSec,
-          onProgress: (percent) => {
-            onProgress?.({
-              mode: 'wifi',
-              stage: 'transferring',
-              completedChunks: percent === 100 ? 1 : 0,
-              totalChunks: 1,
-              percent,
-            });
-          },
-        },
-        { retryIfFailed: needsRetryForLargeFile }
-      );
-
-      if (deliveredViaWifi) {
-        void writeSentReceiptBestEffort({
-          transferId,
-          senderDeviceId,
-          senderRole: cleanSenderRole,
-          displayLabel: receiptDisplayLabel,
-          taskTag: input.taskTag,
-          targetPc: cleanTargetPc,
-          mode: 'wifi',
-        });
-        return { transferId, mode: 'wifi' };
-      }
-    }
-  } else {
-    await ensureSharedOffice();
-    const onlinePeers =
-      input.knownPeers && input.knownPeers.length > 0
-        ? input.knownPeers
-        : await findOnlineTargetPeers(cleanTargetPc);
-    if (onlinePeers.length > 0) {
-      const tempPool = new DirectWifiPreconnector(() => {});
-      try {
-        tempPool.syncTargetPeers(onlinePeers, true);
-        onProgress?.({
-          mode: 'wifi',
-          stage: 'connecting',
-          completedChunks: 0,
-          totalChunks: 1,
-          percent: 5,
-        });
-        const delivered = await tempPool.sendFile({
-          file: input.file,
-          transferId,
-          senderRole: cleanSenderRole,
-          senderName: cleanSenderName,
-          senderAvatar: cleanSenderAvatar,
-          senderDeviceId,
-          targetPc: cleanTargetPc,
-          taskTag: input.taskTag,
-          note: cleanNote,
-          voiceNoteData: voiceData,
-          voiceNoteMimeType: voiceMime,
-          voiceNoteDurationSec: voiceDurationSec,
-          onProgress: (percent) => {
-            onProgress?.({
-              mode: 'wifi',
-              stage: 'transferring',
-              completedChunks: percent === 100 ? 1 : 0,
-              totalChunks: 1,
-              percent,
-            });
-          },
-        });
-        if (delivered) {
-          void writeSentReceiptBestEffort({
-            transferId,
-            senderDeviceId,
-            senderRole: cleanSenderRole,
-            displayLabel: receiptDisplayLabel,
-            taskTag: input.taskTag,
-            targetPc: cleanTargetPc,
+        if (canTryWifi) {
+          if (!preconnector.hasOpenChannel()) {
+            await ensureSharedOffice();
+          }
+          onProgress?.({
             mode: 'wifi',
+            stage: preconnector.hasOpenChannel() ? 'transferring' : 'connecting',
+            completedChunks: 0,
+            totalChunks: 1,
+            percent: preconnector.hasOpenChannel() ? 1 : 5,
           });
-          return { transferId, mode: 'wifi' };
+
+          const deliveredViaWifi = await preconnector.sendFile(
+            {
+              file: input.file,
+              transferId,
+              senderRole: cleanSenderRole,
+              senderName: cleanSenderName,
+              senderAvatar: cleanSenderAvatar,
+              senderDeviceId,
+              targetPc: cleanTargetPc,
+              taskTag: input.taskTag,
+              note: cleanNote,
+              voiceNoteData: voiceData,
+              voiceNoteMimeType: voiceMime,
+              voiceNoteDurationSec: voiceDurationSec,
+              onProgress: (percent) => {
+                onProgress?.({
+                  mode: 'wifi',
+                  stage: 'transferring',
+                  completedChunks: percent === 100 ? 1 : 0,
+                  totalChunks: 1,
+                  percent,
+                });
+              },
+            },
+            { retryIfFailed: needsRetryForLargeFile }
+          );
+
+          if (deliveredViaWifi) {
+            void writeSentReceiptBestEffort({
+              transferId,
+              senderDeviceId,
+              senderRole: cleanSenderRole,
+              displayLabel: receiptDisplayLabel,
+              taskTag: input.taskTag,
+              targetPc: cleanTargetPc,
+              mode: 'wifi',
+            });
+            return { transferId, mode: 'wifi' };
+          }
         }
-      } finally {
-        tempPool.destroy();
+      }
+    } else {
+      await ensureSharedOffice();
+      const onlinePeers =
+        input.knownPeers && input.knownPeers.length > 0
+          ? input.knownPeers
+          : await findOnlineTargetPeers(cleanTargetPc);
+      if (onlinePeers.length > 0) {
+        const tempPool = new DirectWifiPreconnector(() => {});
+        try {
+          tempPool.syncTargetPeers(onlinePeers, true);
+          onProgress?.({
+            mode: 'wifi',
+            stage: 'connecting',
+            completedChunks: 0,
+            totalChunks: 1,
+            percent: 5,
+          });
+          const delivered = await tempPool.sendFile({
+            file: input.file,
+            transferId,
+            senderRole: cleanSenderRole,
+            senderName: cleanSenderName,
+            senderAvatar: cleanSenderAvatar,
+            senderDeviceId,
+            targetPc: cleanTargetPc,
+            taskTag: input.taskTag,
+            note: cleanNote,
+            voiceNoteData: voiceData,
+            voiceNoteMimeType: voiceMime,
+            voiceNoteDurationSec: voiceDurationSec,
+            onProgress: (percent) => {
+              onProgress?.({
+                mode: 'wifi',
+                stage: 'transferring',
+                completedChunks: percent === 100 ? 1 : 0,
+                totalChunks: 1,
+                percent,
+              });
+            },
+          });
+          if (delivered) {
+            void writeSentReceiptBestEffort({
+              transferId,
+              senderDeviceId,
+              senderRole: cleanSenderRole,
+              displayLabel: receiptDisplayLabel,
+              taskTag: input.taskTag,
+              targetPc: cleanTargetPc,
+              mode: 'wifi',
+            });
+            return { transferId, mode: 'wifi' };
+          }
+        } finally {
+          tempPool.destroy();
+        }
       }
     }
   }

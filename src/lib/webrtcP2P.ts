@@ -24,6 +24,14 @@ import {
 import { db } from './firebase';
 import { saveLocalWifiTransfer } from './localWifiStore';
 import {
+  getInitialDisplayWifiStatus,
+  isDirectWifiBlockedByNetwork,
+  loadLastKnownLinkStatus,
+  saveLastKnownLinkStatus,
+  subscribeNetworkChanges,
+  type DetectedNetworkKind,
+} from './networkMode';
+import {
   extractSafeExtension,
   resolveSafeMimeType,
   sanitizeFileName,
@@ -990,36 +998,75 @@ export class DirectWifiPreconnector {
   private links = new Map<string, ManagedPeerLink>();
   private currentTargetPeers: OnlineOfficePeer[] = [];
   private presenceLoaded = false;
-  private status: WifiLinkStatus = 'checking';
+  private status: WifiLinkStatus;
+  private networkBlocked: boolean;
   private destroyed = false;
   private reconnectTimer: number | null = null;
+  private unsubscribeNetwork: (() => void) | null = null;
   private onStatusChange: (status: WifiLinkStatus) => void;
 
   constructor(onStatusChange: (status: WifiLinkStatus) => void) {
     this.onStatusChange = onStatusChange;
-    if (typeof window !== 'undefined') {
-      window.addEventListener('online', this.handleWakeOrOnline);
-      document.addEventListener('visibilitychange', this.handleVisibilityChange);
-    }
+    this.networkBlocked = isDirectWifiBlockedByNetwork();
+    this.status = getInitialDisplayWifiStatus();
+
+    this.unsubscribeNetwork = subscribeNetworkChanges(this.handleNetworkEvent);
   }
 
-  private handleWakeOrOnline = () => {
+  private handleNetworkEvent = (
+    kind: DetectedNetworkKind,
+    _reason: 'connection' | 'online' | 'offline' | 'visible'
+  ) => {
     if (this.destroyed) return;
+    const shouldBlock = kind === 'cellular' || kind === 'offline';
+
+    if (shouldBlock) {
+      this.networkBlocked = true;
+      this.closeAllLinks();
+      if (this.status !== 'cloud') {
+        this.status = 'cloud';
+        this.onStatusChange('cloud');
+      }
+      return;
+    }
+
+    const wasBlocked = this.networkBlocked;
+    this.networkBlocked = false;
+
+    // Switching back from cellular/offline to Wi-Fi: restore last-known status immediately
+    // while silently re-connecting WebRTC in the background (no "Checking..." flash).
+    if (wasBlocked) {
+      const restored = loadLastKnownLinkStatus();
+      if (this.status !== restored) {
+        this.status = restored;
+        this.onStatusChange(restored);
+      }
+    }
+
     this.retryDisconnected();
   };
 
-  private handleVisibilityChange = () => {
-    if (this.destroyed) return;
-    if (document.visibilityState === 'visible') {
-      this.retryDisconnected();
+  private closeAllLinks() {
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
     }
-  };
+    for (const link of this.links.values()) {
+      link.close();
+    }
+    this.links.clear();
+  }
+
+  isDisabledByNetwork(): boolean {
+    return this.networkBlocked;
+  }
 
   getStatus(): WifiLinkStatus {
     return this.status;
   }
 
   hasOpenChannel(): boolean {
+    if (this.networkBlocked) return false;
     for (const peer of this.currentTargetPeers) {
       const link = this.links.get(peer.sessionId);
       if (link && link.state === 'open' && link.channel?.readyState === 'open') {
@@ -1029,11 +1076,33 @@ export class DirectWifiPreconnector {
     return false;
   }
 
+  isConnecting(): boolean {
+    if (this.networkBlocked) return false;
+    for (const peer of this.currentTargetPeers) {
+      const link = this.links.get(peer.sessionId);
+      if (link && link.state === 'connecting') {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private emitStatus() {
-    let next: WifiLinkStatus;
+    if (this.networkBlocked) {
+      if (this.status !== 'cloud') {
+        this.status = 'cloud';
+        this.onStatusChange('cloud');
+      }
+      return;
+    }
+
+    // While presence hasn't loaded yet, silently hold last-known status (zero "Checking..." flash)
     if (!this.presenceLoaded) {
-      next = 'checking';
-    } else if (this.currentTargetPeers.length === 0) {
+      return;
+    }
+
+    let next: 'connected' | 'cloud' | null = null;
+    if (this.currentTargetPeers.length === 0) {
       next = 'cloud';
     } else {
       let anyOpen = false;
@@ -1048,12 +1117,21 @@ export class DirectWifiPreconnector {
           anyConnecting = true;
         }
       }
-      next = anyOpen ? 'connected' : anyConnecting ? 'checking' : 'cloud';
+
+      if (anyOpen) {
+        next = 'connected';
+      } else if (!anyConnecting) {
+        next = 'cloud';
+      }
+      // If still connecting in the background, keep showing the last-known status without flashing "Checking..."
     }
 
-    if (next !== this.status) {
-      this.status = next;
-      this.onStatusChange(next);
+    if (next) {
+      saveLastKnownLinkStatus(next);
+      if (next !== this.status) {
+        this.status = next;
+        this.onStatusChange(next);
+      }
     }
   }
 
@@ -1065,6 +1143,13 @@ export class DirectWifiPreconnector {
     this.presenceLoaded = presenceLoaded;
     const capped = targetPeers.slice(0, 5);
     this.currentTargetPeers = capped;
+
+    // On cellular SIM data or offline, skip all WebRTC signaling & peer connections immediately
+    if (this.networkBlocked) {
+      this.closeAllLinks();
+      this.emitStatus();
+      return;
+    }
 
     const wantedIds = new Set(capped.map((p) => p.sessionId));
 
@@ -1093,7 +1178,7 @@ export class DirectWifiPreconnector {
    * and re-attempts background pre-connection to online target PCs.
    */
   retryDisconnected() {
-    if (this.destroyed || !this.presenceLoaded) return;
+    if (this.destroyed || this.networkBlocked || !this.presenceLoaded) return;
     for (const [sessionId, link] of Array.from(this.links.entries())) {
       if (link.state === 'failed' || (link.state === 'open' && link.channel?.readyState !== 'open')) {
         link.close();
@@ -1104,13 +1189,13 @@ export class DirectWifiPreconnector {
   }
 
   private scheduleReconnect(peer: OnlineOfficePeer) {
-    if (this.destroyed) return;
+    if (this.destroyed || this.networkBlocked) return;
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
     }
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
-      if (this.destroyed) return;
+      if (this.destroyed || this.networkBlocked) return;
       const stillWanted = this.currentTargetPeers.some((p) => p.sessionId === peer.sessionId);
       if (!stillWanted) return;
       const existing = this.links.get(peer.sessionId);
@@ -1398,6 +1483,8 @@ export class DirectWifiPreconnector {
             Boolean(link && link.state === 'open' && link.channel?.readyState === 'open')
         );
 
+    if (this.destroyed || this.networkBlocked) return false;
+
     let openLinks = getOpenLinks();
 
     // If background handshake is still running, wait for it rather than starting a second one
@@ -1410,7 +1497,7 @@ export class DirectWifiPreconnector {
         await Promise.all(connectingLinks.map((l) => l.connectPromise));
         openLinks = getOpenLinks();
       } else if (options?.retryIfFailed) {
-        // Optional fresh attempt (e.g. for >10 MB files that require Direct Wi-Fi)
+        // Optional fresh attempt (e.g. for >50 MB files that require Direct Wi-Fi)
         this.retryDisconnected();
         const freshConnecting = this.currentTargetPeers
           .map((p) => this.links.get(p.sessionId))
@@ -1459,17 +1546,10 @@ export class DirectWifiPreconnector {
   destroy() {
     if (this.destroyed) return;
     this.destroyed = true;
-    if (this.reconnectTimer !== null) {
-      window.clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
+    if (this.unsubscribeNetwork) {
+      this.unsubscribeNetwork();
+      this.unsubscribeNetwork = null;
     }
-    if (typeof window !== 'undefined') {
-      window.removeEventListener('online', this.handleWakeOrOnline);
-      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
-    }
-    for (const link of this.links.values()) {
-      link.close();
-    }
-    this.links.clear();
+    this.closeAllLinks();
   }
 }

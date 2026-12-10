@@ -640,13 +640,15 @@ export function DesktopMessengerView({
       <aside className="w-[320px] xl:w-[344px] shrink-0 bg-white border-r border-slate-200/90 flex flex-col">
         {/* Sidebar Row 1: Brand + Editable Office Name + Auto-Save + Bell */}
         <div className="px-3 py-2.5 border-b border-slate-200/80 space-y-2 shrink-0">
-          <div className="flex items-center justify-between gap-2">
+          <div className="pwa-titlebar-drag flex items-center justify-between gap-2 min-h-[34px]">
             <div className="flex items-center gap-2 min-w-0">
               <img
                 src="./icon.svg"
-                alt=""
-                aria-hidden="true"
-                className="w-7 h-7 shrink-0"
+                alt="SiteDrop"
+                width={28}
+                height={28}
+                draggable={false}
+                className="w-7 h-7 rounded-[7px] shrink-0 select-none"
               />
               {editingName ? (
                 <div className="flex items-center gap-1 min-w-0">
@@ -967,7 +969,7 @@ export function DesktopMessengerView({
       {/* ================================================================= */}
       <section className="flex-1 flex flex-col min-w-0 bg-[#F1F5F9]">
         {/* Chat Thread Header */}
-        <header className="h-14 shrink-0 bg-white border-b border-slate-200/80 px-5 flex items-center justify-between gap-4">
+        <header className="pwa-titlebar-drag pwa-wco-right-safe h-14 shrink-0 bg-white border-b border-slate-200/80 px-5 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             {activeThread ? (
               <UserAvatar
