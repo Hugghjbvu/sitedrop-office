@@ -1,7 +1,7 @@
 {
   "id": "/sitedrop-office/",
-  "name": "SiteDrop",
-  "short_name": "SiteDrop",
+  "name": "Construction Office File Desk",
+  "short_name": "File Desk",
   "description": "Fast construction office file-sharing web app for mobile Staff Upload and desktop Office PC Inbox.",
   "display": "standalone",
   "display_override": ["window-controls-overlay", "standalone"],

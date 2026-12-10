@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sitedrop-shell-v6';
+const CACHE_NAME = 'sitedrop-shell-v7';
 const SHARE_CACHE_NAME = 'sitedrop-share-target-v1';
 const APP_SHELL = ['./', './index.html', './manifest.json', './icon.svg', './icon-192.png', './icon-512.png'];
 
