@@ -948,11 +948,11 @@ export function MobileMessengerView({
   };
 
   return (
-    <div className="h-full w-full flex flex-col md:flex-row bg-[#edf1f5] md:bg-[#F1F5F9] overflow-hidden overscroll-none">
+    <div className="h-[100dvh] w-full flex flex-col md:flex-row bg-[#edf1f5] md:bg-[#F1F5F9] overflow-hidden overscroll-none">
       {/* Desktop Left Sidebar (>= 768px): User Profile + Target PC Selector */}
-      <aside className="hidden md:flex md:w-[280px] shrink-0 bg-white border-r border-slate-200/90 flex-col">
+      <aside className="hidden md:flex md:w-[280px] lg:w-[300px] shrink-0 bg-white border-r border-slate-200/90 flex-col">
         {/* Brand Row */}
-        <div className="h-14 shrink-0 px-4 border-b border-slate-200/80 flex items-center justify-between gap-2">
+        <div className="pwa-titlebar-drag h-14 shrink-0 px-4 border-b border-slate-200/80 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <img
               src="./icon.svg"
@@ -1073,7 +1073,7 @@ export function MobileMessengerView({
         )}
 
         {/* Desktop Top Chat Header (>= 768px) */}
-        <header className="hidden md:flex h-14 shrink-0 bg-white border-b border-slate-200/80 px-5 items-center justify-between gap-4 z-20">
+        <header className="pwa-titlebar-drag pwa-wco-right-safe hidden md:flex h-14 shrink-0 bg-white border-b border-slate-200/80 px-5 items-center justify-between gap-4 z-20">
           <div className="flex items-center gap-3 min-w-0">
             <div className="relative w-9 h-9 rounded-full bg-slate-900 text-white flex items-center justify-center shrink-0">
               <Monitor className="w-4 h-4" />

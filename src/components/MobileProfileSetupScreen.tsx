@@ -75,7 +75,7 @@ export function MobileProfileSetupScreen({
     e.preventDefault();
     const trimmedName = name.trim();
     if (!trimmedName) {
-      setErrorMsg('Please enter your full name to continue.');
+      setErrorMsg('Please enter your name.');
       return;
     }
     setErrorMsg(null);
@@ -87,98 +87,79 @@ export function MobileProfileSetupScreen({
   };
 
   return (
-    <div className="h-full w-full bg-[#F1F5F9] flex flex-col overflow-hidden overscroll-none">
-      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-6 pb-[calc(24px+env(safe-area-inset-bottom))] md:flex md:items-center md:justify-center">
-        <div className="w-full max-w-[400px] mx-auto">
-          <form
-            onSubmit={handleSubmit}
-            className="bg-white border border-slate-200/90 rounded-2xl p-5 md:p-6 shadow-sm space-y-5"
-          >
-            {/* Compact Brand Header inside Card */}
-            <div className="flex items-center gap-3 pb-1 border-b border-slate-100">
+    <form
+      onSubmit={handleSubmit}
+      className="h-[100dvh] w-full bg-[#F1F5F9] md:bg-white overflow-y-auto md:overflow-hidden overscroll-none"
+    >
+      <input
+        ref={fileRef}
+        type="file"
+        accept="image/*"
+        onChange={(e) => void handleAvatarChange(e)}
+        className="sr-only"
+      />
+
+      {/* Full-Screen 2-Column Split on Desktop (>= 768px), Compact Single Column on Mobile (< 768px) */}
+      <div className="min-h-full md:h-full w-full px-4 py-6 pb-[calc(24px+env(safe-area-inset-bottom))] md:p-0 flex flex-col justify-center md:grid md:grid-cols-2">
+        {/* LEFT HALF: Deep Navy Panel on Desktop, Top Card Section on Mobile */}
+        <section className="w-full max-w-[400px] md:max-w-none mx-auto bg-white md:bg-[#0F172A] border border-b-0 md:border-0 border-slate-200/90 rounded-t-2xl md:rounded-none px-5 pt-6 pb-5 md:px-12 md:py-10 flex flex-col items-center justify-center">
+          <div className="w-full max-w-[340px] flex flex-col items-center gap-6 md:gap-8">
+            {/* Logo & Title */}
+            <div className="flex items-center gap-3">
               <img
                 src="./icon.svg"
-                alt=""
-                aria-hidden="true"
-                className="w-9 h-9 rounded-[9px] shrink-0 select-none shadow-2xs"
+                alt="Site Drop"
+                width={40}
+                height={40}
+                draggable={false}
+                className="w-10 h-10 md:w-11 md:h-11 rounded-[10px] shrink-0 select-none shadow-sm"
               />
-              <div className="min-w-0">
-                <h1 className="font-display text-base font-bold text-slate-900 leading-tight">
-                  Welcome to Site Drop
-                </h1>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Set up your name and department once
-                </p>
-              </div>
+              <h1 className="font-display text-xl md:text-2xl font-bold tracking-[-0.02em] text-slate-900 md:text-white whitespace-nowrap">
+                Site Drop
+              </h1>
             </div>
-            {errorMsg && (
-              <div
-                role="alert"
-                className="px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-xs font-medium text-red-700"
+
+            {/* Large Tap-to-Upload Profile Photo Circle */}
+            <div className="flex flex-col items-center gap-2.5">
+              <button
+                type="button"
+                disabled={busyAvatar}
+                onClick={() => fileRef.current?.click()}
+                aria-label="Upload profile photo"
+                className="relative group rounded-full cursor-pointer disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-orange-500"
               >
-                {errorMsg}
-              </div>
-            )}
+                <div className="md:scale-125 md:my-2 transition-transform group-hover:opacity-95">
+                  <UserAvatar
+                    name={name}
+                    role={effectiveRole}
+                    avatarUrl={avatar}
+                    size="lg"
+                  />
+                </div>
+                <span className="absolute -bottom-1 -right-1 md:bottom-0 md:right-0 w-8 h-8 md:w-9 md:h-9 rounded-full bg-orange-600 group-hover:bg-orange-500 text-white border-2 border-white md:border-[#0F172A] flex items-center justify-center shadow-sm transition-colors">
+                  <Camera className="w-3.5 h-3.5 md:w-4 md:h-4" />
+                </span>
+              </button>
 
-            {/* Optional Profile Photo */}
-            <div className="flex flex-col items-center gap-2">
-              <div className="relative">
-                <UserAvatar
-                  name={name}
-                  role={effectiveRole}
-                  avatarUrl={avatar}
-                  size="lg"
-                />
+              {avatar && (
                 <button
                   type="button"
-                  disabled={busyAvatar}
-                  onClick={() => fileRef.current?.click()}
-                  aria-label="Upload profile photo"
-                  className="absolute -bottom-1 -right-1 w-8 h-8 rounded-full bg-orange-600 hover:bg-orange-700 text-white border-2 border-white flex items-center justify-center shadow-sm cursor-pointer disabled:opacity-60"
+                  onClick={() => setAvatar('')}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-red-600 md:text-slate-400 md:hover:text-red-400 cursor-pointer transition-colors"
                 >
-                  <Camera className="w-3.5 h-3.5" />
+                  <Trash2 className="w-3 h-3" />
+                  <span>Remove</span>
                 </button>
-              </div>
-              <input
-                ref={fileRef}
-                type="file"
-                accept="image/*"
-                onChange={(e) => void handleAvatarChange(e)}
-                className="sr-only"
-              />
-              <div className="flex items-center gap-3 text-xs">
-                <button
-                  type="button"
-                  disabled={busyAvatar}
-                  onClick={() => fileRef.current?.click()}
-                  className="font-semibold text-orange-700 hover:text-orange-800 cursor-pointer"
-                >
-                  {busyAvatar
-                    ? 'Processing...'
-                    : avatar
-                      ? 'Change photo'
-                      : 'Add photo (optional)'}
-                </button>
-                {avatar && (
-                  <button
-                    type="button"
-                    onClick={() => setAvatar('')}
-                    className="inline-flex items-center gap-1 font-medium text-slate-500 hover:text-red-600 cursor-pointer"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                    <span>Remove</span>
-                  </button>
-                )}
-              </div>
+              )}
             </div>
 
-            {/* Full Name */}
-            <div>
+            {/* Full Name Input */}
+            <div className="w-full">
               <label
                 htmlFor="sitedrop-setup-name"
-                className="block text-xs font-semibold text-slate-700 mb-1.5"
+                className="block text-xs font-semibold text-slate-700 md:text-slate-300 mb-1.5"
               >
-                Full Name <span className="text-orange-600">*</span>
+                Full Name
               </label>
               <input
                 id="sitedrop-setup-name"
@@ -192,17 +173,31 @@ export function MobileProfileSetupScreen({
                   if (errorMsg) setErrorMsg(null);
                 }}
                 maxLength={BLUEPRINT_LIMITS.SENDER_NAME_MAX_LENGTH}
-                placeholder="e.g. Qadeer, Ishfaque, Subhan"
-                className="w-full min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:border-orange-600 focus:ring-2 focus:ring-orange-600/15"
+                placeholder="Your name"
+                className="w-full min-h-[46px] md:min-h-[48px] px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:border-orange-600 focus:ring-2 focus:ring-orange-600/15 md:bg-white/10 md:border-white/15 md:text-white md:placeholder:text-slate-400 md:focus:bg-white/15 md:focus:border-orange-500 md:focus:ring-orange-500/25 transition-colors"
               />
             </div>
+          </div>
+        </section>
 
-            {/* Department / Role */}
+        {/* RIGHT HALF: Clean White Panel on Desktop, Bottom Card Section on Mobile */}
+        <section className="w-full max-w-[400px] md:max-w-none mx-auto bg-white border border-t-0 md:border-0 border-slate-200/90 rounded-b-2xl md:rounded-none px-5 pt-0 pb-6 md:px-12 md:py-10 flex flex-col items-center justify-center shadow-sm md:shadow-none">
+          <div className="w-full max-w-[420px] space-y-6">
+            {errorMsg && (
+              <div
+                role="alert"
+                className="px-3.5 py-2.5 rounded-xl bg-red-50 border border-red-200 text-xs font-medium text-red-700"
+              >
+                {errorMsg}
+              </div>
+            )}
+
+            {/* Department 3x3 Grid */}
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                Department / Role
+              <label className="block text-xs md:text-sm font-semibold text-slate-700 md:text-slate-900 mb-2.5 md:mb-3">
+                Department
               </label>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-3 gap-2 md:gap-3">
                 {PRESET_SENDER_ROLES.map((preset) => {
                   const active = selectedPreset === preset;
                   return (
@@ -210,10 +205,10 @@ export function MobileProfileSetupScreen({
                       key={preset}
                       type="button"
                       onClick={() => setSelectedPreset(preset)}
-                      className={`min-h-[42px] px-2 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer text-center leading-tight ${
+                      className={`min-h-[44px] md:min-h-[54px] px-2.5 py-2 rounded-xl text-xs md:text-[13px] font-semibold border transition-colors cursor-pointer text-center leading-tight ${
                         active
-                          ? 'bg-slate-900 border-slate-900 text-white'
-                          : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                          ? 'bg-slate-900 border-slate-900 text-white shadow-xs'
+                          : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100 hover:border-slate-300'
                       }`}
                     >
                       {preset}
@@ -223,37 +218,33 @@ export function MobileProfileSetupScreen({
               </div>
 
               {selectedPreset === 'Others' && (
-                <div className="mt-2.5">
-                  <label
-                    htmlFor="sitedrop-setup-custom-role"
-                    className="block text-[11px] font-semibold text-slate-600 mb-1"
-                  >
-                    Custom Role / Department
-                  </label>
+                <div className="mt-3">
                   <input
                     id="sitedrop-setup-custom-role"
                     type="text"
+                    aria-label="Custom department"
                     value={customRole}
                     onChange={(e) => setCustomRole(e.target.value)}
                     maxLength={BLUEPRINT_LIMITS.SENDER_ROLE_MAX_LENGTH}
-                    placeholder="e.g. Store, Electrical, Accounts"
-                    className="w-full min-h-[42px] px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:border-orange-600 focus:ring-2 focus:ring-orange-600/15"
+                    placeholder="Department name"
+                    className="w-full min-h-[44px] px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:border-orange-600 focus:ring-2 focus:ring-orange-600/15"
                   />
                 </div>
               )}
             </div>
 
+            {/* Continue CTA */}
             <button
               type="submit"
               disabled={!name.trim() || busyAvatar}
-              className="w-full min-h-[48px] px-4 py-2.5 bg-orange-600 hover:bg-orange-700 disabled:bg-slate-300 text-white text-sm font-semibold rounded-xl transition-colors inline-flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed shadow-xs"
+              className="w-full min-h-[48px] md:min-h-[52px] px-4 py-2.5 bg-orange-600 hover:bg-orange-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-sm font-semibold rounded-xl transition-colors inline-flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed shadow-xs"
             >
-              <span>Continue to Chat</span>
+              <span>Continue</span>
               <ArrowRight className="w-4 h-4 shrink-0" />
             </button>
-          </form>
-        </div>
+          </div>
+        </section>
       </div>
-    </div>
+    </form>
   );
 }
