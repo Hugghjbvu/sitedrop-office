@@ -16,6 +16,7 @@ import type { VoiceNoteAttachment } from '../types';
 
 const MIN_HOLD_DURATION_MS = 500;
 const SLIDE_CANCEL_THRESHOLD_PX = 70;
+const SLIDE_LOCK_THRESHOLD_PX = 60;
 const HOLD_HINT_DURATION_MS = 1800;
 
 interface UseHoldToRecordVoiceOptions {
@@ -27,9 +28,13 @@ interface UseHoldToRecordVoiceOptions {
 export interface HoldToRecordVoiceState {
   voiceSupported: boolean;
   isRecording: boolean;
+  isLocked: boolean;
   recordingSec: number;
   dragLeftPx: number;
+  dragUpPx: number;
   hintText: string | null;
+  cancelLockedRecording: () => void;
+  sendLockedRecording: () => void;
   micButtonHandlers: {
     onPointerDown: (e: PointerEvent<HTMLButtonElement>) => void;
     onPointerMove: (e: PointerEvent<HTMLButtonElement>) => void;
@@ -47,15 +52,19 @@ export function useHoldToRecordVoice({
   const voiceSupported = useMemo(() => isVoiceRecordingSupported(), []);
 
   const [isRecording, setIsRecording] = useState(false);
+  const [isLocked, setIsLocked] = useState(false);
   const [recordingSec, setRecordingSec] = useState(0);
   const [dragLeftPx, setDragLeftPx] = useState(0);
+  const [dragUpPx, setDragUpPx] = useState(0);
   const [hintText, setHintText] = useState<string | null>(null);
 
   const recorderRef = useRef<ActiveVoiceRecorder | null>(null);
   const gestureIdRef = useRef(0);
   const isHoldingRef = useRef(false);
+  const isLockedRef = useRef(false);
   const activePointerIdRef = useRef<number | null>(null);
   const startXRef = useRef(0);
+  const startYRef = useRef(0);
   const pressStartMsRef = useRef(0);
   const hintTimerRef = useRef<number | null>(null);
 
@@ -84,6 +93,7 @@ export function useHoldToRecordVoice({
   const abortRecording = useCallback(() => {
     gestureIdRef.current += 1;
     isHoldingRef.current = false;
+    isLockedRef.current = false;
     activePointerIdRef.current = null;
 
     const active = recorderRef.current;
@@ -93,8 +103,36 @@ export function useHoldToRecordVoice({
     }
 
     setIsRecording(false);
+    setIsLocked(false);
     setRecordingSec(0);
     setDragLeftPx(0);
+    setDragUpPx(0);
+  }, []);
+
+  const sendLockedRecording = useCallback(() => {
+    if (!isLockedRef.current) return;
+
+    gestureIdRef.current += 1;
+    isHoldingRef.current = false;
+    isLockedRef.current = false;
+    activePointerIdRef.current = null;
+
+    const active = recorderRef.current;
+    recorderRef.current = null;
+
+    setIsRecording(false);
+    setIsLocked(false);
+    setRecordingSec(0);
+    setDragLeftPx(0);
+    setDragUpPx(0);
+
+    if (!active) return;
+
+    void active.stop().then((attachment) => {
+      if (attachment) {
+        void onSendRef.current(attachment);
+      }
+    });
   }, []);
 
   useEffect(() => {
@@ -108,7 +146,7 @@ export function useHoldToRecordVoice({
 
   const handlePointerDown = useCallback(
     (e: PointerEvent<HTMLButtonElement>) => {
-      if (disabled || !voiceSupported) return;
+      if (disabled || !voiceSupported || isLockedRef.current) return;
       // Ignore right/middle mouse clicks
       if (e.pointerType === 'mouse' && e.button !== 0) return;
 
@@ -121,7 +159,7 @@ export function useHoldToRecordVoice({
       }
       setHintText(null);
 
-      // Capture pointer so horizontal drag & release are tracked reliably
+      // Capture pointer so horizontal/vertical drags & release are tracked reliably
       try {
         e.currentTarget.setPointerCapture(e.pointerId);
       } catch {
@@ -130,28 +168,35 @@ export function useHoldToRecordVoice({
 
       const gestureId = ++gestureIdRef.current;
       isHoldingRef.current = true;
+      isLockedRef.current = false;
       activePointerIdRef.current = e.pointerId;
       startXRef.current = e.clientX;
+      startYRef.current = e.clientY;
       pressStartMsRef.current = Date.now();
 
       setIsRecording(true);
+      setIsLocked(false);
       setRecordingSec(0);
       setDragLeftPx(0);
+      setDragUpPx(0);
 
       void startVoiceNoteRecording({
         onTick: (sec) => {
-          if (gestureIdRef.current === gestureId && isHoldingRef.current) {
+          if (gestureIdRef.current === gestureId && (isHoldingRef.current || isLockedRef.current)) {
             setRecordingSec(sec);
           }
         },
         onAutoComplete: (attachment, errMsg) => {
           if (gestureIdRef.current !== gestureId) return;
           isHoldingRef.current = false;
+          isLockedRef.current = false;
           activePointerIdRef.current = null;
           recorderRef.current = null;
           setIsRecording(false);
+          setIsLocked(false);
           setRecordingSec(0);
           setDragLeftPx(0);
+          setDragUpPx(0);
 
           if (errMsg) {
             onErrorRef.current?.(errMsg);
@@ -165,7 +210,7 @@ export function useHoldToRecordVoice({
         .then((active) => {
           // If the user released or cancelled while getUserMedia / permission prompt was open,
           // stop all audio tracks immediately so recording never gets stuck.
-          if (gestureIdRef.current !== gestureId || !isHoldingRef.current) {
+          if (gestureIdRef.current !== gestureId || (!isHoldingRef.current && !isLockedRef.current)) {
             active.cancel();
             return;
           }
@@ -174,11 +219,14 @@ export function useHoldToRecordVoice({
         .catch((err: unknown) => {
           if (gestureIdRef.current !== gestureId) return;
           isHoldingRef.current = false;
+          isLockedRef.current = false;
           activePointerIdRef.current = null;
           recorderRef.current = null;
           setIsRecording(false);
+          setIsLocked(false);
           setRecordingSec(0);
           setDragLeftPx(0);
+          setDragUpPx(0);
 
           const msg =
             err instanceof DOMException && err.name === 'NotAllowedError'
@@ -194,13 +242,34 @@ export function useHoldToRecordVoice({
 
   const handlePointerMove = useCallback(
     (e: PointerEvent<HTMLButtonElement>) => {
-      if (!isHoldingRef.current) return;
+      if (!isHoldingRef.current || isLockedRef.current) return;
       if (activePointerIdRef.current !== null && activePointerIdRef.current !== e.pointerId) {
         return;
       }
 
       const deltaLeft = Math.max(0, startXRef.current - e.clientX);
-      if (deltaLeft >= SLIDE_CANCEL_THRESHOLD_PX) {
+      const deltaUp = Math.max(0, startYRef.current - e.clientY);
+
+      // Slide UP >= 60px -> switch to hands-free Locked Recording mode
+      if (deltaUp >= SLIDE_LOCK_THRESHOLD_PX && deltaUp > deltaLeft) {
+        try {
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
+        } catch {
+          // Ignore release errors
+        }
+        isHoldingRef.current = false;
+        isLockedRef.current = true;
+        activePointerIdRef.current = null;
+        setIsLocked(true);
+        setDragLeftPx(0);
+        setDragUpPx(0);
+        return;
+      }
+
+      // Slide LEFT >= 70px -> cancel and discard recording
+      if (deltaLeft >= SLIDE_CANCEL_THRESHOLD_PX && deltaLeft >= deltaUp) {
         try {
           if (e.currentTarget.hasPointerCapture(e.pointerId)) {
             e.currentTarget.releasePointerCapture(e.pointerId);
@@ -212,13 +281,20 @@ export function useHoldToRecordVoice({
         return;
       }
 
-      setDragLeftPx(deltaLeft);
+      if (deltaUp > deltaLeft) {
+        setDragUpPx(deltaUp);
+        setDragLeftPx(0);
+      } else {
+        setDragLeftPx(deltaLeft);
+        setDragUpPx(0);
+      }
     },
     [abortRecording]
   );
 
   const handlePointerUp = useCallback(
     (e: PointerEvent<HTMLButtonElement>) => {
+      if (isLockedRef.current) return;
       if (!isHoldingRef.current) return;
       if (activePointerIdRef.current !== null && activePointerIdRef.current !== e.pointerId) {
         return;
@@ -241,6 +317,7 @@ export function useHoldToRecordVoice({
       setIsRecording(false);
       setRecordingSec(0);
       setDragLeftPx(0);
+      setDragUpPx(0);
 
       // Released before getUserMedia resolved (e.g. brief tap or first-time permission dialog)
       if (!active) {
@@ -271,6 +348,7 @@ export function useHoldToRecordVoice({
 
   const handlePointerCancel = useCallback(
     (e: PointerEvent<HTMLButtonElement>) => {
+      if (isLockedRef.current) return;
       if (!isHoldingRef.current) return;
       if (activePointerIdRef.current !== null && activePointerIdRef.current !== e.pointerId) {
         return;
@@ -287,9 +365,13 @@ export function useHoldToRecordVoice({
   return {
     voiceSupported,
     isRecording,
+    isLocked,
     recordingSec,
     dragLeftPx,
+    dragUpPx,
     hintText,
+    cancelLockedRecording: abortRecording,
+    sendLockedRecording,
     micButtonHandlers: {
       onPointerDown: handlePointerDown,
       onPointerMove: handlePointerMove,

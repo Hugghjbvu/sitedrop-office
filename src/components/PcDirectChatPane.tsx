@@ -39,8 +39,12 @@ import {
   isDirectlyPrintable,
   validateSelectedFile,
 } from '../lib/validation';
-import { formatVoiceDuration } from '../lib/voiceNote';
 import { useHoldToRecordVoice } from '../hooks/useHoldToRecordVoice';
+import {
+  VoiceHoldRecordingBar,
+  VoiceLockHintBadge,
+  VoiceLockedRecordingRow,
+} from './VoiceRecordingControls';
 import type { OnlineOfficePeer } from '../lib/webrtcP2P';
 import {
   BLUEPRINT_LIMITS,
@@ -167,9 +171,13 @@ export function PcDirectChatPane({
   const {
     voiceSupported,
     isRecording: recording,
+    isLocked: recordingLocked,
     recordingSec: recordSeconds,
     dragLeftPx,
+    dragUpPx,
     hintText: voiceHintText,
+    cancelLockedRecording,
+    sendLockedRecording,
     micButtonHandlers,
   } = useHoldToRecordVoice({
     disabled: sending,
@@ -631,7 +639,7 @@ export function PcDirectChatPane({
           </div>
         )}
 
-        {/* Input Form with WhatsApp Hold-to-Record Voice Note */}
+        {/* Input Form with WhatsApp Hold-to-Record & Slide-Up-to-Lock Voice Note */}
         <form onSubmit={(e) => void handleSubmit(e)} className="flex items-center gap-2">
           <input
             ref={fileInputRef}
@@ -642,89 +650,84 @@ export function PcDirectChatPane({
             className="sr-only"
           />
 
-          {recording ? (
-            <div className="flex-1 min-w-0 flex items-center justify-between gap-3 h-10 px-3.5 rounded-full bg-red-50/90 border border-red-200 select-none overflow-hidden">
-              <div className="inline-flex items-center gap-2 shrink-0">
-                <span className="w-2.5 h-2.5 rounded-full bg-red-600 animate-pulse shrink-0" />
-                <span className="font-mono tabular-nums text-sm font-semibold text-red-700">
-                  {formatVoiceDuration(recordSeconds)}
-                </span>
-              </div>
-              <span
-                className={`text-xs truncate transition-all ${
-                  dragLeftPx >= 45
-                    ? 'text-red-600 font-semibold -translate-x-2'
-                    : dragLeftPx >= 20
-                      ? 'text-slate-500 font-medium -translate-x-1'
-                      : 'text-slate-400 font-medium'
-                }`}
-              >
-                ‹ Slide left to cancel
-              </span>
-            </div>
+          {recordingLocked ? (
+            <VoiceLockedRecordingRow
+              recordingSec={recordSeconds}
+              onCancel={cancelLockedRecording}
+              onSend={sendLockedRecording}
+              sendTone="orange"
+            />
           ) : (
             <>
-              <button
-                type="button"
-                disabled={sending}
-                onClick={() => fileInputRef.current?.click()}
-                aria-label={`Attach files for ${peerPc}`}
-                title="Attach images or files (up to 50 MB)"
-                className="w-10 h-10 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-50"
-              >
-                <Paperclip className="w-4 h-4" />
-              </button>
-
-              <input
-                type="text"
-                value={composerText}
-                disabled={sending}
-                onChange={(e) => setComposerText(e.target.value)}
-                maxLength={BLUEPRINT_LIMITS.NOTE_MAX_LENGTH}
-                placeholder="Type a message..."
-                className="flex-1 min-w-0 h-10 px-4 rounded-full bg-slate-100 border border-transparent focus:bg-white focus:border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none transition-colors disabled:opacity-50"
-              />
-            </>
-          )}
-
-          {!recording && (composerText.trim().length > 0 || attachedFiles.length > 0) ? (
-            <button
-              type="submit"
-              disabled={sending}
-              className="h-10 px-4 rounded-full bg-slate-900 hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer disabled:cursor-not-allowed"
-            >
-              {sending ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
+              {recording ? (
+                <VoiceHoldRecordingBar recordingSec={recordSeconds} dragLeftPx={dragLeftPx} />
               ) : (
-                <Send className="w-3.5 h-3.5" />
+                <>
+                  <button
+                    type="button"
+                    disabled={sending}
+                    onClick={() => fileInputRef.current?.click()}
+                    aria-label={`Attach files for ${peerPc}`}
+                    title="Attach images or files (up to 50 MB)"
+                    className="w-11 h-11 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <Paperclip className="w-[22px] h-[22px]" />
+                  </button>
+
+                  <input
+                    type="text"
+                    value={composerText}
+                    disabled={sending}
+                    onChange={(e) => setComposerText(e.target.value)}
+                    maxLength={BLUEPRINT_LIMITS.NOTE_MAX_LENGTH}
+                    placeholder="Type a message..."
+                    className="flex-1 min-w-0 h-12 px-4 rounded-full bg-slate-100 border border-transparent focus:bg-white focus:border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none transition-colors disabled:opacity-50"
+                  />
+                </>
               )}
-              <span>Send</span>
-            </button>
-          ) : (
-            <div className="relative shrink-0">
-              {voiceHintText && (
-                <div
-                  role="status"
-                  className="absolute right-0 bottom-full mb-2 px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-medium whitespace-nowrap shadow-md pointer-events-none"
+
+              {!recording && (composerText.trim().length > 0 || attachedFiles.length > 0) ? (
+                <button
+                  type="submit"
+                  disabled={sending}
+                  aria-label="Send"
+                  title="Send"
+                  className="w-12 h-12 rounded-full bg-slate-900 hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400 text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:cursor-not-allowed shadow-xs"
                 >
-                  {voiceHintText}
+                  {sending ? (
+                    <Loader2 className="w-[22px] h-[22px] animate-spin" />
+                  ) : (
+                    <Send className="w-[22px] h-[22px]" />
+                  )}
+                </button>
+              ) : (
+                <div className="relative shrink-0">
+                  {recording && <VoiceLockHintBadge dragUpPx={dragUpPx} />}
+                  {voiceHintText && (
+                    <div
+                      role="status"
+                      className="absolute right-0 bottom-full mb-2 px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-medium whitespace-nowrap shadow-md pointer-events-none"
+                    >
+                      {voiceHintText}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    disabled={sending || !voiceSupported}
+                    {...micButtonHandlers}
+                    aria-label="Hold to record voice note"
+                    title="Hold to record, slide up to lock, slide left to cancel"
+                    className={`w-12 h-12 rounded-full flex items-center justify-center shrink-0 touch-none select-none transition-all cursor-pointer disabled:opacity-40 shadow-xs ${
+                      recording
+                        ? 'bg-red-600 text-white scale-110 ring-4 ring-red-500/25 shadow-md'
+                        : 'bg-slate-900 hover:bg-slate-800 text-white'
+                    }`}
+                  >
+                    <Mic className="w-[22px] h-[22px] pointer-events-none" />
+                  </button>
                 </div>
               )}
-              <button
-                type="button"
-                disabled={sending || !voiceSupported}
-                {...micButtonHandlers}
-                aria-label="Hold to record voice note"
-                title="Hold to record, release to send, slide left to cancel"
-                className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 touch-none select-none transition-all cursor-pointer disabled:opacity-40 ${
-                  recording
-                    ? 'bg-red-600 text-white scale-110 ring-4 ring-red-500/25 shadow-md'
-                    : 'bg-slate-900 hover:bg-slate-800 text-white'
-                }`}
-              >
-                <Mic className="w-4 h-4 pointer-events-none" />
-              </button>
-            </div>
+            </>
           )}
         </form>
       </div>

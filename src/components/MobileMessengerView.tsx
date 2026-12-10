@@ -103,6 +103,11 @@ import {
 } from '../types';
 import { DeleteActionModal } from './DeleteActionModal';
 import { FileTypeIcon } from './FileTypeIcon';
+import {
+  VoiceHoldRecordingBar,
+  VoiceLockHintBadge,
+  VoiceLockedRecordingRow,
+} from './VoiceRecordingControls';
 import { MobileProfileSetupScreen } from './MobileProfileSetupScreen';
 import { ProfileModal } from './ProfileModal';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -604,9 +609,13 @@ export function MobileMessengerView({
   const {
     voiceSupported,
     isRecording: recording,
+    isLocked: recordingLocked,
     recordingSec,
     dragLeftPx,
+    dragUpPx,
     hintText: voiceHintText,
+    cancelLockedRecording,
+    sendLockedRecording,
     micButtonHandlers,
   } = useHoldToRecordVoice({
     disabled: submitting,
@@ -1692,7 +1701,7 @@ export function MobileMessengerView({
         </div>
 
         {/* Single Clean WhatsApp Input Bar */}
-        <form onSubmit={(e) => void handleSend(e)} className="px-2 md:px-5 pb-2.5 md:pb-3 pt-1 flex items-center gap-1.5">
+        <form onSubmit={(e) => void handleSend(e)} className="px-2 md:px-5 pb-2.5 md:pb-3 pt-1 flex items-center gap-2">
           <input
             ref={docInputRef}
             type="file"
@@ -1718,110 +1727,104 @@ export function MobileMessengerView({
             className="sr-only"
           />
 
-          {recording ? (
-            <div className="flex-1 min-w-0 flex items-center justify-between gap-2 bg-red-50/90 border border-red-200 rounded-full px-3.5 min-h-[44px] select-none overflow-hidden">
-              <div className="inline-flex items-center gap-2 shrink-0">
-                <span className="w-2.5 h-2.5 rounded-full bg-red-600 animate-pulse shrink-0" />
-                <span className="font-mono tabular-nums text-sm font-semibold text-red-700">
-                  {formatVoiceDuration(recordingSec)}
-                </span>
-              </div>
-              <span
-                className={`text-xs truncate transition-all ${
-                  dragLeftPx >= 45
-                    ? 'text-red-600 font-semibold -translate-x-2'
-                    : dragLeftPx >= 20
-                      ? 'text-slate-500 font-medium -translate-x-1'
-                      : 'text-slate-400 font-medium'
-                }`}
-              >
-                ‹ Slide left to cancel
-              </span>
-            </div>
+          {recordingLocked ? (
+            <VoiceLockedRecordingRow
+              recordingSec={recordingSec}
+              onCancel={cancelLockedRecording}
+              onSend={sendLockedRecording}
+              sendTone="orange"
+            />
           ) : (
-            <div className="flex-1 min-w-0 flex items-center bg-slate-100 rounded-full px-1.5 min-h-[44px] border border-transparent focus-within:border-slate-300 focus-within:bg-white transition-colors">
-              <button
-                type="button"
-                disabled={submitting}
-                onClick={() => docInputRef.current?.click()}
-                aria-label="Attach documents (PDF, Excel, Word, PowerPoint)"
-                title="Documents (PDF, Excel, Word, PPTX)"
-                className="w-9 h-9 rounded-full flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition-colors shrink-0 cursor-pointer disabled:opacity-40"
-              >
-                <Paperclip className="w-[18px] h-[18px]" />
-              </button>
-              <button
-                type="button"
-                disabled={submitting}
-                onClick={() => galleryInputRef.current?.click()}
-                aria-label="Choose photos from gallery"
-                title="Photos / Gallery"
-                className="w-9 h-9 rounded-full flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition-colors shrink-0 cursor-pointer disabled:opacity-40"
-              >
-                <ImageIcon className="w-[18px] h-[18px]" />
-              </button>
-              <button
-                type="button"
-                disabled={submitting}
-                onClick={() => cameraInputRef.current?.click()}
-                aria-label="Take a photo with camera"
-                title="Camera"
-                className="md:hidden w-9 h-9 rounded-full flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition-colors shrink-0 cursor-pointer disabled:opacity-40"
-              >
-                <Camera className="w-[18px] h-[18px]" />
-              </button>
-
-              <input
-                type="text"
-                value={note}
-                disabled={submitting}
-                onChange={(e) => setNote(e.target.value)}
-                maxLength={BLUEPRINT_LIMITS.NOTE_MAX_LENGTH}
-                placeholder="Type a message..."
-                aria-label="Message or note"
-                className="flex-1 min-w-0 bg-transparent px-2 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none disabled:opacity-50"
-              />
-            </div>
-          )}
-
-          {hasSendablePayload && !recording ? (
-            <button
-              type="submit"
-              disabled={submitting}
-              aria-label="Send"
-              className="w-11 h-11 rounded-full bg-orange-600 hover:bg-orange-700 disabled:bg-slate-300 text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:cursor-not-allowed shadow-xs"
-            >
-              {submitting ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
+            <>
+              {recording ? (
+                <VoiceHoldRecordingBar recordingSec={recordingSec} dragLeftPx={dragLeftPx} />
               ) : (
-                <Send className="w-4 h-4" />
-              )}
-            </button>
-          ) : (
-            <div className="relative shrink-0">
-              {voiceHintText && (
-                <div
-                  role="status"
-                  className="absolute right-0 bottom-full mb-2 px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-medium whitespace-nowrap shadow-md pointer-events-none"
-                >
-                  {voiceHintText}
+                <div className="flex-1 min-w-0 flex items-center gap-0.5 bg-slate-100 rounded-full px-1 min-h-[48px] border border-transparent focus-within:border-slate-300 focus-within:bg-white transition-colors">
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => docInputRef.current?.click()}
+                    aria-label="Attach documents (PDF, Excel, Word, PowerPoint)"
+                    title="Documents (PDF, Excel, Word, PPTX)"
+                    className="w-[42px] h-[42px] sm:w-11 sm:h-11 rounded-full flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition-colors shrink-0 cursor-pointer disabled:opacity-40"
+                  >
+                    <Paperclip className="w-[22px] h-[22px]" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => galleryInputRef.current?.click()}
+                    aria-label="Choose photos from gallery"
+                    title="Photos / Gallery"
+                    className="w-[42px] h-[42px] sm:w-11 sm:h-11 rounded-full flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition-colors shrink-0 cursor-pointer disabled:opacity-40"
+                  >
+                    <ImageIcon className="w-[22px] h-[22px]" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => cameraInputRef.current?.click()}
+                    aria-label="Take a photo with camera"
+                    title="Camera"
+                    className="md:hidden w-[42px] h-[42px] sm:w-11 sm:h-11 rounded-full flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition-colors shrink-0 cursor-pointer disabled:opacity-40"
+                  >
+                    <Camera className="w-[22px] h-[22px]" />
+                  </button>
+
+                  <input
+                    type="text"
+                    value={note}
+                    disabled={submitting}
+                    onChange={(e) => setNote(e.target.value)}
+                    maxLength={BLUEPRINT_LIMITS.NOTE_MAX_LENGTH}
+                    placeholder="Type a message..."
+                    aria-label="Message or note"
+                    className="flex-1 min-w-0 bg-transparent px-1.5 sm:px-2 py-2.5 text-[15px] text-slate-900 placeholder:text-slate-400 focus:outline-none disabled:opacity-50"
+                  />
                 </div>
               )}
-              <button
-                type="button"
-                disabled={submitting || !voiceSupported}
-                {...micButtonHandlers}
-                aria-label="Hold to record voice note"
-                title="Hold to record, release to send, slide left to cancel"
-                className={`w-11 h-11 rounded-full flex items-center justify-center shrink-0 touch-none select-none transition-all cursor-pointer disabled:opacity-40 shadow-xs ${
-                  recording
-                    ? 'bg-red-600 text-white scale-110 ring-4 ring-red-500/25 shadow-md'
-                    : 'bg-slate-900 hover:bg-slate-800 text-white'
-                }`}
-              >
-                <Mic className="w-4 h-4 pointer-events-none" />
-              </button>
-            </div>
+
+              {hasSendablePayload && !recording ? (
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  aria-label="Send"
+                  className="w-12 h-12 rounded-full bg-orange-600 hover:bg-orange-700 disabled:bg-slate-300 text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:cursor-not-allowed shadow-xs"
+                >
+                  {submitting ? (
+                    <Loader2 className="w-[22px] h-[22px] animate-spin" />
+                  ) : (
+                    <Send className="w-[22px] h-[22px]" />
+                  )}
+                </button>
+              ) : (
+                <div className="relative shrink-0">
+                  {recording && <VoiceLockHintBadge dragUpPx={dragUpPx} />}
+                  {voiceHintText && (
+                    <div
+                      role="status"
+                      className="absolute right-0 bottom-full mb-2 px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-medium whitespace-nowrap shadow-md pointer-events-none"
+                    >
+                      {voiceHintText}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    disabled={submitting || !voiceSupported}
+                    {...micButtonHandlers}
+                    aria-label="Hold to record voice note"
+                    title="Hold to record, slide up to lock, slide left to cancel"
+                    className={`w-12 h-12 rounded-full flex items-center justify-center shrink-0 touch-none select-none transition-all cursor-pointer disabled:opacity-40 shadow-xs ${
+                      recording
+                        ? 'bg-red-600 text-white scale-110 ring-4 ring-red-500/25 shadow-md'
+                        : 'bg-slate-900 hover:bg-slate-800 text-white'
+                    }`}
+                  >
+                    <Mic className="w-[22px] h-[22px] pointer-events-none" />
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </form>
       </div>

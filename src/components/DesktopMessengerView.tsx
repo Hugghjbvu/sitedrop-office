@@ -53,6 +53,11 @@ import {
 import { formatVoiceDuration } from '../lib/voiceNote';
 import { useHoldToRecordVoice } from '../hooks/useHoldToRecordVoice';
 import {
+  VoiceHoldRecordingBar,
+  VoiceLockHintBadge,
+  VoiceLockedRecordingRow,
+} from './VoiceRecordingControls';
+import {
   buildPcPairKey,
   getOtherOfficePcs,
   isPcTextOnlyMessage,
@@ -887,9 +892,13 @@ export function DesktopMessengerView({
   const {
     voiceSupported: officeVoiceSupported,
     isRecording: officeRecording,
+    isLocked: officeRecordingLocked,
     recordingSec: officeRecordingSec,
     dragLeftPx: officeDragLeftPx,
+    dragUpPx: officeDragUpPx,
     hintText: officeVoiceHint,
+    cancelLockedRecording: cancelOfficeLockedRecording,
+    sendLockedRecording: sendOfficeLockedRecording,
     micButtonHandlers: officeMicHandlers,
   } = useHoldToRecordVoice({
     disabled: composerSending,
@@ -1980,94 +1989,92 @@ export function DesktopMessengerView({
               className="sr-only"
             />
 
-            {officeRecording ? (
-              <div className="flex-1 min-w-0 flex items-center justify-between gap-3 h-10 px-3.5 rounded-full bg-red-50/90 border border-red-200 select-none overflow-hidden">
-                <div className="inline-flex items-center gap-2 shrink-0">
-                  <span className="w-2.5 h-2.5 rounded-full bg-red-600 animate-pulse shrink-0" />
-                  <span className="font-mono tabular-nums text-sm font-semibold text-red-700">
-                    {formatVoiceDuration(officeRecordingSec)}
-                  </span>
-                </div>
-                <span
-                  className={`text-xs truncate transition-all ${
-                    officeDragLeftPx >= 45
-                      ? 'text-red-600 font-semibold -translate-x-2'
-                      : officeDragLeftPx >= 20
-                        ? 'text-slate-500 font-medium -translate-x-1'
-                        : 'text-slate-400 font-medium'
-                  }`}
-                >
-                  ‹ Slide left to cancel
-                </span>
-              </div>
+            {officeRecordingLocked ? (
+              <VoiceLockedRecordingRow
+                recordingSec={officeRecordingSec}
+                onCancel={cancelOfficeLockedRecording}
+                onSend={sendOfficeLockedRecording}
+                sendTone="orange"
+              />
             ) : (
               <>
-                <button
-                  type="button"
-                  disabled={composerSending}
-                  onClick={() => fileInputRef.current?.click()}
-                  aria-label="Attach file to send to mobile"
-                  title="Send file (PDF, Image, Excel, Word, PPTX) back to mobile"
-                  className="w-10 h-10 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-50"
-                >
-                  <Paperclip className="w-4 h-4" />
-                </button>
-
-                <input
-                  ref={composerInputRef}
-                  type="text"
-                  value={composerText}
-                  disabled={composerSending}
-                  onChange={(e) => setComposerText(e.target.value)}
-                  maxLength={
-                    replyTarget
-                      ? BLUEPRINT_LIMITS.PC_REPLY_MAX_LENGTH
-                      : BLUEPRINT_LIMITS.NOTE_MAX_LENGTH
-                  }
-                  placeholder="Type a message..."
-                  className="flex-1 min-w-0 h-10 px-4 rounded-full bg-slate-100 border border-transparent focus:bg-white focus:border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none transition-colors disabled:opacity-50"
-                />
-              </>
-            )}
-
-            {!officeRecording && (composerText.trim().length > 0 || Boolean(composerFile)) ? (
-              <button
-                type="submit"
-                disabled={composerSending}
-                className="h-10 px-4 rounded-full bg-slate-900 hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer disabled:cursor-not-allowed"
-              >
-                {composerSending ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
+                {officeRecording ? (
+                  <VoiceHoldRecordingBar
+                    recordingSec={officeRecordingSec}
+                    dragLeftPx={officeDragLeftPx}
+                  />
                 ) : (
-                  <Send className="w-3.5 h-3.5" />
+                  <>
+                    <button
+                      type="button"
+                      disabled={composerSending}
+                      onClick={() => fileInputRef.current?.click()}
+                      aria-label="Attach file to send to mobile"
+                      title="Send file (PDF, Image, Excel, Word, PPTX) back to mobile"
+                      className="w-11 h-11 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <Paperclip className="w-[22px] h-[22px]" />
+                    </button>
+
+                    <input
+                      ref={composerInputRef}
+                      type="text"
+                      value={composerText}
+                      disabled={composerSending}
+                      onChange={(e) => setComposerText(e.target.value)}
+                      maxLength={
+                        replyTarget
+                          ? BLUEPRINT_LIMITS.PC_REPLY_MAX_LENGTH
+                          : BLUEPRINT_LIMITS.NOTE_MAX_LENGTH
+                      }
+                      placeholder="Type a message..."
+                      className="flex-1 min-w-0 h-12 px-4 rounded-full bg-slate-100 border border-transparent focus:bg-white focus:border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none transition-colors disabled:opacity-50"
+                    />
+                  </>
                 )}
-                <span>Send</span>
-              </button>
-            ) : (
-              <div className="relative shrink-0">
-                {officeVoiceHint && (
-                  <div
-                    role="status"
-                    className="absolute right-0 bottom-full mb-2 px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-medium whitespace-nowrap shadow-md pointer-events-none"
+
+                {!officeRecording && (composerText.trim().length > 0 || Boolean(composerFile)) ? (
+                  <button
+                    type="submit"
+                    disabled={composerSending}
+                    aria-label="Send"
+                    title="Send"
+                    className="w-12 h-12 rounded-full bg-slate-900 hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400 text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:cursor-not-allowed shadow-xs"
                   >
-                    {officeVoiceHint}
+                    {composerSending ? (
+                      <Loader2 className="w-[22px] h-[22px] animate-spin" />
+                    ) : (
+                      <Send className="w-[22px] h-[22px]" />
+                    )}
+                  </button>
+                ) : (
+                  <div className="relative shrink-0">
+                    {officeRecording && <VoiceLockHintBadge dragUpPx={officeDragUpPx} />}
+                    {officeVoiceHint && (
+                      <div
+                        role="status"
+                        className="absolute right-0 bottom-full mb-2 px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-medium whitespace-nowrap shadow-md pointer-events-none"
+                      >
+                        {officeVoiceHint}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      disabled={composerSending || !officeVoiceSupported}
+                      {...officeMicHandlers}
+                      aria-label="Hold to record voice note"
+                      title="Hold to record, slide up to lock, slide left to cancel"
+                      className={`w-12 h-12 rounded-full flex items-center justify-center shrink-0 touch-none select-none transition-all cursor-pointer disabled:opacity-40 shadow-xs ${
+                        officeRecording
+                          ? 'bg-red-600 text-white scale-110 ring-4 ring-red-500/25 shadow-md'
+                          : 'bg-slate-900 hover:bg-slate-800 text-white'
+                      }`}
+                    >
+                      <Mic className="w-[22px] h-[22px] pointer-events-none" />
+                    </button>
                   </div>
                 )}
-                <button
-                  type="button"
-                  disabled={composerSending || !officeVoiceSupported}
-                  {...officeMicHandlers}
-                  aria-label="Hold to record voice note"
-                  title="Hold to record, release to send, slide left to cancel"
-                  className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 touch-none select-none transition-all cursor-pointer disabled:opacity-40 ${
-                    officeRecording
-                      ? 'bg-red-600 text-white scale-110 ring-4 ring-red-500/25 shadow-md'
-                      : 'bg-slate-900 hover:bg-slate-800 text-white'
-                  }`}
-                >
-                  <Mic className="w-4 h-4 pointer-events-none" />
-                </button>
-              </div>
+              </>
             )}
           </form>
         </div>
