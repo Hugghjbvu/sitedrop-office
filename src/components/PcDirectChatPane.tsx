@@ -24,7 +24,6 @@ import { copyLoadedImageToClipboard, copyTextToClipboard } from '../lib/copyImag
 import { downloadTransferDirectly, printTransferDirectly } from '../lib/directPrint';
 import { downloadTransferBlob } from '../lib/officeStore';
 import {
-  deletePcDirectMessage,
   isPcTextOnlyMessage,
   isPcVoiceOnlyMessage,
   pcMessageToTransferAdapter,
@@ -74,7 +73,7 @@ interface PcDirectChatPaneProps {
   onDismissAutoSaveError: () => void;
   onOpenPreview: (transfer: FileTransfer) => void;
   onLocalWifiMessageSent: (message: PcDirectMessage) => void;
-  onLocalWifiMessagesDeleted: (ids: string[]) => void;
+  onLocalWifiMessagesDeleted?: (ids: string[]) => void;
   onHideIdsLocally: (ids: string[]) => void;
 }
 
@@ -90,7 +89,6 @@ export function PcDirectChatPane({
   onDismissAutoSaveError,
   onOpenPreview,
   onLocalWifiMessageSent,
-  onLocalWifiMessagesDeleted,
   onHideIdsLocally,
 }: PcDirectChatPaneProps) {
   const [composerText, setComposerText] = useState('');
@@ -104,13 +102,11 @@ export function PcDirectChatPane({
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [copyingImageId, setCopyingImageId] = useState<string | null>(null);
-  const [busyDeleteId, setBusyDeleteId] = useState<string | null>(null);
   const [deleteDialog, setDeleteDialog] = useState<
     | { mode: 'message'; msg: PcDirectMessage }
     | { mode: 'chat' }
     | null
   >(null);
-  const [deletingAction, setDeletingAction] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
@@ -340,8 +336,8 @@ export function PcDirectChatPane({
     }
   };
 
-  const handleDeleteForMe = () => {
-    if (!deleteDialog || deletingAction) return;
+  const handleConfirmDelete = () => {
+    if (!deleteDialog) return;
     setActionError(null);
     if (deleteDialog.mode === 'message') {
       onHideIdsLocally([`pc_${deleteDialog.msg.id}`]);
@@ -352,53 +348,6 @@ export function PcDirectChatPane({
       onHideIdsLocally(messages.map((m) => `pc_${m.id}`));
     }
     setDeleteDialog(null);
-  };
-
-  const handleDeleteForEveryone = async () => {
-    if (!deleteDialog || deletingAction) return;
-    setDeletingAction(true);
-    setActionError(null);
-
-    try {
-      if (deleteDialog.mode === 'message') {
-        const msg = deleteDialog.msg;
-        setBusyDeleteId(msg.id);
-        try {
-          await deletePcDirectMessage(msg);
-          if (msg.transferMode === 'wifi') {
-            onLocalWifiMessagesDeleted([msg.id]);
-          }
-          setDeleteDialog(null);
-        } finally {
-          setBusyDeleteId(null);
-        }
-        return;
-      }
-
-      if (messages.length === 0) {
-        setDeleteDialog(null);
-        return;
-      }
-
-      const wifiIds = messages.filter((m) => m.transferMode === 'wifi').map((m) => m.id);
-      const results = await Promise.allSettled(messages.map((m) => deletePcDirectMessage(m)));
-      if (wifiIds.length > 0) {
-        onLocalWifiMessagesDeleted(wifiIds);
-      }
-      const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
-      if (failed) {
-        setActionError(
-          failed.reason instanceof Error
-            ? failed.reason.message
-            : 'Some messages could not be deleted.'
-        );
-      }
-      setDeleteDialog(null);
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Could not delete message.');
-    } finally {
-      setDeletingAction(false);
-    }
   };
 
 
@@ -468,8 +417,8 @@ export function PcDirectChatPane({
         key={peerPc}
         className={
           messages.length === 0
-            ? 'flex-1 min-h-0 overflow-hidden flex flex-col items-center justify-center px-6 animate-tab-fade'
-            : 'flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 py-4 space-y-3 animate-tab-fade'
+            ? 'flex-1 min-h-0 overflow-hidden overscroll-y-contain flex flex-col items-center justify-center px-6 animate-tab-fade'
+            : 'flex-1 min-h-0 overflow-y-auto overscroll-y-contain px-5 py-4 space-y-3 animate-tab-fade'
         }
       >
         {messages.length === 0 ? (
@@ -492,7 +441,6 @@ export function PcDirectChatPane({
             const isAutoSaved = savedIds.has(msg.id);
             const isPrinting = printingId === msg.id;
             const isDownloading = downloadingId === msg.id;
-            const isDeleting = busyDeleteId === msg.id;
 
             return (
               <div
@@ -657,11 +605,10 @@ export function PcDirectChatPane({
 
                         <button
                           type="button"
-                          disabled={isDeleting}
                           onClick={() => setDeleteDialog({ mode: 'message', msg })}
                           title="Delete message"
                           aria-label="Delete message"
-                          className="w-7 h-7 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 opacity-0 group-hover:opacity-100 focus:opacity-100 flex items-center justify-center transition-all cursor-pointer disabled:opacity-40"
+                          className="w-7 h-7 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 opacity-0 group-hover:opacity-100 focus:opacity-100 flex items-center justify-center transition-all cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -677,7 +624,7 @@ export function PcDirectChatPane({
       </div>
 
       {/* Bottom Direct PC Composer */}
-      <div className="shrink-0 bg-white border-t border-slate-200 px-4 py-2.5 space-y-2">
+      <div className="shrink-0 bg-white border-t border-slate-200 px-4 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-2">
         {/* Attached Files Queue */}
         {attachedFiles.length > 0 && (
           <div className="flex items-center gap-2 flex-wrap">
@@ -804,7 +751,7 @@ export function PcDirectChatPane({
                     title="Hold to record, slide up to lock, slide left to cancel"
                     className={`w-12 h-12 rounded-full flex items-center justify-center shrink-0 touch-none select-none transition-all duration-150 cursor-pointer disabled:opacity-40 shadow-xs ${
                       recording
-                        ? 'bg-red-600 text-white scale-110 ring-4 ring-red-500/25 shadow-md'
+                        ? 'bg-red-600 text-white scale-105 shadow-md'
                         : 'bg-slate-900 hover:bg-slate-800 active:scale-95 text-white'
                     }`}
                   >
@@ -826,33 +773,13 @@ export function PcDirectChatPane({
         </form>
       </div>
 
-      {/* WhatsApp-style Delete for Me / Delete for Everyone Dialog */}
+      {/* Simple Local Delete Confirmation Dialog */}
       <DeleteActionModal
         open={deleteDialog !== null}
         mode={deleteDialog?.mode ?? 'message'}
-        title={
-          deleteDialog?.mode === 'chat'
-            ? `Clear chat with ${peerPc}?`
-            : 'Delete message?'
-        }
-        canDeleteForEveryone={
-          deleteDialog?.mode === 'message' && deleteDialog.msg.fromPc === myPc
-        }
-        subtitle={
-          deleteDialog?.mode === 'chat'
-            ? `${messages.length} ${messages.length === 1 ? 'message' : 'messages'}`
-            : deleteDialog?.mode === 'message'
-              ? isPcTextOnlyMessage(deleteDialog.msg)
-                ? deleteDialog.msg.note || deleteDialog.msg.fileName
-                : deleteDialog.msg.fileName
-              : undefined
-        }
-        busy={deletingAction}
-        onDeleteForMe={handleDeleteForMe}
-        onDeleteForEveryone={() => void handleDeleteForEveryone()}
-        onCancel={() => {
-          if (!deletingAction) setDeleteDialog(null);
-        }}
+        title={deleteDialog?.mode === 'chat' ? 'Clear chat?' : 'Delete message?'}
+        onConfirm={handleConfirmDelete}
+        onCancel={() => setDeleteDialog(null)}
       />
     </section>
   );

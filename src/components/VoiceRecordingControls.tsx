@@ -99,12 +99,12 @@ export function VoiceLockedRecordingRow({
         onClick={onCancel}
         aria-label="Discard voice note"
         title="Discard voice note"
-        className="w-12 h-12 rounded-full bg-slate-100 hover:bg-red-50 active:bg-red-100 text-slate-500 hover:text-red-600 flex items-center justify-center shrink-0 transition-all duration-150 active:scale-95 cursor-pointer animate-pop-up"
+        className="w-12 h-12 rounded-full bg-slate-100 hover:bg-red-50 active:bg-red-100 text-slate-500 hover:text-red-600 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
       >
         <Trash2 className="w-[22px] h-[22px]" />
       </button>
 
-      <div className="flex-1 min-w-0 flex items-center justify-center gap-2.5 h-12 bg-red-50/90 border border-red-200 rounded-full px-4 select-none overflow-hidden animate-tab-fade">
+      <div className="flex-1 min-w-0 flex items-center justify-center gap-2.5 h-12 bg-red-50/90 border border-red-200 rounded-full px-4 select-none overflow-hidden">
         <span className="w-2.5 h-2.5 rounded-full bg-red-600 animate-pulse shrink-0" />
         <span className="font-mono tabular-nums text-[15px] font-semibold text-red-700">
           {formatVoiceDuration(recordingSec)}
@@ -117,9 +117,9 @@ export function VoiceLockedRecordingRow({
         onClick={onSend}
         aria-label="Send voice note"
         title="Send voice note"
-        className={`w-12 h-12 rounded-full text-white flex items-center justify-center shrink-0 transition-all duration-150 active:scale-95 cursor-pointer shadow-xs animate-pop-up ${
+        className={`w-12 h-12 rounded-full text-white flex items-center justify-center shrink-0 shadow-sm transition-colors cursor-pointer ${
           sendTone === 'orange'
-            ? 'bg-orange-600 hover:bg-orange-700 active:bg-orange-800'
+            ? 'bg-orange-500 hover:bg-orange-600 active:bg-orange-700'
             : 'bg-slate-900 hover:bg-slate-800 active:bg-slate-950'
         }`}
       >

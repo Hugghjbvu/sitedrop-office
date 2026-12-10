@@ -29,7 +29,6 @@ import { copyLoadedImageToClipboard, copyTextToClipboard } from '../lib/copyImag
 import { downloadTransferDirectly, printTransferDirectly } from '../lib/directPrint';
 import { hideMessageIdsLocally, loadHiddenMessageIds } from '../lib/localHiddenStore';
 import {
-  deleteOfficeReturn,
   downloadOfficeReturnBlob,
   downloadTransferBlob,
   parseVoiceDurationFromFileName,
@@ -144,8 +143,8 @@ interface DesktopMessengerViewProps {
   onOpenPreview: (transfer: FileTransfer) => void;
   onToggleStatus: (transfer: FileTransfer) => Promise<void>;
   onSendReply: (transfer: FileTransfer, replyText: string, markDone?: boolean) => Promise<void>;
-  onDeleteTransfer: (transfer: FileTransfer) => Promise<void>;
-  onDeleteTransfers: (transfers: FileTransfer[]) => Promise<void>;
+  onDeleteTransfer?: (transfer: FileTransfer) => Promise<void>;
+  onDeleteTransfers?: (transfers: FileTransfer[]) => Promise<void>;
 }
 
 function getSenderThreadKey(item: FileTransfer): string {
@@ -224,8 +223,6 @@ export function DesktopMessengerView({
   onOpenPreview,
   onToggleStatus,
   onSendReply,
-  onDeleteTransfer,
-  onDeleteTransfers,
 }: DesktopMessengerViewProps) {
   const receivingPc = myPc;
   const [sidebarTab, setSidebarTab] = useState<'staff' | 'office'>('staff');
@@ -237,7 +234,7 @@ export function DesktopMessengerView({
     loadPcReadTimestamps()
   );
 
-  // Per-bubble actions & Delete for Me / Everyone state
+  // Per-bubble actions & local Delete state
   const [hiddenIds, setHiddenIds] = useState<Set<string>>(() => loadHiddenMessageIds());
   const [busyId, setBusyId] = useState<string | null>(null);
   const [printingId, setPrintingId] = useState<string | null>(null);
@@ -249,7 +246,6 @@ export function DesktopMessengerView({
     | { mode: 'chat' }
     | null
   >(null);
-  const [deletingAction, setDeletingAction] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
   // Bottom WhatsApp-style Reply & Return File composer state
@@ -671,8 +667,8 @@ export function DesktopMessengerView({
     }
   };
 
-  const handleDeleteForMe = () => {
-    if (!deleteDialog || deletingAction) return;
+  const handleConfirmDelete = () => {
+    if (!deleteDialog) return;
     setActionError(null);
 
     if (deleteDialog.mode === 'message') {
@@ -685,7 +681,7 @@ export function DesktopMessengerView({
       return;
     }
 
-    // Clear entire active chat on this PC only
+    // Clear entire active chat locally on this PC only
     const idsToHide = [
       ...activeChatTransfers.map((t) => `tr_${t.id}`),
       ...activeChatReturns.map((r) => `ret_${r.id}`),
@@ -695,61 +691,6 @@ export function DesktopMessengerView({
     }
     setReplyTarget(null);
     setDeleteDialog(null);
-  };
-
-  const handleDeleteForEveryone = async () => {
-    if (!deleteDialog || deletingAction) return;
-    setActionError(null);
-    setDeletingAction(true);
-
-    try {
-      if (deleteDialog.mode === 'message') {
-        const entry = deleteDialog.entry;
-        setBusyId(entry.item.id);
-        try {
-          if (entry.kind === 'transfer') {
-            if (replyTarget?.id === entry.item.id) setReplyTarget(null);
-            await onDeleteTransfer(entry.item);
-          } else {
-            await deleteOfficeReturn(entry.item);
-          }
-          setDeleteDialog(null);
-        } finally {
-          setBusyId(null);
-        }
-        return;
-      }
-
-      if (activeChatItemCount === 0) {
-        setDeleteDialog(null);
-        return;
-      }
-
-      const tasks: Promise<unknown>[] = [];
-      if (activeChatTransfers.length > 0) {
-        tasks.push(onDeleteTransfers(activeChatTransfers));
-      }
-      for (const ret of activeChatReturns) {
-        tasks.push(deleteOfficeReturn(ret));
-      }
-      const results = await Promise.allSettled(tasks);
-      const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
-      if (failed) {
-        setActionError(
-          failed.reason instanceof Error
-            ? failed.reason.message
-            : 'Some chat items could not be deleted.'
-        );
-      }
-      setReplyTarget(null);
-      setDeleteDialog(null);
-    } catch (err) {
-      setActionError(
-        err instanceof Error ? err.message : 'Could not delete message for everyone.'
-      );
-    } finally {
-      setDeletingAction(false);
-    }
   };
 
   const handleCopyText = async (item: FileTransfer) => {
@@ -1586,8 +1527,8 @@ export function DesktopMessengerView({
           key={selectedThreadKey}
           className={
             chatFeed.length === 0
-              ? 'flex-1 min-h-0 overflow-hidden flex flex-col items-center justify-center px-6 animate-tab-fade'
-              : 'flex-1 min-h-0 overflow-y-auto overscroll-contain px-6 py-5 space-y-3 animate-tab-fade'
+              ? 'flex-1 min-h-0 overflow-hidden overscroll-y-contain flex flex-col items-center justify-center px-6 animate-tab-fade'
+              : 'flex-1 min-h-0 overflow-y-auto overscroll-y-contain px-6 py-5 space-y-3 animate-tab-fade'
           }
         >
           {chatFeed.length === 0 ? (
@@ -2054,7 +1995,7 @@ export function DesktopMessengerView({
         </div>
 
         {/* Bottom WhatsApp-style PC Reply & Reverse File Attachment Bar */}
-        <div className="shrink-0 bg-white border-t border-slate-200 px-4 py-2.5 space-y-2">
+        <div className="shrink-0 bg-white border-t border-slate-200 px-4 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-2">
           {/* Quoted Reply Context OR Recipient Role + Quick Chips Strip */}
           <div className="flex items-center justify-between gap-2 flex-wrap">
             {replyTarget ? (
@@ -2249,7 +2190,7 @@ export function DesktopMessengerView({
                       title="Hold to record, slide up to lock, slide left to cancel"
                       className={`w-12 h-12 rounded-full flex items-center justify-center shrink-0 touch-none select-none transition-all duration-150 cursor-pointer disabled:opacity-40 shadow-xs ${
                         officeRecording
-                          ? 'bg-red-600 text-white scale-110 ring-4 ring-red-500/25 shadow-md'
+                          ? 'bg-red-600 text-white scale-105 shadow-md'
                           : 'bg-slate-900 hover:bg-slate-800 active:scale-95 text-white'
                       }`}
                     >
@@ -2273,39 +2214,13 @@ export function DesktopMessengerView({
       </section>
       )}
 
-      {/* WhatsApp-style Delete for Me / Delete for Everyone Dialog */}
+      {/* Simple Local Delete Confirmation Dialog */}
       <DeleteActionModal
         open={deleteDialog !== null}
         mode={deleteDialog?.mode ?? 'message'}
-        title={
-          deleteDialog?.mode === 'chat'
-            ? `Clear chat with ${activeThread ? activeThread.displayName : 'All Inbox'}?`
-            : 'Delete message?'
-        }
-        canDeleteForEveryone={
-          deleteDialog?.mode === 'message' &&
-          deleteDialog.entry.kind === 'return' &&
-          deleteDialog.entry.item.fromPc === receivingPc
-        }
-        subtitle={
-          deleteDialog?.mode === 'chat'
-            ? `${activeChatItemCount} ${activeChatItemCount === 1 ? 'message' : 'messages'}`
-            : deleteDialog?.mode === 'message'
-              ? deleteDialog.entry.kind === 'transfer'
-                ? isTextOnlyTransfer(deleteDialog.entry.item)
-                  ? deleteDialog.entry.item.note || deleteDialog.entry.item.fileName
-                  : deleteDialog.entry.item.fileName
-                : isTextOnlyTransfer(deleteDialog.entry.item)
-                  ? deleteDialog.entry.item.note || deleteDialog.entry.item.fileName
-                  : deleteDialog.entry.item.fileName
-              : undefined
-        }
-        busy={deletingAction}
-        onDeleteForMe={handleDeleteForMe}
-        onDeleteForEveryone={() => void handleDeleteForEveryone()}
-        onCancel={() => {
-          if (!deletingAction) setDeleteDialog(null);
-        }}
+        title={deleteDialog?.mode === 'chat' ? 'Clear chat?' : 'Delete message?'}
+        onConfirm={handleConfirmDelete}
+        onCancel={() => setDeleteDialog(null)}
       />
 
       {/* Dynamic Office PCs Manager (Add / Rename / Remove) */}

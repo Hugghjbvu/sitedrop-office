@@ -48,10 +48,8 @@ import {
   type DetectedNetworkKind,
 } from '../lib/networkMode';
 import {
-  deleteOfficeReturn,
   downloadOfficeReturnBlob,
   parseVoiceDurationFromFileName,
-  removeTransferById,
   sendFileTransfer,
   sendTextMessageTransfer,
   sendVoiceNoteTransfer,
@@ -259,7 +257,6 @@ export function MobileMessengerView({
     | { mode: 'chat' }
     | null
   >(null);
-  const [deletingAction, setDeletingAction] = useState(false);
   const [downloadingReturnId, setDownloadingReturnId] = useState<string | null>(null);
   const [copyingImageId, setCopyingImageId] = useState<string | null>(null);
   const [copiedImageId, setCopiedImageId] = useState<string | null>(null);
@@ -983,8 +980,8 @@ export function MobileMessengerView({
     }
   };
 
-  const handleDeleteForMe = () => {
-    if (!deleteDialog || deletingAction) return;
+  const handleConfirmDelete = () => {
+    if (!deleteDialog) return;
     setErrorMsg(null);
 
     if (deleteDialog.mode === 'message') {
@@ -997,7 +994,7 @@ export function MobileMessengerView({
       return;
     }
 
-    // Clear entire chat for me only
+    // Clear entire chat locally on this device only
     const allIds = timeline.map((e) => e.id);
     const outgoingIds = timeline
       .filter((e) => e.kind === 'outgoing')
@@ -1009,62 +1006,6 @@ export function MobileMessengerView({
       setLocalSentItems(removeLocalSentItems(outgoingIds));
     }
     setDeleteDialog(null);
-  };
-
-  const handleDeleteForEveryone = async () => {
-    if (!deleteDialog || deletingAction) return;
-    setErrorMsg(null);
-    setDeletingAction(true);
-
-    try {
-      if (deleteDialog.mode === 'message') {
-        const entry = deleteDialog.entry;
-        if (entry.kind === 'incoming') {
-          await deleteOfficeReturn(entry.item);
-        } else {
-          await removeTransferById(entry.id);
-          setLocalSentItems(removeLocalSentItems([entry.id]));
-        }
-        setHiddenIds(hideMessageIdsLocally([entry.id]));
-        setDeleteDialog(null);
-        return;
-      }
-
-      // Delete entire chat for everyone (Firestore + Supabase Storage)
-      const outgoingIds: string[] = [];
-      const tasks: Promise<unknown>[] = [];
-
-      for (const entry of timeline) {
-        if (entry.kind === 'incoming') {
-          tasks.push(deleteOfficeReturn(entry.item));
-        } else {
-          outgoingIds.push(entry.id);
-          tasks.push(removeTransferById(entry.id));
-        }
-      }
-
-      const results = await Promise.allSettled(tasks);
-      if (outgoingIds.length > 0) {
-        setLocalSentItems(removeLocalSentItems(outgoingIds));
-      }
-      setHiddenIds(hideMessageIdsLocally(timeline.map((e) => e.id)));
-
-      const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
-      if (failed) {
-        setErrorMsg(
-          failed.reason instanceof Error
-            ? failed.reason.message
-            : 'Some messages could not be deleted for everyone.'
-        );
-      }
-      setDeleteDialog(null);
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Could not delete message for everyone.'
-      );
-    } finally {
-      setDeletingAction(false);
-    }
   };
 
   const overallPercent = useMemo(() => {
@@ -1424,8 +1365,8 @@ export function MobileMessengerView({
         ref={feedContainerRef}
         className={
           timeline.length === 0
-            ? 'flex-1 min-h-0 overflow-hidden flex flex-col items-center justify-center px-6'
-            : 'flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 md:px-6 py-3 md:py-4 space-y-2.5'
+            ? 'flex-1 min-h-0 overflow-hidden overscroll-y-contain flex flex-col items-center justify-center px-6'
+            : 'flex-1 min-h-0 overflow-y-auto overscroll-y-contain px-3 md:px-6 py-3 md:py-4 space-y-2.5'
         }
       >
         {timeline.length === 0 ? (
@@ -1786,7 +1727,7 @@ export function MobileMessengerView({
       </div>
 
       {/* 3. Bottom WhatsApp-style Composer (pinned above phone nav bar with safe-area padding) */}
-      <div className="shrink-0 bg-white border-t border-slate-200 pb-[env(safe-area-inset-bottom)]">
+      <div className="shrink-0 bg-white border-t border-slate-200 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
         {/* Upload Progress Bar */}
         {submitting && batchProgress && (
           <div className="px-3 pt-2 pb-1 space-y-1" aria-live="polite">
@@ -1899,7 +1840,7 @@ export function MobileMessengerView({
         </div>
 
         {/* Single Clean WhatsApp Input Bar */}
-        <form onSubmit={(e) => void handleSend(e)} className="px-2 md:px-5 pb-2.5 md:pb-3 pt-1 flex items-end gap-2">
+        <form onSubmit={(e) => void handleSend(e)} className="px-2 md:px-5 pt-1 flex items-end gap-2">
           <input
             ref={docInputRef}
             type="file"
@@ -1983,7 +1924,7 @@ export function MobileMessengerView({
                     title="Hold to record, slide up to lock, slide left to cancel"
                     className={`w-12 h-12 rounded-full flex items-center justify-center shrink-0 touch-none select-none transition-all duration-150 cursor-pointer disabled:opacity-40 shadow-xs ${
                       recording
-                        ? 'bg-red-600 text-white scale-110 ring-4 ring-red-500/25 shadow-md'
+                        ? 'bg-red-600 text-white scale-105 shadow-md'
                         : 'bg-slate-900 hover:bg-slate-800 active:scale-95 text-white'
                     }`}
                   >
@@ -2014,31 +1955,13 @@ export function MobileMessengerView({
         onClose={() => setProfileOpen(false)}
       />
 
-      {/* Delete for Me / Delete for Everyone Dialog */}
+      {/* Simple Local Delete Confirmation Dialog */}
       <DeleteActionModal
         open={deleteDialog !== null}
         mode={deleteDialog?.mode ?? 'message'}
         title={deleteDialog?.mode === 'chat' ? 'Clear chat?' : 'Delete message?'}
-        canDeleteForEveryone={
-          deleteDialog?.mode === 'message' && deleteDialog.entry.kind === 'outgoing'
-        }
-        subtitle={
-          deleteDialog?.mode === 'chat'
-            ? `${timeline.length} ${timeline.length === 1 ? 'message' : 'messages'}`
-            : deleteDialog?.mode === 'message'
-              ? deleteDialog.entry.kind === 'incoming'
-                ? deleteDialog.entry.item.note || deleteDialog.entry.item.fileName
-                : deleteDialog.entry.isTextOnly
-                  ? deleteDialog.entry.note || deleteDialog.entry.fileName
-                  : deleteDialog.entry.fileName
-              : undefined
-        }
-        busy={deletingAction}
-        onDeleteForMe={handleDeleteForMe}
-        onDeleteForEveryone={() => void handleDeleteForEveryone()}
-        onCancel={() => {
-          if (!deletingAction) setDeleteDialog(null);
-        }}
+        onConfirm={handleConfirmDelete}
+        onCancel={() => setDeleteDialog(null)}
       />
 
       {/* Fullscreen Media Viewer for tapped incoming/sent images & PDFs */}
