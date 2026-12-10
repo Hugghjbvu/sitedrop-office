@@ -38,10 +38,12 @@ import {
   savePcAlertsEnabled,
   unlockAlertAudio,
 } from './lib/pcAlerts';
+import { isValidStorageFileUrl, sanitizeStoragePath } from './lib/supabaseStorage';
 import {
   isTextOnlyTransfer,
   isVoiceOnlyTransfer,
   sanitizeSenderAvatar,
+  sanitizeSenderRole,
   sanitizeTargetPc,
   sanitizeTransferMode,
 } from './lib/validation';
@@ -115,14 +117,14 @@ function SiteDropWorkspace() {
   // PC -> Mobile reverse files & messages (shared live across Desktop & Mobile)
   const [officeReturns, setOfficeReturns] = useState<OfficeReturn[]>([]);
   const [mobileSenderRole, setMobileSenderRole] = useState<SenderRole>(() => {
-    if (typeof window === 'undefined') return 'Staff';
+    if (typeof window === 'undefined') return 'Office Staff';
     try {
       const saved = localStorage.getItem(SENDER_ROLE_STORAGE_KEY);
-      if (saved === 'CEO' || saved === 'Manager' || saved === 'Staff') return saved;
+      if (saved && saved.trim()) return sanitizeSenderRole(saved);
     } catch {
       // Ignore storage error
     }
-    return 'Staff';
+    return 'Office Staff';
   });
 
   const presenceControllerRef = useRef<{
@@ -190,8 +192,8 @@ function SiteDropWorkspace() {
       try {
         blob = await downloadTransferBlob(transfer);
       } catch (firstErr) {
-        // If a multi-chunk Cloud transfer is still finishing its last chunks, retry once more
-        if (transfer.transferMode === 'cloud') {
+        // If a legacy multi-chunk Cloud transfer is still finishing its last chunks, retry once more
+        if (transfer.transferMode === 'cloud' && !transfer.fileUrl && transfer.chunkCount > 0) {
           await new Promise((resolve) => setTimeout(resolve, 2_000));
           blob = await downloadTransferBlob(transfer);
         } else {
@@ -353,17 +355,16 @@ function SiteDropWorkspace() {
           return {
             id: docSnap.id,
             officeId: String(data.officeId || SHARED_OFFICE_ID),
-            senderRole:
-              data.senderRole === 'CEO' || data.senderRole === 'Manager'
-                ? data.senderRole
-                : 'Staff',
+            senderRole: sanitizeSenderRole(data.senderRole),
             senderName: String(data.senderName || ''),
             senderAvatar: sanitizeSenderAvatar(data.senderAvatar),
             fileName: String(data.fileName || 'Untitled file'),
             fileExt: String(data.fileExt || 'bin'),
             mimeType: String(data.mimeType || 'application/octet-stream'),
             fileSize: typeof data.fileSize === 'number' ? data.fileSize : 0,
-            chunkCount: typeof data.chunkCount === 'number' ? data.chunkCount : 1,
+            chunkCount: typeof data.chunkCount === 'number' ? data.chunkCount : 0,
+            fileUrl: isValidStorageFileUrl(data.fileUrl) ? data.fileUrl : undefined,
+            storagePath: sanitizeStoragePath(data.storagePath),
             taskTag:
               data.taskTag === 'Print' || data.taskTag === 'Email'
                 ? data.taskTag

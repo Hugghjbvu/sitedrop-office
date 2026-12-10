@@ -62,6 +62,18 @@ export function sanitizeSenderName(raw: string): string {
   return raw.trim().slice(0, BLUEPRINT_LIMITS.SENDER_NAME_MAX_LENGTH);
 }
 
+export function sanitizeSenderRole(raw: unknown): string {
+  if (typeof raw !== 'string') return 'Office Staff';
+  const cleaned = raw.replace(/\s+/g, ' ').trim().slice(0, BLUEPRINT_LIMITS.SENDER_ROLE_MAX_LENGTH);
+  return cleaned.length > 0 ? cleaned : 'Office Staff';
+}
+
+export function sanitizeRecipientRole(raw: unknown): string {
+  if (typeof raw !== 'string') return 'All';
+  const cleaned = raw.replace(/\s+/g, ' ').trim().slice(0, BLUEPRINT_LIMITS.SENDER_ROLE_MAX_LENGTH);
+  return cleaned.length > 0 ? cleaned : 'All';
+}
+
 export function sanitizeNote(raw: string): string {
   return raw.trim().slice(0, BLUEPRINT_LIMITS.NOTE_MAX_LENGTH);
 }
@@ -128,7 +140,7 @@ export function validateSelectedFile(file: File): string | null {
     return 'Selected file is empty.';
   }
   if (file.size > BLUEPRINT_LIMITS.WIFI_FILE_SIZE_MAX_BYTES) {
-    return 'File is larger than 100 MB. Maximum size is 100 MB on Direct Wi-Fi (10 MB via Cloud).';
+    return 'File is larger than 100 MB. Maximum size is 100 MB on Direct Wi-Fi (50 MB via Cloud).';
   }
   const ext = extractSafeExtension(file.name);
   if (!ACCEPTED_FILE_EXTENSIONS.includes(ext as (typeof ACCEPTED_FILE_EXTENSIONS)[number])) {
@@ -139,7 +151,7 @@ export function validateSelectedFile(file: File): string | null {
 
 export function validateCloudFileSize(file: File): string | null {
   if (file.size > BLUEPRINT_LIMITS.CLOUD_FILE_SIZE_MAX_BYTES) {
-    return 'Target PC is not reachable on Direct Wi-Fi. Files over 10 MB require Direct Wi-Fi (max 10 MB via Cloud fallback).';
+    return 'Target PC is not reachable on Direct Wi-Fi. Files over 50 MB require Direct Wi-Fi (max 50 MB via Cloud).';
   }
   return null;
 }

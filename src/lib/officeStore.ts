@@ -28,9 +28,17 @@ import {
   type TransferStatus,
   type VoiceNoteAttachment,
 } from '../types';
-import { reassembleChunksToBlob, sliceFileToBase64Chunks } from './fileChunks';
+import { reassembleChunksToBlob } from './fileChunks';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import { getLocalWifiBlob } from './localWifiStore';
+import {
+  buildStoragePath,
+  deleteFileFromSupabaseStorage,
+  fetchFileBlobFromUrl,
+  isValidStorageFileUrl,
+  sanitizeStoragePath,
+  uploadFileToSupabaseStorage,
+} from './supabaseStorage';
 import {
   extractSafeExtension,
   generateTransferDocId,
@@ -40,8 +48,10 @@ import {
   sanitizeNote,
   sanitizeOfficeName,
   sanitizePcReply,
+  sanitizeRecipientRole,
   sanitizeSenderAvatar,
   sanitizeSenderName,
+  sanitizeSenderRole,
   sanitizeTargetPc,
   sanitizeTransferMode,
   validateCloudFileSize,
@@ -295,6 +305,7 @@ async function sendTransferCore(
     0,
     BLUEPRINT_LIMITS.MIME_TYPE_MAX_LENGTH
   );
+  const cleanSenderRole = sanitizeSenderRole(input.senderRole);
   const cleanSenderName = sanitizeSenderName(input.senderName);
   const cleanSenderAvatar = sanitizeSenderAvatar(input.senderAvatar);
   const cleanTargetPc = sanitizeTargetPc(input.targetPc);
@@ -338,7 +349,7 @@ async function sendTransferCore(
         {
           file: input.file,
           transferId,
-          senderRole: input.senderRole,
+          senderRole: cleanSenderRole,
           senderName: cleanSenderName,
           senderAvatar: cleanSenderAvatar,
           senderDeviceId,
@@ -365,7 +376,7 @@ async function sendTransferCore(
         void writeSentReceiptBestEffort({
           transferId,
           senderDeviceId,
-          senderRole: input.senderRole,
+          senderRole: cleanSenderRole,
           displayLabel: receiptDisplayLabel,
           taskTag: input.taskTag,
           targetPc: cleanTargetPc,
@@ -394,7 +405,7 @@ async function sendTransferCore(
         const delivered = await tempPool.sendFile({
           file: input.file,
           transferId,
-          senderRole: input.senderRole,
+          senderRole: cleanSenderRole,
           senderName: cleanSenderName,
           senderAvatar: cleanSenderAvatar,
           senderDeviceId,
@@ -418,7 +429,7 @@ async function sendTransferCore(
           void writeSentReceiptBestEffort({
             transferId,
             senderDeviceId,
-            senderRole: input.senderRole,
+            senderRole: cleanSenderRole,
             displayLabel: receiptDisplayLabel,
             taskTag: input.taskTag,
             targetPc: cleanTargetPc,
@@ -432,7 +443,7 @@ async function sendTransferCore(
     }
   }
 
-  // 2. Auto-fallback to Cloud Firestore (original uncompressed bytes, max 10 MB, batches of 5)
+  // 2. Cloud Mode: Direct binary upload to Supabase Storage (max 50 MB, ZERO compression, NO Base64/chunking)
   const cloudSizeError = validateCloudFileSize(input.file);
   if (cloudSizeError) {
     throw new Error(cloudSizeError);
@@ -440,33 +451,50 @@ async function sendTransferCore(
 
   await ensureSharedOffice();
 
-  const chunks = await sliceFileToBase64Chunks(input.file);
-  if (chunks.length < 1 || chunks.length > BLUEPRINT_LIMITS.MAX_CHUNK_COUNT) {
-    throw new Error('File exceeds the 10 MB Cloud fallback limit.');
-  }
-
-  const totalChunks = chunks.length;
   onProgress?.({
     mode: 'cloud',
     stage: 'transferring',
     completedChunks: 0,
-    totalChunks,
-    percent: 5,
+    totalChunks: 1,
+    percent: 2,
   });
+
+  let uploadedFileUrl = '';
+  let uploadedStoragePath = '';
+
+  if (kind === 'file') {
+    const targetStoragePath = buildStoragePath('transfers', transferId, cleanFileName);
+    const uploaded = await uploadFileToSupabaseStorage(
+      input.file,
+      targetStoragePath,
+      cleanMimeType,
+      (percent) => {
+        onProgress?.({
+          mode: 'cloud',
+          stage: 'transferring',
+          completedChunks: percent === 100 ? 1 : 0,
+          totalChunks: 1,
+          percent: Math.min(96, Math.max(2, Math.round(percent * 0.96))),
+        });
+      }
+    );
+    uploadedFileUrl = uploaded.fileUrl;
+    uploadedStoragePath = uploaded.storagePath;
+  }
 
   const transferPath = `offices/${SHARED_OFFICE_ID}/transfers/${transferId}`;
   const transferRef = doc(db, 'offices', SHARED_OFFICE_ID, 'transfers', transferId);
 
   const transferPayload: Record<string, unknown> = {
     officeId: SHARED_OFFICE_ID,
-    senderRole: input.senderRole,
+    senderRole: cleanSenderRole,
     senderName: cleanSenderName,
     senderDeviceId,
     fileName: cleanFileName,
     fileExt: cleanFileExt,
     mimeType: cleanMimeType,
     fileSize: input.file.size,
-    chunkCount: totalChunks,
+    chunkCount: 0,
     taskTag: input.taskTag,
     note: cleanNote,
     status: 'pending',
@@ -476,6 +504,11 @@ async function sendTransferCore(
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
+
+  if (uploadedFileUrl && uploadedStoragePath) {
+    transferPayload.fileUrl = uploadedFileUrl;
+    transferPayload.storagePath = uploadedStoragePath;
+  }
 
   if (cleanSenderAvatar) {
     transferPayload.senderAvatar = cleanSenderAvatar;
@@ -490,79 +523,16 @@ async function sendTransferCore(
   try {
     await setDoc(transferRef, transferPayload);
   } catch (error) {
+    if (uploadedStoragePath) {
+      void deleteFileFromSupabaseStorage(uploadedStoragePath);
+    }
     handleFirestoreError(error, OperationType.CREATE, transferPath);
-  }
-
-  // 3. Upload Base64 chunks directly to Firestore subcollection (parallel batches of 5)
-  const writtenChunkIds: string[] = [];
-  let completedChunks = 0;
-  const concurrency = 5;
-
-  try {
-    for (let start = 0; start < totalChunks; start += concurrency) {
-      const sliceIndices: number[] = [];
-      for (let i = start; i < Math.min(start + concurrency, totalChunks); i++) {
-        sliceIndices.push(i);
-      }
-
-      await Promise.all(
-        sliceIndices.map(async (index) => {
-          const chunkId = `chunk_${String(index).padStart(3, '0')}`;
-          const chunkPath = `${transferPath}/chunks/${chunkId}`;
-          const chunkRef = doc(
-            db,
-            'offices',
-            SHARED_OFFICE_ID,
-            'transfers',
-            transferId,
-            'chunks',
-            chunkId
-          );
-
-          try {
-            await setDoc(chunkRef, {
-              officeId: SHARED_OFFICE_ID,
-              transferId,
-              index,
-              data: chunks[index],
-              createdAt: serverTimestamp(),
-            });
-            writtenChunkIds.push(chunkId);
-            completedChunks += 1;
-            const percent = Math.min(99, Math.round((completedChunks / totalChunks) * 95) + 5);
-            onProgress?.({
-              mode: 'cloud',
-              stage: 'transferring',
-              completedChunks,
-              totalChunks,
-              percent,
-            });
-          } catch (error) {
-            handleFirestoreError(error, OperationType.CREATE, chunkPath);
-          }
-        })
-      );
-    }
-  } catch (error) {
-    try {
-      const cleanupBatch = writeBatch(db);
-      for (const chunkId of writtenChunkIds) {
-        cleanupBatch.delete(
-          doc(db, 'offices', SHARED_OFFICE_ID, 'transfers', transferId, 'chunks', chunkId)
-        );
-      }
-      cleanupBatch.delete(transferRef);
-      await cleanupBatch.commit();
-    } catch {
-      // Best-effort rollback
-    }
-    throw error;
   }
 
   void writeSentReceiptBestEffort({
     transferId,
     senderDeviceId,
-    senderRole: input.senderRole,
+    senderRole: cleanSenderRole,
     displayLabel: receiptDisplayLabel,
     taskTag: input.taskTag,
     targetPc: cleanTargetPc,
@@ -572,8 +542,8 @@ async function sendTransferCore(
   onProgress?.({
     mode: 'cloud',
     stage: 'transferring',
-    completedChunks: totalChunks,
-    totalChunks,
+    completedChunks: 1,
+    totalChunks: 1,
     percent: 100,
   });
   return { transferId, mode: 'cloud' };
@@ -591,6 +561,18 @@ export async function downloadTransferBlob(
     return localBlob;
   }
 
+  // Primary path: direct binary download from Supabase Storage public URL
+  if (transfer.fileUrl && isValidStorageFileUrl(transfer.fileUrl)) {
+    onStatus?.('Downloading file from Cloud...');
+    return fetchFileBlobFromUrl(transfer.fileUrl, transfer.mimeType);
+  }
+
+  // Inline text fallback when chunkCount is 0
+  if (transfer.chunkCount === 0 && (transfer.fileExt === 'txt' || transfer.mimeType === 'text/plain')) {
+    return new Blob([transfer.note || transfer.fileName], { type: 'text/plain' });
+  }
+
+  // Backward compatibility: older chunked messages stored in Firestore subcollection
   const chunksPath = `offices/${SHARED_OFFICE_ID}/transfers/${transfer.id}/chunks`;
   const expectedCount = Math.max(1, transfer.chunkCount);
   const maxAttempts = 5;
@@ -634,7 +616,7 @@ export async function downloadTransferBlob(
     }
   }
 
-  throw new Error('Unable to load file chunks from Firestore.');
+  throw new Error('Unable to load file from Cloud storage.');
 }
 
 async function syncSentReceiptUpdateBestEffort(
@@ -725,17 +707,24 @@ export async function removeTransfer(transfer: FileTransfer): Promise<void> {
   const transferPath = `offices/${SHARED_OFFICE_ID}/transfers/${transfer.id}`;
   const chunksPath = `${transferPath}/chunks`;
 
-  let chunkDocs;
-  try {
-    const chunksQuery = query(
-      collection(db, 'offices', SHARED_OFFICE_ID, 'transfers', transfer.id, 'chunks'),
-      where('transferId', '==', transfer.id),
-      limit(30)
-    );
-    const snap = await getDocs(chunksQuery);
-    chunkDocs = snap.docs;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, chunksPath);
+  // Clean up Supabase Storage object first (best-effort so storage stays clean)
+  if (transfer.storagePath) {
+    await deleteFileFromSupabaseStorage(transfer.storagePath);
+  }
+
+  let chunkDocs: { ref: ReturnType<typeof doc> }[] = [];
+  if (transfer.chunkCount > 0) {
+    try {
+      const chunksQuery = query(
+        collection(db, 'offices', SHARED_OFFICE_ID, 'transfers', transfer.id, 'chunks'),
+        where('transferId', '==', transfer.id),
+        limit(30)
+      );
+      const snap = await getDocs(chunksQuery);
+      chunkDocs = snap.docs;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, chunksPath);
+    }
   }
 
   try {
@@ -769,10 +758,7 @@ export function subscribeMySentReceipts(
       const items: SentReceipt[] = snapshot.docs
         .map((docSnap): SentReceipt => {
           const data = docSnap.data();
-          const senderRole: SenderRole =
-            data.senderRole === 'CEO' || data.senderRole === 'Manager'
-              ? data.senderRole
-              : 'Staff';
+          const senderRole: SenderRole = sanitizeSenderRole(data.senderRole);
           const taskTag: TaskTag =
             data.taskTag === 'Print' || data.taskTag === 'Email' ? data.taskTag : 'Save';
           const status: TransferStatus = data.status === 'done' ? 'done' : 'pending';
@@ -864,7 +850,7 @@ async function sendOfficeReturnCore(
   }
   const cloudSizeError = validateCloudFileSize(input.file);
   if (cloudSizeError) {
-    throw new Error('Files sent to mobile can be up to 10 MB.');
+    throw new Error('Files sent to mobile can be up to 50 MB.');
   }
 
   await ensureSharedOffice();
@@ -878,91 +864,55 @@ async function sendOfficeReturnCore(
   const cleanNote = sanitizeNote(input.note);
   const cleanFromPc = sanitizeTargetPc(input.fromPc);
 
-  const chunks = await sliceFileToBase64Chunks(input.file);
-  if (chunks.length < 1 || chunks.length > BLUEPRINT_LIMITS.MAX_CHUNK_COUNT) {
-    throw new Error('File exceeds the 10 MB limit.');
-  }
-
   const returnId = generateTransferDocId();
   const returnPath = `offices/${SHARED_OFFICE_ID}/officeReturns/${returnId}`;
   const returnRef = doc(db, 'offices', SHARED_OFFICE_ID, 'officeReturns', returnId);
 
-  onProgress?.(5);
+  onProgress?.(2);
 
-  try {
-    await setDoc(returnRef, {
-      officeId: SHARED_OFFICE_ID,
-      fromPc: cleanFromPc,
-      recipientRole: input.recipientRole,
-      fileName: cleanFileName,
-      fileExt: cleanFileExt,
-      mimeType: cleanMimeType,
-      fileSize: input.file.size,
-      chunkCount: chunks.length,
-      note: cleanNote,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, returnPath);
+  let uploadedFileUrl = '';
+  let uploadedStoragePath = '';
+
+  if (!isTextMessage) {
+    const targetStoragePath = buildStoragePath('returns', returnId, cleanFileName);
+    const uploaded = await uploadFileToSupabaseStorage(
+      input.file,
+      targetStoragePath,
+      cleanMimeType,
+      (percent) => {
+        onProgress?.(Math.min(96, Math.max(2, Math.round(percent * 0.96))));
+      }
+    );
+    uploadedFileUrl = uploaded.fileUrl;
+    uploadedStoragePath = uploaded.storagePath;
   }
 
-  const writtenChunkIds: string[] = [];
-  let completed = 0;
-  const concurrency = 5;
+  const returnPayload: Record<string, unknown> = {
+    officeId: SHARED_OFFICE_ID,
+    fromPc: cleanFromPc,
+    recipientRole: sanitizeRecipientRole(input.recipientRole),
+    fileName: cleanFileName,
+    fileExt: cleanFileExt,
+    mimeType: cleanMimeType,
+    fileSize: input.file.size,
+    chunkCount: 0,
+    note: cleanNote,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (uploadedFileUrl && uploadedStoragePath) {
+    returnPayload.fileUrl = uploadedFileUrl;
+    returnPayload.storagePath = uploadedStoragePath;
+  }
 
   try {
-    for (let start = 0; start < chunks.length; start += concurrency) {
-      const indices: number[] = [];
-      for (let i = start; i < Math.min(start + concurrency, chunks.length); i++) {
-        indices.push(i);
-      }
-
-      await Promise.all(
-        indices.map(async (index) => {
-          const chunkId = `chunk_${String(index).padStart(3, '0')}`;
-          const chunkPath = `${returnPath}/chunks/${chunkId}`;
-          const chunkRef = doc(
-            db,
-            'offices',
-            SHARED_OFFICE_ID,
-            'officeReturns',
-            returnId,
-            'chunks',
-            chunkId
-          );
-
-          try {
-            await setDoc(chunkRef, {
-              officeId: SHARED_OFFICE_ID,
-              returnId,
-              index,
-              data: chunks[index],
-              createdAt: serverTimestamp(),
-            });
-            writtenChunkIds.push(chunkId);
-            completed += 1;
-            onProgress?.(Math.min(99, Math.round((completed / chunks.length) * 95) + 5));
-          } catch (error) {
-            handleFirestoreError(error, OperationType.CREATE, chunkPath);
-          }
-        })
-      );
-    }
+    await setDoc(returnRef, returnPayload);
   } catch (error) {
-    try {
-      const batch = writeBatch(db);
-      for (const chunkId of writtenChunkIds) {
-        batch.delete(
-          doc(db, 'offices', SHARED_OFFICE_ID, 'officeReturns', returnId, 'chunks', chunkId)
-        );
-      }
-      batch.delete(returnRef);
-      await batch.commit();
-    } catch {
-      // Best-effort cleanup
+    if (uploadedStoragePath) {
+      void deleteFileFromSupabaseStorage(uploadedStoragePath);
     }
-    throw error;
+    handleFirestoreError(error, OperationType.CREATE, returnPath);
   }
 
   onProgress?.(100);
@@ -983,12 +933,7 @@ export function subscribeOfficeReturns(
     (snapshot) => {
       const list: OfficeReturn[] = snapshot.docs.map((docSnap) => {
         const data = docSnap.data();
-        const role =
-          data.recipientRole === 'CEO' ||
-          data.recipientRole === 'Manager' ||
-          data.recipientRole === 'Staff'
-            ? data.recipientRole
-            : 'All';
+        const role = sanitizeRecipientRole(data.recipientRole);
         return {
           id: docSnap.id,
           officeId: String(data.officeId || SHARED_OFFICE_ID),
@@ -998,7 +943,9 @@ export function subscribeOfficeReturns(
           fileExt: String(data.fileExt || 'bin'),
           mimeType: String(data.mimeType || 'application/octet-stream'),
           fileSize: typeof data.fileSize === 'number' ? data.fileSize : 0,
-          chunkCount: typeof data.chunkCount === 'number' ? data.chunkCount : 1,
+          chunkCount: typeof data.chunkCount === 'number' ? data.chunkCount : 0,
+          fileUrl: isValidStorageFileUrl(data.fileUrl) ? data.fileUrl : undefined,
+          storagePath: sanitizeStoragePath(data.storagePath),
           note: String(data.note || ''),
           createdAt: data.createdAt ?? null,
           updatedAt: data.updatedAt ?? null,
@@ -1021,6 +968,16 @@ export function subscribeOfficeReturns(
 }
 
 export async function downloadOfficeReturnBlob(item: OfficeReturn): Promise<Blob> {
+  // Primary path: direct binary download from Supabase Storage public URL
+  if (item.fileUrl && isValidStorageFileUrl(item.fileUrl)) {
+    return fetchFileBlobFromUrl(item.fileUrl, item.mimeType);
+  }
+
+  if (item.chunkCount === 0 && (item.fileExt === 'txt' || item.mimeType === 'text/plain')) {
+    return new Blob([item.note || item.fileName], { type: 'text/plain' });
+  }
+
+  // Backward compatibility: older chunked office returns in Firestore
   const chunksPath = `offices/${SHARED_OFFICE_ID}/officeReturns/${item.id}/chunks`;
   const expectedCount = Math.max(1, item.chunkCount);
 
@@ -1061,18 +1018,25 @@ export async function downloadOfficeReturnBlob(item: OfficeReturn): Promise<Blob
 
 export async function deleteOfficeReturn(item: OfficeReturn): Promise<void> {
   const returnPath = `offices/${SHARED_OFFICE_ID}/officeReturns/${item.id}`;
-  let chunkDocs;
-  try {
-    const snap = await getDocs(
-      query(
-        collection(db, 'offices', SHARED_OFFICE_ID, 'officeReturns', item.id, 'chunks'),
-        where('returnId', '==', item.id),
-        limit(30)
-      )
-    );
-    chunkDocs = snap.docs;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, `${returnPath}/chunks`);
+
+  if (item.storagePath) {
+    await deleteFileFromSupabaseStorage(item.storagePath);
+  }
+
+  let chunkDocs: { ref: ReturnType<typeof doc> }[] = [];
+  if (item.chunkCount > 0) {
+    try {
+      const snap = await getDocs(
+        query(
+          collection(db, 'offices', SHARED_OFFICE_ID, 'officeReturns', item.id, 'chunks'),
+          where('returnId', '==', item.id),
+          limit(30)
+        )
+      );
+      chunkDocs = snap.docs;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, `${returnPath}/chunks`);
+    }
   }
 
   try {

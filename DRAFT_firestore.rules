@@ -64,22 +64,24 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'officeId', 'senderRole', 'senderName', 'senderAvatar', 'senderDeviceId', 'fileName',
-          'fileExt', 'mimeType', 'fileSize', 'chunkCount', 'taskTag',
+          'fileExt', 'mimeType', 'fileSize', 'chunkCount', 'fileUrl', 'storagePath', 'taskTag',
           'note', 'status', 'targetPc', 'transferMode',
           'voiceNoteData', 'voiceNoteMimeType', 'voiceNoteDurationSec',
           'pcReply', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.officeId) &&
         data.officeId == officeId &&
-        data.senderRole is string && data.senderRole in ['CEO', 'Manager', 'Staff'] &&
+        data.senderRole is string && data.senderRole.size() >= 1 && data.senderRole.size() <= 40 &&
         data.senderName is string && data.senderName.size() >= 0 && data.senderName.size() <= 60 &&
         (!('senderAvatar' in data) || (data.senderAvatar is string && data.senderAvatar.size() >= 0 && data.senderAvatar.size() <= 25000)) &&
         (!('senderDeviceId' in data) || (data.senderDeviceId is string && data.senderDeviceId.size() >= 0 && data.senderDeviceId.size() <= 128 && data.senderDeviceId.matches('^[a-zA-Z0-9_\\-]*$'))) &&
         data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180 &&
         data.fileExt is string && data.fileExt.size() >= 1 && data.fileExt.size() <= 12 && data.fileExt.matches('^[a-z0-9]+$') &&
         data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 120 &&
-        data.fileSize is number && data.fileSize >= 1 && data.fileSize <= 10485760 &&
-        data.chunkCount is number && data.chunkCount >= 1 && data.chunkCount <= 25 &&
+        data.fileSize is number && data.fileSize >= 1 && data.fileSize <= 52428800 &&
+        data.chunkCount is number && data.chunkCount >= 0 && data.chunkCount <= 25 &&
+        (!('fileUrl' in data) || (data.fileUrl is string && data.fileUrl.size() >= 0 && data.fileUrl.size() <= 2048 && data.fileUrl.matches('^$|^https://.*'))) &&
+        (!('storagePath' in data) || (data.storagePath is string && data.storagePath.size() >= 0 && data.storagePath.size() <= 512)) &&
         data.taskTag is string && data.taskTag in ['Print', 'Email', 'Save'] &&
         data.note is string && data.note.size() >= 0 && data.note.size() <= 300 &&
         data.status is string && data.status in ['pending', 'done'] &&
@@ -121,7 +123,7 @@ service cloud.firestore {
         isValidId(data.transferId) &&
         data.transferId == transferId &&
         isValidId(data.senderDeviceId) &&
-        data.senderRole is string && data.senderRole in ['CEO', 'Manager', 'Staff'] &&
+        data.senderRole is string && data.senderRole.size() >= 1 && data.senderRole.size() <= 40 &&
         data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180 &&
         data.taskTag is string && data.taskTag in ['Print', 'Email', 'Save'] &&
         data.targetPc is string && data.targetPc.size() >= 1 && data.targetPc.size() <= 30 &&
@@ -141,18 +143,21 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'officeId', 'fromPc', 'recipientRole', 'fileName', 'fileExt',
-          'mimeType', 'fileSize', 'chunkCount', 'note', 'createdAt', 'updatedAt'
+          'mimeType', 'fileSize', 'chunkCount', 'fileUrl', 'storagePath',
+          'note', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.officeId) &&
         data.officeId == officeId &&
         data.fromPc is string && data.fromPc.size() >= 1 && data.fromPc.size() <= 30 &&
         data.fromPc in ['All PCs', 'Waqas', 'NAC', 'Laptop'] &&
-        data.recipientRole is string && data.recipientRole in ['All', 'CEO', 'Manager', 'Staff'] &&
+        data.recipientRole is string && data.recipientRole.size() >= 1 && data.recipientRole.size() <= 40 &&
         data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180 &&
         data.fileExt is string && data.fileExt.size() >= 1 && data.fileExt.size() <= 12 && data.fileExt.matches('^[a-z0-9]+$') &&
         data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 120 &&
-        data.fileSize is number && data.fileSize >= 1 && data.fileSize <= 10485760 &&
-        data.chunkCount is number && data.chunkCount >= 1 && data.chunkCount <= 25 &&
+        data.fileSize is number && data.fileSize >= 1 && data.fileSize <= 52428800 &&
+        data.chunkCount is number && data.chunkCount >= 0 && data.chunkCount <= 25 &&
+        (!('fileUrl' in data) || (data.fileUrl is string && data.fileUrl.size() >= 0 && data.fileUrl.size() <= 2048 && data.fileUrl.matches('^$|^https://.*'))) &&
+        (!('storagePath' in data) || (data.storagePath is string && data.storagePath.size() >= 0 && data.storagePath.size() <= 512)) &&
         data.note is string && data.note.size() >= 0 && data.note.size() <= 300 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;

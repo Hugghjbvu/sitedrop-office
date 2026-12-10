@@ -38,8 +38,9 @@
         },
         "senderRole": {
           "type": "string",
-          "enum": ["CEO", "Manager", "Staff"],
-          "description": "Sender role selected in the Staff Upload form."
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Sender department/role (CEO, Manager, Supervisor, HSE, CAPA, Office Staff, QC, Surveyor, Others, or custom role)."
         },
         "senderName": {
           "type": "string",
@@ -81,11 +82,23 @@
         },
         "fileSize": {
           "type": "number",
-          "description": "Original file size in bytes (1 to 10485760, max 10 MB)."
+          "description": "Original file size in bytes (1 to 52428800, max 50 MB via Supabase Storage)."
         },
         "chunkCount": {
           "type": "number",
-          "description": "Total number of Base64 chunks stored in the chunks subcollection (1 to 25)."
+          "description": "0 for Supabase Storage / text / voice transfers, or 1 to 25 for legacy Base64 chunked transfers."
+        },
+        "fileUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 2048,
+          "description": "Public HTTPS URL of the original binary file in Supabase Storage."
+        },
+        "storagePath": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 512,
+          "description": "Object storage path inside the Supabase Storage 'files' bucket for cleanup on delete."
         },
         "taskTag": {
           "type": "string",
@@ -233,8 +246,9 @@
         },
         "senderRole": {
           "type": "string",
-          "enum": ["CEO", "Manager", "Staff"],
-          "description": "Role of the sender."
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Department/role of the sender."
         },
         "fileName": {
           "type": "string",
@@ -319,8 +333,9 @@
         },
         "recipientRole": {
           "type": "string",
-          "enum": ["All", "CEO", "Manager", "Staff"],
-          "description": "Intended mobile recipient role."
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Intended mobile recipient department/role ('All' or specific role)."
         },
         "fileName": {
           "type": "string",
@@ -343,11 +358,23 @@
         },
         "fileSize": {
           "type": "number",
-          "description": "Original file size in bytes (1 to 10485760)."
+          "description": "Original file size in bytes (1 to 52428800, max 50 MB via Supabase Storage)."
         },
         "chunkCount": {
           "type": "number",
-          "description": "Total Base64 chunks stored in subcollection (1 to 25)."
+          "description": "0 for Supabase Storage / text messages, or 1 to 25 for legacy Base64 chunked returns."
+        },
+        "fileUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 2048,
+          "description": "Public HTTPS URL of the original binary file in Supabase Storage."
+        },
+        "storagePath": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 512,
+          "description": "Object storage path inside the Supabase Storage 'files' bucket for cleanup on delete."
         },
         "note": {
           "type": "string",

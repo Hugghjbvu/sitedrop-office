@@ -1,7 +1,20 @@
 import type { Timestamp } from 'firebase/firestore';
 
-export type SenderRole = 'CEO' | 'Manager' | 'Staff';
-export type OfficeReturnRecipient = 'All' | SenderRole;
+export const PRESET_SENDER_ROLES = [
+  'CEO',
+  'Manager',
+  'Supervisor',
+  'HSE',
+  'CAPA',
+  'Office Staff',
+  'QC',
+  'Surveyor',
+  'Others',
+] as const;
+
+export type PresetSenderRole = (typeof PRESET_SENDER_ROLES)[number];
+export type SenderRole = string;
+export type OfficeReturnRecipient = string;
 export type TaskTag = 'Print' | 'Email' | 'Save';
 export type TargetPc = 'All PCs' | 'Waqas' | 'NAC' | 'Laptop';
 export type TransferMode = 'wifi' | 'cloud';
@@ -36,6 +49,8 @@ export interface FileTransfer {
   mimeType: string;
   fileSize: number;
   chunkCount: number;
+  fileUrl?: string;
+  storagePath?: string;
   taskTag: TaskTag;
   note: string;
   status: TransferStatus;
@@ -99,6 +114,8 @@ export interface OfficeReturn {
   mimeType: string;
   fileSize: number;
   chunkCount: number;
+  fileUrl?: string;
+  storagePath?: string;
   note: string;
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
@@ -108,15 +125,18 @@ export const BLUEPRINT_LIMITS = {
   ID_PATTERN: /^[a-zA-Z0-9_-]+$/,
   ID_MAX_LENGTH: 128,
   OFFICE_NAME_MAX_LENGTH: 80,
+  SENDER_ROLE_MAX_LENGTH: 40,
   SENDER_NAME_MAX_LENGTH: 60,
   SENDER_AVATAR_MAX_LENGTH: 25000,
   FILE_NAME_MAX_LENGTH: 180,
   FILE_EXT_MAX_LENGTH: 12,
   FILE_EXT_PATTERN: /^[a-z0-9]+$/,
   MIME_TYPE_MAX_LENGTH: 120,
-  FILE_SIZE_MAX_BYTES: 10485760, // 10 MB (Cloud Firestore fallback)
-  CLOUD_FILE_SIZE_MAX_BYTES: 10485760, // 10 MB (Cloud Firestore fallback)
+  FILE_SIZE_MAX_BYTES: 52428800, // 50 MB (Cloud Supabase Storage)
+  CLOUD_FILE_SIZE_MAX_BYTES: 52428800, // 50 MB (Cloud Supabase Storage)
   WIFI_FILE_SIZE_MAX_BYTES: 104857600, // 100 MB (Direct Wi-Fi P2P)
+  FILE_URL_MAX_LENGTH: 2048,
+  STORAGE_PATH_MAX_LENGTH: 512,
   MAX_CHUNK_COUNT: 25,
   MAX_CHUNK_DATA_LENGTH: 700000,
   NOTE_MAX_LENGTH: 300,
@@ -129,12 +149,18 @@ export const BLUEPRINT_LIMITS = {
   ICE_CANDIDATE_MAX_LENGTH: 2048,
 } as const;
 
-export const SENDER_ROLES: readonly SenderRole[] = ['CEO', 'Manager', 'Staff'] as const;
-export const OFFICE_RETURN_RECIPIENTS: readonly OfficeReturnRecipient[] = [
-  'Staff',
-  'Manager',
-  'CEO',
+export const SENDER_ROLES: readonly PresetSenderRole[] = PRESET_SENDER_ROLES;
+export const OFFICE_RETURN_RECIPIENTS: readonly string[] = [
   'All',
+  'CEO',
+  'Manager',
+  'Supervisor',
+  'HSE',
+  'CAPA',
+  'Office Staff',
+  'QC',
+  'Surveyor',
+  'Others',
 ] as const;
 export const TASK_TAGS: readonly TaskTag[] = ['Print', 'Email', 'Save'] as const;
 export const TARGET_PCS: readonly TargetPc[] = ['All PCs', 'Waqas', 'NAC', 'Laptop'] as const;

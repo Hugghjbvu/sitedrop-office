@@ -491,7 +491,7 @@ export function DesktopMessengerView({
     }
     const sizeErr = validateCloudFileSize(chosen);
     if (sizeErr) {
-      setActionError('Maximum file size to send back to mobile is 10 MB.');
+      setActionError('Maximum file size to send back to mobile is 50 MB.');
       return;
     }
     setReplyTarget(null);
@@ -626,8 +626,8 @@ export function DesktopMessengerView({
                 onClick={onToggleAutoSave}
                 title={
                   autoSaveActive
-                    ? `Auto-saving to ${autoSaveFolderName ? `${autoSaveFolderName}/SiteDrop` : 'SiteDrop'} (click to turn off)`
-                    : 'Auto-Save Folder: Pick Downloads to save incoming files automatically'
+                    ? `Auto-saving to ${autoSaveFolderName ? `${autoSaveFolderName}/SiteDrop/<Name - Dept>` : 'SiteDrop/<Name - Dept>'} (click to turn off)`
+                    : 'Auto-Save Folder: Pick Downloads to auto-save into SiteDrop/<Name - Department>/'
                 }
                 className={`h-8 px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
                   autoSaveActive
@@ -1396,27 +1396,30 @@ export function DesktopMessengerView({
               </div>
             ) : (
               <div className="flex items-center gap-1.5 text-xs">
-                <span className="text-slate-500 font-medium">To mobile:</span>
-                <div className="inline-flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg">
-                  {OFFICE_RETURN_RECIPIENTS.map((role) => {
-                    const active = composerRecipient === role;
-                    return (
-                      <button
-                        key={role}
-                        type="button"
-                        disabled={composerSending}
-                        onClick={() => setComposerRecipient(role)}
-                        className={`px-2 py-0.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
-                          active
-                            ? 'bg-white text-slate-900 shadow-2xs'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        {role}
-                      </button>
-                    );
-                  })}
-                </div>
+                <label
+                  htmlFor="sitedrop-pc-recipient-select"
+                  className="text-slate-500 font-medium whitespace-nowrap"
+                >
+                  To mobile:
+                </label>
+                <select
+                  id="sitedrop-pc-recipient-select"
+                  value={composerRecipient}
+                  disabled={composerSending}
+                  onChange={(e) => setComposerRecipient(e.target.value)}
+                  className="h-7 pl-2 pr-6 rounded-lg bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-800 focus:outline-none focus:border-orange-500 cursor-pointer"
+                >
+                  {Array.from(
+                    new Set([
+                      ...OFFICE_RETURN_RECIPIENTS,
+                      ...(activeThread?.senderRole ? [activeThread.senderRole] : []),
+                    ])
+                  ).map((role) => (
+                    <option key={role} value={role}>
+                      {role === 'All' ? 'All Staff' : role}
+                    </option>
+                  ))}
+                </select>
               </div>
             )}
 

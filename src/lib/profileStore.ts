@@ -1,9 +1,10 @@
-import { BLUEPRINT_LIMITS, type SenderRole, type UserProfile } from '../types';
-import { sanitizeSenderAvatar, sanitizeSenderName } from './validation';
+import { BLUEPRINT_LIMITS, type UserProfile } from '../types';
+import { sanitizeSenderAvatar, sanitizeSenderName, sanitizeSenderRole } from './validation';
 
 export const SENDER_ROLE_STORAGE_KEY = 'sitedrop_sender_role';
 export const SENDER_NAME_STORAGE_KEY = 'sitedrop_sender_name';
 export const SENDER_AVATAR_STORAGE_KEY = 'sitedrop_sender_avatar';
+export const PROFILE_SETUP_DONE_KEY = 'sitedrop_profile_setup_done';
 
 function readKey(key: string): string {
   try {
@@ -25,10 +26,19 @@ function writeKey(key: string, value: string): void {
   }
 }
 
+/**
+ * Returns true if the mobile user has completed first-time profile setup
+ * (or already saved a profile name in a previous version).
+ */
+export function hasCompletedProfileSetup(): boolean {
+  if (typeof window === 'undefined') return true;
+  if (readKey(PROFILE_SETUP_DONE_KEY) === '1') return true;
+  return readKey(SENDER_NAME_STORAGE_KEY).trim().length > 0;
+}
+
 export function loadUserProfile(): UserProfile {
   const rawRole = readKey(SENDER_ROLE_STORAGE_KEY);
-  const role: SenderRole =
-    rawRole === 'CEO' || rawRole === 'Manager' || rawRole === 'Staff' ? rawRole : 'Staff';
+  const role = rawRole ? sanitizeSenderRole(rawRole) : 'Office Staff';
   const name = sanitizeSenderName(readKey(SENDER_NAME_STORAGE_KEY));
   const avatar = sanitizeSenderAvatar(readKey(SENDER_AVATAR_STORAGE_KEY));
   return { role, name, avatar };
@@ -36,13 +46,14 @@ export function loadUserProfile(): UserProfile {
 
 export function saveUserProfile(profile: UserProfile): UserProfile {
   const clean: UserProfile = {
-    role: profile.role,
+    role: sanitizeSenderRole(profile.role),
     name: sanitizeSenderName(profile.name),
     avatar: sanitizeSenderAvatar(profile.avatar),
   };
   writeKey(SENDER_ROLE_STORAGE_KEY, clean.role);
   writeKey(SENDER_NAME_STORAGE_KEY, clean.name);
   writeKey(SENDER_AVATAR_STORAGE_KEY, clean.avatar);
+  writeKey(PROFILE_SETUP_DONE_KEY, '1');
   return clean;
 }
 

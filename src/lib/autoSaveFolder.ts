@@ -1,4 +1,4 @@
-import { SENDER_ROLES, type FileTransfer } from '../types';
+import type { FileTransfer } from '../types';
 
 export interface FileSystemWritableStreamLike {
   write: (data: Blob | ArrayBuffer | Uint8Array) => Promise<void>;
@@ -48,9 +48,9 @@ export function isDirectoryPickerSupported(): boolean {
 }
 
 /**
- * Opens the native folder picker (defaulting to Downloads when supported),
- * creates the "SiteDrop" folder inside it (unless the user already picked "SiteDrop"),
- * and pre-creates the "CEO", "Manager", and "Staff" role subfolders.
+ * Opens the native folder picker (defaulting to Downloads when supported)
+ * and creates the "SiteDrop" folder inside it (unless the user already picked "SiteDrop").
+ * Per-person subfolders ("<Name> - <Department>", e.g. "Qadeer - HSE") are created automatically as files arrive.
  */
 export async function pickAutoSaveDirectory(): Promise<AutoSaveTarget | null> {
   const picker = (window as DirectoryPickerWindow).showDirectoryPicker;
@@ -97,11 +97,6 @@ export async function pickAutoSaveDirectory(): Promise<AutoSaveTarget | null> {
       ? pickedDir
       : await pickedDir.getDirectoryHandle('SiteDrop', { create: true });
 
-  // Pre-create CEO, Manager, and Staff subfolders
-  for (const role of SENDER_ROLES) {
-    await siteDropDir.getDirectoryHandle(role, { create: true });
-  }
-
   return {
     rootName: pickedDir.name,
     siteDropDir,
@@ -117,21 +112,26 @@ function sanitizeFilenameSegment(raw: string): string {
 }
 
 /**
- * Builds the saved file name, prefixing the sender's name if provided
- * (e.g. "Qadeer_invoice.pdf").
+ * Builds the per-person Auto-Save folder name inside "SiteDrop":
+ * "<Name> - <Department>" (e.g. "Qadeer - HSE" or "Ishfaque - CAPA").
  */
-export function buildAutoSaveFileName(senderName: string, originalFileName: string): string {
-  const cleanFile = sanitizeFilenameSegment(originalFileName) || 'file';
-  const cleanSender = sanitizeFilenameSegment(senderName)
-    .replace(/\s+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 40);
+export function buildPersonFolderName(senderName: string, senderRole: string): string {
+  const cleanName = sanitizeFilenameSegment(senderName).slice(0, 50);
+  const cleanRole = sanitizeFilenameSegment(senderRole).slice(0, 40);
 
-  if (!cleanSender) return cleanFile;
-  if (cleanFile.toLowerCase().startsWith(`${cleanSender.toLowerCase()}_`)) {
-    return cleanFile;
+  if (cleanName && cleanRole) {
+    return `${cleanName} - ${cleanRole}`;
   }
-  return `${cleanSender}_${cleanFile}`;
+  if (cleanName) return cleanName;
+  if (cleanRole) return cleanRole;
+  return 'Office Staff';
+}
+
+/**
+ * Builds a clean saved file name for inside the sender's personal folder.
+ */
+export function buildAutoSaveFileName(_senderName: string, originalFileName: string): string {
+  return sanitizeFilenameSegment(originalFileName) || 'file';
 }
 
 function splitNameAndExtension(fileName: string): { base: string; ext: string } {
@@ -163,25 +163,23 @@ async function resolveUniqueFileName(
 }
 
 /**
- * Writes the original uncompressed Blob directly into SiteDrop/<Role>/<fileName>.
+ * Writes the original uncompressed Blob directly into SiteDrop/<Name> - <Department>/<fileName>.
  */
 export async function saveTransferBlobToFolder(
   target: AutoSaveTarget,
   transfer: FileTransfer,
   blob: Blob
 ): Promise<string> {
-  const roleFolderName = SENDER_ROLES.includes(transfer.senderRole)
-    ? transfer.senderRole
-    : 'Staff';
+  const personFolderName = buildPersonFolderName(transfer.senderName, transfer.senderRole);
 
-  const roleDir = await target.siteDropDir.getDirectoryHandle(roleFolderName, {
+  const personDir = await target.siteDropDir.getDirectoryHandle(personFolderName, {
     create: true,
   });
 
   const preferredName = buildAutoSaveFileName(transfer.senderName, transfer.fileName);
-  const finalName = await resolveUniqueFileName(roleDir, preferredName);
+  const finalName = await resolveUniqueFileName(personDir, preferredName);
 
-  const fileHandle = await roleDir.getFileHandle(finalName, { create: true });
+  const fileHandle = await personDir.getFileHandle(finalName, { create: true });
   const writable = await fileHandle.createWritable();
   try {
     await writable.write(blob);
@@ -189,7 +187,7 @@ export async function saveTransferBlobToFolder(
     await writable.close();
   }
 
-  return finalName;
+  return `${personFolderName}/${finalName}`;
 }
 
 export function loadPersistedSavedIds(): Set<string> {

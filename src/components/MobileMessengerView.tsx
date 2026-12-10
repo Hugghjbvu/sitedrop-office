@@ -37,7 +37,11 @@ import {
   subscribeMySentReceipts,
   type UploadProgress,
 } from '../lib/officeStore';
-import { loadUserProfile, saveUserProfile } from '../lib/profileStore';
+import {
+  hasCompletedProfileSetup,
+  loadUserProfile,
+  saveUserProfile,
+} from '../lib/profileStore';
 import {
   clearSharedQueryParam,
   consumeSharedFiles,
@@ -84,6 +88,7 @@ import {
   type VoiceNoteAttachment,
 } from '../types';
 import { FileTypeIcon } from './FileTypeIcon';
+import { MobileProfileSetupScreen } from './MobileProfileSetupScreen';
 import { ProfileModal } from './ProfileModal';
 import { PWAInstallButton } from './PWAInstallButton';
 import { TransferImageThumb } from './TransferImageThumb';
@@ -102,6 +107,9 @@ interface BatchProgress {
   currentIndex: number;
   total: number;
   fileProgress: UploadProgress | null;
+  parallel?: boolean;
+  aggregatePercent?: number;
+  completedCount?: number;
 }
 
 interface MobileMessengerViewProps {
@@ -167,6 +175,7 @@ export function MobileMessengerView({
   onSenderRoleChange,
 }: MobileMessengerViewProps) {
   const [profile, setProfile] = useState<UserProfile>(() => loadUserProfile());
+  const [needsSetup, setNeedsSetup] = useState<boolean>(() => !hasCompletedProfileSetup());
   const [profileOpen, setProfileOpen] = useState(false);
 
   const [targetPc, setTargetPc] = useState<TargetPc>(() => {
@@ -635,52 +644,136 @@ export function MobileMessengerView({
       return;
     }
 
-    // 3. One or more files (uncompressed original bytes, Direct Wi-Fi or Cloud fallback)
+    // 3. One or more files (uncompressed original bytes: sequential on Direct Wi-Fi, parallel in Cloud Mode)
     const queue = [...selectedItems];
     const total = queue.length;
     const completedIds = new Set<string>();
+    const useParallelCloud = total > 1 && !preconnectorRef.current?.hasOpenChannel();
 
     try {
-      for (let i = 0; i < queue.length; i++) {
-        const item = queue[i];
-        setBatchProgress({ currentIndex: i + 1, total, fileProgress: null });
+      if (useParallelCloud) {
+        const perFilePercent = new Array<number>(total).fill(0);
+        let completedCount = 0;
 
-        const itemVoice = i === 0 ? voiceNote : null;
-        const result = await sendFileTransfer(
-          {
-            file: item.file,
-            senderRole: profile.role,
-            senderName: profile.name,
-            senderAvatar: profile.avatar,
-            targetPc: sentTarget,
-            taskTag: sentTag,
-            note: finalNote,
-            voiceNote: itemVoice,
-            knownPeers: matchingPeers,
-            preconnector: preconnectorRef.current,
-          },
-          (progress) => setBatchProgress({ currentIndex: i + 1, total, fileProgress: progress })
+        const updateParallelProgress = (mode: TransferMode = 'cloud') => {
+          const sum = perFilePercent.reduce((acc, p) => acc + p, 0);
+          const avg = Math.min(100, Math.round(sum / total));
+          setBatchProgress({
+            currentIndex: Math.min(total, completedCount + 1),
+            total,
+            parallel: true,
+            completedCount,
+            aggregatePercent: avg,
+            fileProgress: {
+              mode,
+              stage: 'transferring',
+              completedChunks: completedCount,
+              totalChunks: total,
+              percent: avg,
+            },
+          });
+        };
+
+        updateParallelProgress('cloud');
+
+        const results = await Promise.allSettled(
+          queue.map(async (item, i) => {
+            const itemVoice = i === 0 ? voiceNote : null;
+            const result = await sendFileTransfer(
+              {
+                file: item.file,
+                senderRole: profile.role,
+                senderName: profile.name,
+                senderAvatar: profile.avatar,
+                targetPc: sentTarget,
+                taskTag: sentTag,
+                note: finalNote,
+                voiceNote: itemVoice,
+                knownPeers: matchingPeers,
+                preconnector: preconnectorRef.current,
+              },
+              (progress) => {
+                perFilePercent[i] = progress.percent;
+                updateParallelProgress(progress.mode);
+              }
+            );
+
+            perFilePercent[i] = 100;
+            completedCount += 1;
+            updateParallelProgress(result.mode);
+
+            const thumb = await createChatThumbDataUrl(item.file);
+            const ext = item.file.name.split('.').pop()?.toLowerCase() || 'file';
+            const nextLocal = saveLocalSentItem({
+              id: result.transferId,
+              fileName: item.file.name,
+              fileExt: ext,
+              fileSize: item.file.size,
+              note: i === 0 ? finalNote : '',
+              taskTag: sentTag,
+              targetPc: sentTarget,
+              transferMode: result.mode,
+              imageThumbDataUrl: thumb,
+              voiceNoteData: itemVoice?.data,
+              voiceNoteMimeType: itemVoice?.mimeType,
+              voiceNoteDurationSec: itemVoice?.durationSec,
+              createdAtMs: Date.now() + i,
+            });
+            setLocalSentItems(nextLocal);
+            completedIds.add(item.id);
+          })
         );
 
-        const thumb = await createChatThumbDataUrl(item.file);
-        const ext = item.file.name.split('.').pop()?.toLowerCase() || 'file';
-        const nextLocal = saveLocalSentItem({
-          id: result.transferId,
-          fileName: item.file.name,
-          fileExt: ext,
-          fileSize: item.file.size,
-          note: i === 0 ? finalNote : '',
-          taskTag: sentTag,
-          targetPc: sentTarget,
-          transferMode: result.mode,
-          imageThumbDataUrl: thumb,
-          voiceNoteData: itemVoice?.data,
-          voiceNoteMimeType: itemVoice?.mimeType,
-          voiceNoteDurationSec: itemVoice?.durationSec,
-          createdAtMs: Date.now() + i,
-        });
-        setLocalSentItems(nextLocal);
-        completedIds.add(item.id);
+        const firstFailure = results.find(
+          (r): r is PromiseRejectedResult => r.status === 'rejected'
+        );
+        if (firstFailure) {
+          throw firstFailure.reason instanceof Error
+            ? firstFailure.reason
+            : new Error(String(firstFailure.reason || 'Could not send file.'));
+        }
+      } else {
+        for (let i = 0; i < queue.length; i++) {
+          const item = queue[i];
+          setBatchProgress({ currentIndex: i + 1, total, fileProgress: null });
+
+          const itemVoice = i === 0 ? voiceNote : null;
+          const result = await sendFileTransfer(
+            {
+              file: item.file,
+              senderRole: profile.role,
+              senderName: profile.name,
+              senderAvatar: profile.avatar,
+              targetPc: sentTarget,
+              taskTag: sentTag,
+              note: finalNote,
+              voiceNote: itemVoice,
+              knownPeers: matchingPeers,
+              preconnector: preconnectorRef.current,
+            },
+            (progress) => setBatchProgress({ currentIndex: i + 1, total, fileProgress: progress })
+          );
+
+          const thumb = await createChatThumbDataUrl(item.file);
+          const ext = item.file.name.split('.').pop()?.toLowerCase() || 'file';
+          const nextLocal = saveLocalSentItem({
+            id: result.transferId,
+            fileName: item.file.name,
+            fileExt: ext,
+            fileSize: item.file.size,
+            note: i === 0 ? finalNote : '',
+            taskTag: sentTag,
+            targetPc: sentTarget,
+            transferMode: result.mode,
+            imageThumbDataUrl: thumb,
+            voiceNoteData: itemVoice?.data,
+            voiceNoteMimeType: itemVoice?.mimeType,
+            voiceNoteDurationSec: itemVoice?.durationSec,
+            createdAtMs: Date.now() + i,
+          });
+          setLocalSentItems(nextLocal);
+          completedIds.add(item.id);
+        }
       }
 
       for (const item of queue) revokePreview(item);
@@ -730,6 +823,19 @@ export function MobileMessengerView({
 
   const handlePreviewReturn = async (ret: OfficeReturn) => {
     setErrorMsg(null);
+    const isDirectImg =
+      Boolean(ret.fileUrl) &&
+      getFileCategory(ret.fileExt) === 'Image' &&
+      ret.fileExt.toLowerCase() !== 'heic';
+
+    if (isDirectImg && ret.fileUrl) {
+      setImageViewer((prev) => {
+        if (prev?.blobUrl) URL.revokeObjectURL(prev.url);
+        return { name: ret.fileName, url: ret.fileUrl!, blobUrl: false };
+      });
+      return;
+    }
+
     setDownloadingReturnId(ret.id);
     try {
       const blob = await downloadOfficeReturnBlob(ret);
@@ -752,12 +858,28 @@ export function MobileMessengerView({
 
   const overallPercent = useMemo(() => {
     if (!batchProgress) return 0;
+    if (typeof batchProgress.aggregatePercent === 'number') {
+      return batchProgress.aggregatePercent;
+    }
     const pct = batchProgress.fileProgress?.percent ?? 0;
     if (batchProgress.total <= 1) return pct;
     return Math.min(100, Math.round((((batchProgress.currentIndex - 1) + pct / 100) / batchProgress.total) * 100));
   }, [batchProgress]);
 
   const displayName = profile.name.trim() || profile.role;
+
+  if (needsSetup) {
+    return (
+      <MobileProfileSetupScreen
+        initialProfile={profile}
+        onComplete={(nextProfile) => {
+          const saved = saveUserProfile(nextProfile);
+          setProfile(saved);
+          setNeedsSetup(false);
+        }}
+      />
+    );
+  }
 
   return (
     <div className="h-[100dvh] w-full flex flex-col bg-[#edf1f5] overflow-hidden overscroll-none">
@@ -1157,9 +1279,11 @@ export function MobileMessengerView({
                   ? batchProgress.total > 1
                     ? `Sending ${batchProgress.currentIndex} of ${batchProgress.total} · Direct Wi-Fi`
                     : 'Direct Wi-Fi'
-                  : batchProgress.total > 1
-                    ? `Sending ${batchProgress.currentIndex} of ${batchProgress.total} · Cloud`
-                    : 'Uploading via Cloud...'}
+                  : batchProgress.parallel && batchProgress.total > 1
+                    ? `Uploading ${batchProgress.total} files (${batchProgress.completedCount ?? 0}/${batchProgress.total}) · Cloud`
+                    : batchProgress.total > 1
+                      ? `Sending ${batchProgress.currentIndex} of ${batchProgress.total} · Cloud`
+                      : 'Uploading via Cloud...'}
               </span>
               <span>{overallPercent}%</span>
             </div>

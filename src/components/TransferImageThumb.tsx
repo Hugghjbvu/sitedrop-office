@@ -39,12 +39,20 @@ export function TransferImageThumb({
   officeReturn,
   onClick,
 }: TransferImageThumbProps) {
+  const directUrl = transfer?.fileUrl || officeReturn?.fileUrl || null;
   const itemKey = transfer ? `t_${transfer.id}` : officeReturn ? `r_${officeReturn.id}` : '';
   const fileName = transfer?.fileName ?? officeReturn?.fileName ?? 'Image';
-  const [url, setUrl] = useState<string | null>(() => (itemKey ? thumbCache.get(itemKey) ?? null : null));
+  const [url, setUrl] = useState<string | null>(
+    () => directUrl ?? (itemKey ? thumbCache.get(itemKey) ?? null : null)
+  );
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
+    setFailed(false);
+    if (directUrl) {
+      setUrl(directUrl);
+      return;
+    }
     if (!itemKey) return;
     if (thumbCache.has(itemKey)) {
       setUrl(thumbCache.get(itemKey) ?? null);
@@ -68,7 +76,7 @@ export function TransferImageThumb({
     return () => {
       cancelled = true;
     };
-  }, [itemKey, transfer, officeReturn]);
+  }, [directUrl, itemKey, transfer, officeReturn]);
 
   if (failed) {
     return null;

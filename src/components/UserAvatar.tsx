@@ -25,24 +25,36 @@ function getInitials(name?: string, role?: string): string {
     }
     return trimmed.slice(0, 2).toUpperCase();
   }
-  if (role === 'CEO') return 'CE';
-  if (role === 'Manager') return 'MG';
-  if (role === 'Office') return 'PC';
-  if (role === 'All') return 'AL';
-  return 'ST';
+  const cleanRole = (role || '').trim();
+  if (cleanRole === 'Office') return 'PC';
+  if (cleanRole === 'All') return 'AL';
+  if (cleanRole.length > 0) {
+    const parts = cleanRole.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+      return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+    }
+    return cleanRole.slice(0, 2).toUpperCase();
+  }
+  return 'OS';
 }
 
 function getToneClasses(role?: SenderRole | 'Office' | 'All'): string {
-  if (role === 'CEO') return 'bg-slate-900 text-white';
-  if (role === 'Manager') return 'bg-amber-600 text-white';
-  if (role === 'Office') return 'bg-orange-600 text-white';
-  if (role === 'All') return 'bg-slate-800 text-white';
+  const normalized = (role || '').trim().toLowerCase();
+  if (normalized === 'ceo') return 'bg-slate-900 text-white';
+  if (normalized === 'manager') return 'bg-amber-600 text-white';
+  if (normalized === 'supervisor') return 'bg-blue-700 text-white';
+  if (normalized === 'hse') return 'bg-emerald-700 text-white';
+  if (normalized === 'capa') return 'bg-indigo-700 text-white';
+  if (normalized === 'qc') return 'bg-teal-700 text-white';
+  if (normalized === 'surveyor') return 'bg-cyan-700 text-white';
+  if (normalized === 'office') return 'bg-orange-600 text-white';
+  if (normalized === 'all') return 'bg-slate-800 text-white';
   return 'bg-slate-700 text-white';
 }
 
 export function UserAvatar({
   name,
-  role = 'Staff',
+  role = 'Office Staff',
   avatarUrl,
   size = 'sm',
   className = '',

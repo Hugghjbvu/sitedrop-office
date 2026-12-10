@@ -30,6 +30,7 @@ import {
   sanitizeNote,
   sanitizeSenderAvatar,
   sanitizeSenderName,
+  sanitizeSenderRole,
   sanitizeTargetPc,
 } from './validation';
 
@@ -603,10 +604,7 @@ export function startWebRtcReceiver(options: {
                 'application/octet-stream';
               const blob = new Blob(chunksToSave, { type: safeMime });
 
-              const senderRole: SenderRole =
-                currentMeta.senderRole === 'CEO' || currentMeta.senderRole === 'Manager'
-                  ? currentMeta.senderRole
-                  : 'Staff';
+              const senderRole: SenderRole = sanitizeSenderRole(currentMeta.senderRole);
               const taskTag: TaskTag =
                 currentMeta.taskTag === 'Print' || currentMeta.taskTag === 'Email'
                   ? currentMeta.taskTag
