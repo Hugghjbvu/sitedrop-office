@@ -10,19 +10,17 @@ import {
 } from 'react';
 import {
   AlertTriangle,
-  Camera,
   Check,
   CheckCheck,
   ChevronDown,
   Cloud,
+  Copy,
   Download,
   FolderDown,
-  Image as ImageIcon,
   Loader2,
   Mail,
   Mic,
   Monitor,
-  Paperclip,
   Pencil,
   Printer,
   Send,
@@ -31,6 +29,7 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
+import { copyImageUrlToClipboard, copyLoadedImageToClipboard } from '../lib/copyImage';
 import { hideMessageIdsLocally, loadHiddenMessageIds } from '../lib/localHiddenStore';
 import {
   createChatThumbDataUrl,
@@ -66,7 +65,7 @@ import {
   hasSharedQueryParam,
 } from '../lib/shareTarget';
 import {
-  DOCUMENT_INPUT_ACCEPT,
+  FILE_INPUT_ACCEPT,
   IMAGE_INPUT_ACCEPT,
   formatFileSize,
   formatRelativeTime,
@@ -101,6 +100,8 @@ import {
   type UserProfile,
   type VoiceNoteAttachment,
 } from '../types';
+import { AttachPopupMenu } from './AttachPopupMenu';
+import { AutoGrowTextarea } from './AutoGrowTextarea';
 import { DeleteActionModal } from './DeleteActionModal';
 import { FileTypeIcon } from './FileTypeIcon';
 import {
@@ -255,6 +256,10 @@ export function MobileMessengerView({
   >(null);
   const [deletingAction, setDeletingAction] = useState(false);
   const [downloadingReturnId, setDownloadingReturnId] = useState<string | null>(null);
+  const [copyingImageId, setCopyingImageId] = useState<string | null>(null);
+  const [copiedImageId, setCopiedImageId] = useState<string | null>(null);
+  const [viewerCopyingImage, setViewerCopyingImage] = useState(false);
+  const [viewerCopiedImage, setViewerCopiedImage] = useState(false);
   const [imageViewer, setImageViewer] = useState<{ name: string; url: string; blobUrl?: boolean } | null>(
     null
   );
@@ -263,6 +268,8 @@ export function MobileMessengerView({
   const docInputRef = useRef<HTMLInputElement | null>(null);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const viewerCopyTimerRef = useRef<number | null>(null);
   const preconnectorRef = useRef<DirectWifiPreconnector | null>(null);
   const selectedItemsRef = useRef<SelectedFileItem[]>(selectedItems);
   const feedContainerRef = useRef<HTMLDivElement | null>(null);
@@ -881,6 +888,66 @@ export function MobileMessengerView({
   const closeViewer = () => {
     if (imageViewer?.blobUrl) URL.revokeObjectURL(imageViewer.url);
     setImageViewer(null);
+    setViewerCopyingImage(false);
+    setViewerCopiedImage(false);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      if (viewerCopyTimerRef.current !== null) window.clearTimeout(viewerCopyTimerRef.current);
+    };
+  }, []);
+
+  const markImageCopied = (id: string) => {
+    setCopiedImageId(id);
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedImageId((cur) => (cur === id ? null : cur));
+    }, 1_500);
+  };
+
+  const handleCopyReturnImage = async (ret: OfficeReturn) => {
+    if (copyingImageId === ret.id) return;
+    setErrorMsg(null);
+    setCopyingImageId(ret.id);
+    try {
+      await copyLoadedImageToClipboard(() => downloadOfficeReturnBlob(ret));
+      markImageCopied(ret.id);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not copy image to clipboard.');
+    } finally {
+      setCopyingImageId((cur) => (cur === ret.id ? null : cur));
+    }
+  };
+
+  const handleCopyDataImage = async (id: string, url: string) => {
+    if (copyingImageId === id) return;
+    setErrorMsg(null);
+    setCopyingImageId(id);
+    try {
+      await copyImageUrlToClipboard(url);
+      markImageCopied(id);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not copy image to clipboard.');
+    } finally {
+      setCopyingImageId((cur) => (cur === id ? null : cur));
+    }
+  };
+
+  const handleCopyViewerImage = async () => {
+    if (!imageViewer || viewerCopyingImage) return;
+    setViewerCopyingImage(true);
+    try {
+      await copyImageUrlToClipboard(imageViewer.url);
+      setViewerCopiedImage(true);
+      if (viewerCopyTimerRef.current !== null) window.clearTimeout(viewerCopyTimerRef.current);
+      viewerCopyTimerRef.current = window.setTimeout(() => setViewerCopiedImage(false), 1_500);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not copy image to clipboard.');
+    } finally {
+      setViewerCopyingImage(false);
+    }
   };
 
   const handleDeleteForMe = () => {
@@ -1428,6 +1495,29 @@ export function MobileMessengerView({
                             )}
                             <span>Download</span>
                           </button>
+                          {isImg && (
+                            <button
+                              type="button"
+                              disabled={copyingImageId === ret.id}
+                              onClick={() => void handleCopyReturnImage(ret)}
+                              title="Copy image to clipboard"
+                              aria-label="Copy image"
+                              className={`min-h-[36px] px-2.5 py-1.5 text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1 transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-50 ${
+                                copiedImageId === ret.id
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                              }`}
+                            >
+                              {copyingImageId === ret.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : copiedImageId === ret.id ? (
+                                <Check className="w-3.5 h-3.5" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                              <span>{copiedImageId === ret.id ? 'Copied' : 'Copy'}</span>
+                            </button>
+                          )}
                           {(isPdf || isImg) && isPreviewableInBrowser(ret.fileExt) && (
                             <button
                               type="button"
@@ -1460,25 +1550,53 @@ export function MobileMessengerView({
                         : 'bg-slate-900 text-white'
                     }`}
                   >
-                    {/* Image thumbnail preview */}
+                    {/* Image thumbnail preview with quick Copy Image button */}
                     {entry.imageThumbDataUrl && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setImageViewer({
-                            name: entry.fileName,
-                            url: entry.imageThumbDataUrl!,
-                          })
-                        }
-                        className="block w-full overflow-hidden rounded-xl bg-slate-800 cursor-pointer"
-                      >
-                        <img
-                          src={entry.imageThumbDataUrl}
-                          alt={entry.fileName}
-                          referrerPolicy="no-referrer"
-                          className="w-full max-h-[210px] object-cover"
-                        />
-                      </button>
+                      <div className="relative">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setImageViewer({
+                              name: entry.fileName,
+                              url: entry.imageThumbDataUrl!,
+                            })
+                          }
+                          className="block w-full overflow-hidden rounded-xl bg-slate-800 cursor-pointer"
+                        >
+                          <img
+                            src={entry.imageThumbDataUrl}
+                            alt={entry.fileName}
+                            referrerPolicy="no-referrer"
+                            className="w-full max-h-[210px] object-cover"
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={copyingImageId === entry.id}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleCopyDataImage(entry.id, entry.imageThumbDataUrl!);
+                          }}
+                          aria-label="Copy image"
+                          title="Copy image"
+                          className={`absolute top-2 right-2 h-8 px-2.5 rounded-full backdrop-blur-xs text-[11px] font-semibold inline-flex items-center gap-1 shadow-sm transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-60 ${
+                            copiedImageId === entry.id
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-slate-950/65 hover:bg-slate-950/85 text-white'
+                          }`}
+                        >
+                          {copyingImageId === entry.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : copiedImageId === entry.id ? (
+                            <>
+                              <Check className="w-3.5 h-3.5" />
+                              <span>Copied</span>
+                            </>
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
                     )}
 
                     {/* Document card for non-text, non-voice, non-image-preview files */}
@@ -1705,12 +1823,12 @@ export function MobileMessengerView({
         </div>
 
         {/* Single Clean WhatsApp Input Bar */}
-        <form onSubmit={(e) => void handleSend(e)} className="px-2 md:px-5 pb-2.5 md:pb-3 pt-1 flex items-center gap-2">
+        <form onSubmit={(e) => void handleSend(e)} className="px-2 md:px-5 pb-2.5 md:pb-3 pt-1 flex items-end gap-2">
           <input
             ref={docInputRef}
             type="file"
             multiple
-            accept={DOCUMENT_INPUT_ACCEPT}
+            accept={FILE_INPUT_ACCEPT}
             onChange={handleFilePick}
             className="sr-only"
           />
@@ -1743,47 +1861,24 @@ export function MobileMessengerView({
               {recording ? (
                 <VoiceHoldRecordingBar recordingSec={recordingSec} dragLeftPx={dragLeftPx} />
               ) : (
-                <div className="flex-1 min-w-0 flex items-center gap-0.5 bg-slate-100 rounded-full px-1 min-h-[48px] border border-transparent focus-within:border-slate-300 focus-within:bg-white transition-colors">
-                  <button
-                    type="button"
+                <div className="flex-1 min-w-0 flex items-end gap-1 bg-slate-100 rounded-[24px] px-1.5 py-1 min-h-[48px] border border-transparent focus-within:border-slate-300 focus-within:bg-white transition-colors">
+                  <AttachPopupMenu
+                    variant="pill"
                     disabled={submitting}
-                    onClick={() => docInputRef.current?.click()}
-                    aria-label="Attach documents (PDF, Excel, Word, PowerPoint)"
-                    title="Documents (PDF, Excel, Word, PPTX)"
-                    className="w-[42px] h-[42px] sm:w-11 sm:h-11 rounded-full flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition-all duration-150 active:scale-95 shrink-0 cursor-pointer disabled:opacity-40"
-                  >
-                    <Paperclip className="w-[22px] h-[22px]" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={submitting}
-                    onClick={() => galleryInputRef.current?.click()}
-                    aria-label="Choose photos from gallery"
-                    title="Photos / Gallery"
-                    className="w-[42px] h-[42px] sm:w-11 sm:h-11 rounded-full flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition-all duration-150 active:scale-95 shrink-0 cursor-pointer disabled:opacity-40"
-                  >
-                    <ImageIcon className="w-[22px] h-[22px]" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={submitting}
-                    onClick={() => cameraInputRef.current?.click()}
-                    aria-label="Take a photo with camera"
-                    title="Camera"
-                    className="md:hidden w-[42px] h-[42px] sm:w-11 sm:h-11 rounded-full flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition-all duration-150 active:scale-95 shrink-0 cursor-pointer disabled:opacity-40"
-                  >
-                    <Camera className="w-[22px] h-[22px]" />
-                  </button>
+                    onSelectCamera={() => cameraInputRef.current?.click()}
+                    onSelectGallery={() => galleryInputRef.current?.click()}
+                    onSelectDocument={() => docInputRef.current?.click()}
+                  />
 
-                  <input
-                    type="text"
+                  <AutoGrowTextarea
                     value={note}
                     disabled={submitting}
-                    onChange={(e) => setNote(e.target.value)}
+                    onChange={setNote}
+                    onEnterSubmit={() => void handleSend()}
                     maxLength={BLUEPRINT_LIMITS.NOTE_MAX_LENGTH}
                     placeholder="Type a message..."
-                    aria-label="Message or note"
-                    className="flex-1 min-w-0 bg-transparent px-1.5 sm:px-2 py-2.5 text-[15px] text-slate-900 placeholder:text-slate-400 focus:outline-none disabled:opacity-50"
+                    ariaLabel="Message or note"
+                    className="px-1.5 py-2"
                   />
                 </div>
               )}
@@ -1880,14 +1975,37 @@ export function MobileMessengerView({
         >
           <div className="h-14 px-4 flex items-center justify-between gap-2 text-white border-b border-white/10 shrink-0">
             <p className="text-sm font-semibold truncate">{imageViewer.name}</p>
-            <button
-              type="button"
-              onClick={closeViewer}
-              aria-label="Close preview"
-              className="w-10 h-10 rounded-full hover:bg-white/10 flex items-center justify-center transition-all duration-150 active:scale-95 cursor-pointer shrink-0"
-            >
-              <X className="w-5 h-5" />
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {!imageViewer.name.toLowerCase().endsWith('.pdf') && (
+                <button
+                  type="button"
+                  disabled={viewerCopyingImage}
+                  onClick={() => void handleCopyViewerImage()}
+                  className={`h-9 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-60 ${
+                    viewerCopiedImage
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-white/15 hover:bg-white/25 text-white'
+                  }`}
+                >
+                  {viewerCopyingImage ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : viewerCopiedImage ? (
+                    <Check className="w-4 h-4" />
+                  ) : (
+                    <Copy className="w-4 h-4" />
+                  )}
+                  <span>{viewerCopiedImage ? 'Copied' : 'Copy Image'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={closeViewer}
+                aria-label="Close preview"
+                className="w-10 h-10 rounded-full hover:bg-white/10 flex items-center justify-center transition-all duration-150 active:scale-95 cursor-pointer shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
           </div>
           <div className="flex-1 overflow-auto flex items-center justify-center p-3">
             {imageViewer.name.toLowerCase().endsWith('.pdf') ? (

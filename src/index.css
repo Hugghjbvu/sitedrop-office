@@ -18,10 +18,24 @@
     overscroll-behavior: none;
   }
 
+  html,
+  body {
+    touch-action: manipulation;
+    overscroll-behavior: none;
+  }
+
   html {
     font-family: var(--font-sans);
     background-color: #ffffff;
     color: #0f172a;
+  }
+
+  @media (max-width: 767px) {
+    input,
+    textarea,
+    select {
+      font-size: 16px;
+    }
   }
 
   h1,

@@ -12,6 +12,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { copyImageUrlToClipboard } from '../lib/copyImage';
 import { downloadTransferBlob } from '../lib/officeStore';
 import {
   formatFileSize,
@@ -40,14 +41,25 @@ export function FilePreviewModal({
   const [zoomed, setZoomed] = useState(false);
   const [toggling, setToggling] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [copyingImage, setCopyingImage] = useState(false);
+  const [copiedImage, setCopiedImage] = useState(false);
 
   const pdfIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const copyImageTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyImageTimerRef.current !== null) window.clearTimeout(copyImageTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!transfer) {
       setObjectUrl(null);
       setErrorMsg(null);
       setZoomed(false);
+      setCopyingImage(false);
+      setCopiedImage(false);
       return;
     }
 
@@ -56,6 +68,8 @@ export function FilePreviewModal({
       setLoading(false);
       setErrorMsg(null);
       setCopied(false);
+      setCopyingImage(false);
+      setCopiedImage(false);
       return;
     }
 
@@ -71,6 +85,8 @@ export function FilePreviewModal({
     setErrorMsg(null);
     setZoomed(false);
     setCopied(false);
+    setCopyingImage(false);
+    setCopiedImage(false);
 
     downloadTransferBlob(transfer, (statusMsg) => {
       if (!cancelled) setLoadingLabel(statusMsg);
@@ -142,6 +158,21 @@ export function FilePreviewModal({
       window.setTimeout(() => setCopied(false), 2_000);
     } catch {
       // Ignore clipboard failure
+    }
+  };
+
+  const handleCopyImage = async () => {
+    if (!objectUrl || copyingImage) return;
+    setCopyingImage(true);
+    try {
+      await copyImageUrlToClipboard(objectUrl);
+      setCopiedImage(true);
+      if (copyImageTimerRef.current !== null) window.clearTimeout(copyImageTimerRef.current);
+      copyImageTimerRef.current = window.setTimeout(() => setCopiedImage(false), 1_500);
+    } catch {
+      // Clipboard write unavailable or permission denied
+    } finally {
+      setCopyingImage(false);
     }
   };
 
@@ -293,6 +324,28 @@ export function FilePreviewModal({
                     <span>Copy</span>
                   </>
                 )}
+              </button>
+            )}
+
+            {isImage && objectUrl && (
+              <button
+                type="button"
+                disabled={copyingImage}
+                onClick={() => void handleCopyImage()}
+                className={`min-h-[40px] px-3.5 py-2 text-xs font-semibold rounded-lg transition-all duration-150 active:scale-95 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 ${
+                  copiedImage
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-slate-100 hover:bg-slate-200 text-slate-900'
+                }`}
+              >
+                {copyingImage ? (
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                ) : copiedImage ? (
+                  <Check className="w-4 h-4 shrink-0" />
+                ) : (
+                  <Copy className="w-4 h-4 shrink-0" />
+                )}
+                <span>{copiedImage ? 'Copied' : 'Copy Image'}</span>
               </button>
             )}
 
