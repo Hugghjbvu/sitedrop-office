@@ -795,17 +795,8 @@ function OfficeDeskWorkspace({ myPc, onSelectMyPc, onSignOut }: OfficeDeskWorksp
   );
 }
 
-function OfficeDashboardGate() {
-  const [authReady, setAuthReady] = useState(false);
-  const [officeUser, setOfficeUser] = useState<User | null>(null);
+function OfficeAuthenticatedApp() {
   const [myPc, setMyPc] = useState<OfficePcName | null>(() => loadSavedOfficePcIdentity());
-
-  useEffect(() => {
-    return subscribeOfficeAuth((user) => {
-      setOfficeUser(user);
-      setAuthReady(true);
-    });
-  }, []);
 
   const handleSignOut = useCallback(() => {
     void signOutOffice();
@@ -815,21 +806,6 @@ function OfficeDashboardGate() {
     const saved = saveOfficePcIdentity(pc);
     setMyPc(saved);
   }, []);
-
-  if (!authReady) {
-    return (
-      <div className="min-h-[100dvh] w-full bg-[#F1F5F9] flex items-center justify-center p-4">
-        <div className="flex items-center gap-2.5 text-sm font-medium text-slate-500">
-          <Loader2 className="w-4 h-4 animate-spin text-slate-600" />
-          <span>Checking office session...</span>
-        </div>
-      </div>
-    );
-  }
-
-  if (!officeUser) {
-    return <OfficeLoginView />;
-  }
 
   if (!myPc) {
     return (
@@ -851,9 +827,39 @@ function OfficeDashboardGate() {
 
 function SiteDropRouter() {
   const isOfficeRoute = useIsOfficeRoute();
-  if (isOfficeRoute) {
-    return <OfficeDashboardGate />;
+  const [authReady, setAuthReady] = useState(false);
+  const [officeUser, setOfficeUser] = useState<User | null>(null);
+
+  useEffect(() => {
+    return subscribeOfficeAuth((user) => {
+      setOfficeUser(user);
+      setAuthReady(true);
+    });
+  }, []);
+
+  if (!authReady) {
+    if (isOfficeRoute) {
+      return (
+        <div className="min-h-[100dvh] w-full bg-[#F1F5F9] flex items-center justify-center p-4">
+          <div className="flex items-center gap-2.5 text-sm font-medium text-slate-500">
+            <Loader2 className="w-4 h-4 animate-spin text-slate-600" />
+            <span>Checking office session...</span>
+          </div>
+        </div>
+      );
+    }
+    return <div className="h-[100dvh] w-full bg-[#e6ecf2]" />;
   }
+
+  // Signed-in Office PCs open directly into the Office Dashboard even on root "/" (installed PWA launch)
+  if (officeUser) {
+    return <OfficeAuthenticatedApp />;
+  }
+
+  if (isOfficeRoute) {
+    return <OfficeLoginView />;
+  }
+
   return <StaffPublicApp />;
 }
 
