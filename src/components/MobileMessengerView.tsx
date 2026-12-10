@@ -1042,20 +1042,22 @@ export function MobileMessengerView({
         {/* User Profile Card */}
         <div className="p-3 border-b border-slate-200/80">
           <div className="flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl bg-slate-50 border border-slate-200/70">
-            <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => setProfileOpen(true)}
+              aria-label="Edit profile"
+              className="flex items-center gap-3 min-w-0 flex-1 text-left rounded-lg cursor-pointer group"
+            >
               <UserAvatar
                 name={profile.name}
                 role={profile.role}
                 avatarUrl={profile.avatar}
-                size="sm"
+                size="nav"
               />
-              <div className="min-w-0">
-                <p className="font-display text-[13.5px] font-bold text-slate-900 truncate leading-tight">
-                  {displayName}
-                </p>
-                <p className="text-xs text-slate-500 truncate mt-0.5">{profile.role}</p>
-              </div>
-            </div>
+              <span className="font-display text-base font-semibold text-slate-900 truncate leading-tight group-hover:text-slate-700 transition-colors">
+                {displayName}
+              </span>
+            </button>
             <button
               type="button"
               onClick={() => setProfileOpen(true)}
@@ -1177,29 +1179,24 @@ export function MobileMessengerView({
           )}
         </header>
 
-        {/* 1. WhatsApp-style Mobile Top Header (< 768px ONLY, exact 56px height) */}
-        <header className="md:hidden h-[56px] shrink-0 bg-white border-b border-slate-200 px-[12px] flex items-center justify-between gap-2.5 z-30">
-        {/* Left: Sender 36px Profile Avatar + Name (15px bold) & Role (12px muted) */}
+        {/* 1. WhatsApp-style Mobile Top Header (< 768px ONLY) */}
+        <header className="md:hidden h-[60px] shrink-0 bg-white border-b border-slate-200 px-[12px] flex items-center justify-between gap-2.5 z-30">
+        {/* Left: Sender 44px Profile Avatar + Vertically Centered Full Name */}
         <button
           type="button"
           onClick={() => setProfileOpen(true)}
           aria-label="Edit profile"
-          className="min-w-0 flex-1 h-[44px] -ml-1 pl-1 pr-2 rounded-xl hover:bg-slate-50 active:bg-slate-100 transition-colors flex items-center gap-2.5 cursor-pointer text-left"
+          className="min-w-0 flex-1 h-[48px] -ml-1 pl-1 pr-2 rounded-xl hover:bg-slate-50 active:bg-slate-100 transition-colors flex items-center gap-3 cursor-pointer text-left"
         >
           <UserAvatar
             name={profile.name}
             role={profile.role}
             avatarUrl={profile.avatar}
-            size="sm"
+            size="nav"
           />
-          <div className="min-w-0 flex flex-col justify-center">
-            <span className="font-display text-[15px] font-bold text-slate-900 leading-[1.2] truncate">
-              {displayName}
-            </span>
-            <span className="text-[12px] font-medium text-slate-500 leading-[1.2] truncate mt-0.5">
-              {profile.role}
-            </span>
-          </div>
+          <span className="font-display text-base font-semibold text-slate-900 leading-tight truncate">
+            {displayName}
+          </span>
         </button>
 
         {/* Right: PWA Install (when available) + Compact Target PC Pill with inline status dot */}

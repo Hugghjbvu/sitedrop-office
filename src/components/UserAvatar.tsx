@@ -5,7 +5,7 @@ interface UserAvatarProps {
   name?: string;
   role?: SenderRole | 'Office' | 'All';
   avatarUrl?: string;
-  size?: 'xs' | 'sm' | 'md' | 'lg';
+  size?: 'xs' | 'sm' | 'md' | 'nav' | 'lg';
   className?: string;
 }
 
@@ -13,6 +13,7 @@ const SIZE_CLASSES: Record<NonNullable<UserAvatarProps['size']>, string> = {
   xs: 'w-7 h-7 text-[11px]',
   sm: 'w-9 h-9 text-xs',
   md: 'w-10 h-10 text-sm',
+  nav: 'w-11 h-11 text-[15px]',
   lg: 'w-16 h-16 text-xl',
 };
 
