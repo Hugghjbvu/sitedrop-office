@@ -31,6 +31,7 @@ import {
 import { reassembleChunksToBlob } from './fileChunks';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import { isDirectWifiBlockedByNetwork } from './networkMode';
+import { getLocalPcWifiBlob } from './localPcWifiStore';
 import { getLocalWifiBlob } from './localWifiStore';
 import {
   buildStoragePath,
@@ -561,7 +562,8 @@ export async function downloadTransferBlob(
   onStatus?: (message: string) => void
 ): Promise<Blob> {
   if (transfer.transferMode === 'wifi') {
-    const localBlob = await getLocalWifiBlob(transfer.id);
+    const localBlob =
+      (await getLocalWifiBlob(transfer.id)) ?? (await getLocalPcWifiBlob(transfer.id));
     if (!localBlob) {
       throw new Error('This Direct Wi-Fi file is no longer in local browser storage.');
     }

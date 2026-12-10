@@ -24,6 +24,10 @@ service cloud.firestore {
       return resource.data;
     }
 
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
     function isSharedOffice(officeId) {
       return officeId == 'main-site-office';
     }
@@ -220,6 +224,41 @@ service cloud.firestore {
         data.sdpMid is string && data.sdpMid.size() >= 0 && data.sdpMid.size() <= 64 &&
         data.sdpMLineIndex is number && data.sdpMLineIndex >= 0 && data.sdpMLineIndex <= 16 &&
         data.createdAt is timestamp;
+    }
+
+    function isValidPcMessage(data, officeId) {
+      return data.keys().hasAll([
+          'officeId', 'pairKey', 'fromPc', 'toPc', 'fileName', 'fileExt',
+          'mimeType', 'fileSize', 'note', 'transferMode', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'officeId', 'pairKey', 'fromPc', 'toPc', 'fileName', 'fileExt',
+          'mimeType', 'fileSize', 'fileUrl', 'storagePath', 'note', 'transferMode',
+          'voiceNoteData', 'voiceNoteMimeType', 'voiceNoteDurationSec',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.officeId) &&
+        data.officeId == officeId &&
+        data.pairKey is string && data.pairKey.size() >= 1 && data.pairKey.size() <= 80 && data.pairKey.matches('^[a-z0-9_\\-]+$') &&
+        data.fromPc is string && data.fromPc.size() >= 1 && data.fromPc.size() <= 30 &&
+        data.fromPc in ['Nisar Sahab', 'Subhan Ali', 'Waqar Ali'] &&
+        data.toPc is string && data.toPc.size() >= 1 && data.toPc.size() <= 30 &&
+        data.toPc in ['Nisar Sahab', 'Subhan Ali', 'Waqar Ali'] &&
+        data.fromPc != data.toPc &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180 &&
+        data.fileExt is string && data.fileExt.size() >= 1 && data.fileExt.size() <= 12 && data.fileExt.matches('^[a-z0-9]+$') &&
+        data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 120 &&
+        data.fileSize is number && data.fileSize >= 1 && data.fileSize <= 52428800 &&
+        (!('fileUrl' in data) || (data.fileUrl is string && data.fileUrl.size() >= 0 && data.fileUrl.size() <= 2048 && data.fileUrl.matches('^$|^https://.*'))) &&
+        (!('storagePath' in data) || (data.storagePath is string && data.storagePath.size() >= 0 && data.storagePath.size() <= 512)) &&
+        data.note is string && data.note.size() >= 0 && data.note.size() <= 300 &&
+        data.transferMode is string && data.transferMode.size() >= 1 && data.transferMode.size() <= 16 &&
+        data.transferMode in ['wifi', 'cloud'] &&
+        (!('voiceNoteData' in data) || (data.voiceNoteData is string && data.voiceNoteData.size() >= 0 && data.voiceNoteData.size() <= 250000)) &&
+        (!('voiceNoteMimeType' in data) || (data.voiceNoteMimeType is string && data.voiceNoteMimeType.size() >= 0 && data.voiceNoteMimeType.size() <= 64)) &&
+        (!('voiceNoteDurationSec' in data) || (data.voiceNoteDurationSec is number && data.voiceNoteDurationSec >= 0 && data.voiceNoteDurationSec <= 35)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
     }
 
     // =========================================================================
@@ -508,6 +547,35 @@ service cloud.firestore {
             isValidId(signalId) &&
             isValidId(candidateId);
         }
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: /offices/main-site-office/pcMessages/{messageId}
+      // Private 1-on-1 messages, voice notes, images, and files between Office PCs
+      // Server-side protected: requires authenticated Firebase Auth user
+      // -----------------------------------------------------------------------
+      match /pcMessages/{messageId} {
+        allow get: if isSignedIn() &&
+          isSharedOffice(officeId) &&
+          isValidId(messageId);
+
+        allow list: if isSignedIn() &&
+          isSharedOffice(officeId) &&
+          resource.data.officeId == officeId;
+
+        allow create: if isSignedIn() &&
+          isSharedOffice(officeId) &&
+          isValidId(messageId) &&
+          isValidPcMessage(incoming(), officeId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          officeExists(officeId);
+
+        allow update: if false;
+
+        allow delete: if isSignedIn() &&
+          isSharedOffice(officeId) &&
+          isValidId(messageId);
       }
     }
   }

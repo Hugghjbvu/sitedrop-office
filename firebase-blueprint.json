@@ -592,6 +592,129 @@
         }
       },
       "required": ["officeId", "signalId", "candidate", "sdpMid", "sdpMLineIndex", "createdAt"]
+    },
+    "PcDirectMessage": {
+      "title": "PcDirectMessage",
+      "description": "Private 1-on-1 message, voice note, image, or file shared directly between Office PCs inside /#office.",
+      "type": "object",
+      "properties": {
+        "officeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent shared office document ID ('main-site-office')."
+        },
+        "pairKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-z0-9_\\-]+$",
+          "description": "Canonical sorted conversation key for the two participating Office PCs."
+        },
+        "fromPc": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30,
+          "enum": ["Nisar Sahab", "Subhan Ali", "Waqar Ali"],
+          "description": "Sending Office PC identity."
+        },
+        "toPc": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30,
+          "enum": ["Nisar Sahab", "Subhan Ali", "Waqar Ali"],
+          "description": "Recipient Office PC identity."
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180,
+          "description": "Sanitized file name or message label."
+        },
+        "fileExt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 12,
+          "pattern": "^[a-z0-9]+$",
+          "description": "Lowercase file extension without leading dot."
+        },
+        "mimeType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Validated MIME type."
+        },
+        "fileSize": {
+          "type": "number",
+          "description": "File size in bytes (1 to 52428800, max 50 MB via Supabase Storage)."
+        },
+        "fileUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 2048,
+          "description": "Public HTTPS URL of the original binary file in Supabase Storage."
+        },
+        "storagePath": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 512,
+          "description": "Object storage path inside the Supabase Storage 'files' bucket for cleanup on delete."
+        },
+        "note": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Text message or optional file caption."
+        },
+        "transferMode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16,
+          "enum": ["wifi", "cloud"],
+          "description": "Delivery transport used ('wifi' or 'cloud')."
+        },
+        "voiceNoteData": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 250000,
+          "description": "Optional Base64 voice note payload (max 30s)."
+        },
+        "voiceNoteMimeType": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "description": "MIME type of the optional voice note."
+        },
+        "voiceNoteDurationSec": {
+          "type": "number",
+          "description": "Duration in seconds (0 to 35) of the optional voice note."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the message was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the message was last updated."
+        }
+      },
+      "required": [
+        "officeId",
+        "pairKey",
+        "fromPc",
+        "toPc",
+        "fileName",
+        "fileExt",
+        "mimeType",
+        "fileSize",
+        "note",
+        "transferMode",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -634,6 +757,10 @@
     "/offices/{officeId}/signals/{signalId}/answerCandidates/{candidateId}": {
       "schema": { "$ref": "#/entities/IceCandidate" },
       "description": "Trickle ICE candidates published by the receiving Office PC for a WebRTC signal."
+    },
+    "/offices/{officeId}/pcMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/PcDirectMessage" },
+      "description": "Private 1-on-1 messages, voice notes, images, and files shared directly between Office PCs."
     }
   }
 }

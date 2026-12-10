@@ -49,7 +49,7 @@ function encodeStoragePath(storagePath: string): string {
 }
 
 export function buildStoragePath(
-  folder: 'transfers' | 'returns',
+  folder: 'transfers' | 'returns' | 'pc-messages',
   docId: string,
   safeFileName: string
 ): string {

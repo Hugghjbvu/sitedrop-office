@@ -1,0 +1,503 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  where,
+} from 'firebase/firestore';
+import {
+  BLUEPRINT_LIMITS,
+  OFFICE_PC_NAMES,
+  SHARED_OFFICE_ID,
+  type FileTransfer,
+  type OfficePcName,
+  type PcDirectMessage,
+  type TransferMode,
+  type VoiceNoteAttachment,
+} from '../types';
+import { db, handleFirestoreError, OperationType } from './firebase';
+import {
+  deleteLocalPcWifiMessage,
+  getLocalPcWifiBlob,
+  saveLocalPcWifiMessage,
+} from './localPcWifiStore';
+import { isDirectWifiBlockedByNetwork } from './networkMode';
+import { ensureSharedOffice } from './officeStore';
+import {
+  buildStoragePath,
+  deleteFileFromSupabaseStorage,
+  fetchFileBlobFromUrl,
+  isValidStorageFileUrl,
+  sanitizeStoragePath,
+  uploadFileToSupabaseStorage,
+} from './supabaseStorage';
+import {
+  extractSafeExtension,
+  generateTransferDocId,
+  resolveSafeMimeType,
+  sanitizeFileName,
+  sanitizeNote,
+  sanitizeTransferMode,
+  validateCloudFileSize,
+  validateSelectedFile,
+} from './validation';
+import { getAudioExtForMime } from './voiceNote';
+import {
+  DirectWifiPreconnector,
+  filterExactPcPeers,
+  type OnlineOfficePeer,
+} from './webrtcP2P';
+
+const PC_READ_TIMESTAMPS_KEY = 'sitedrop_pc_read_ts_v1';
+
+export function buildPcPairKey(a: OfficePcName, b: OfficePcName): string {
+  return [a, b]
+    .map((name) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''))
+    .sort()
+    .join('__');
+}
+
+export function getOtherOfficePcs(myPc: OfficePcName): OfficePcName[] {
+  return OFFICE_PC_NAMES.filter((pc) => pc !== myPc);
+}
+
+export function isPcVoiceOnlyMessage(
+  msg: Pick<PcDirectMessage, 'fileName' | 'voiceNoteData' | 'mimeType'>
+): boolean {
+  return (
+    Boolean(msg.voiceNoteData && msg.voiceNoteData.length > 0) &&
+    (msg.fileName.startsWith('Voice_Note_') || msg.mimeType.startsWith('audio/'))
+  );
+}
+
+export function isPcTextOnlyMessage(
+  msg: Pick<PcDirectMessage, 'fileName' | 'fileExt' | 'mimeType' | 'note' | 'fileUrl' | 'voiceNoteData'>
+): boolean {
+  if (isPcVoiceOnlyMessage(msg)) return false;
+  return (
+    !msg.fileUrl &&
+    (msg.fileName === 'PC_Message.txt' || msg.fileName === 'Quick Message.txt') &&
+    (msg.fileExt === 'txt' || msg.mimeType === 'text/plain') &&
+    msg.note.trim().length > 0
+  );
+}
+
+/**
+ * Adapts a PcDirectMessage into a FileTransfer shape so FilePreviewModal,
+ * TransferImageThumb, Direct Print, Download, and Auto-Save ("<SenderPC> - Office PC")
+ * work seamlessly with zero code duplication.
+ */
+export function pcMessageToTransferAdapter(msg: PcDirectMessage): FileTransfer {
+  return {
+    id: msg.id,
+    officeId: msg.officeId,
+    senderRole: 'Office PC',
+    senderName: msg.fromPc,
+    fileName: msg.fileName,
+    fileExt: msg.fileExt,
+    mimeType: msg.mimeType,
+    fileSize: msg.fileSize,
+    chunkCount: 0,
+    fileUrl: msg.fileUrl,
+    storagePath: msg.storagePath,
+    taskTag: 'Save',
+    note: msg.note,
+    status: 'pending',
+    targetPc: msg.toPc,
+    transferMode: msg.transferMode,
+    voiceNoteData: msg.voiceNoteData,
+    voiceNoteMimeType: msg.voiceNoteMimeType,
+    voiceNoteDurationSec: msg.voiceNoteDurationSec,
+    createdAt: msg.createdAt,
+    updatedAt: msg.updatedAt,
+  };
+}
+
+export function loadPcReadTimestamps(): Record<string, number> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(PC_READ_TIMESTAMPS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const clean: Record<string, number> = {};
+    for (const [key, val] of Object.entries(parsed)) {
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        clean[key] = val;
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+export function savePcReadTimestamps(map: Record<string, number>): void {
+  try {
+    localStorage.setItem(PC_READ_TIMESTAMPS_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function isValidOfficePc(raw: unknown): raw is OfficePcName {
+  return typeof raw === 'string' && (OFFICE_PC_NAMES as readonly string[]).includes(raw);
+}
+
+export function subscribePcDirectMessages(
+  myPc: OfficePcName,
+  onChange: (messages: PcDirectMessage[]) => void,
+  onIncomingAdded?: (message: PcDirectMessage) => void
+): () => void {
+  const messagesQuery = query(
+    collection(db, 'offices', SHARED_OFFICE_ID, 'pcMessages'),
+    where('officeId', '==', SHARED_OFFICE_ID),
+    limit(150)
+  );
+
+  let initialized = false;
+  const knownIds = new Set<string>();
+
+  return onSnapshot(
+    messagesQuery,
+    (snapshot) => {
+      const list: PcDirectMessage[] = [];
+      for (const docSnap of snapshot.docs) {
+        const data = docSnap.data();
+        if (!isValidOfficePc(data.fromPc) || !isValidOfficePc(data.toPc)) continue;
+        if (data.fromPc === data.toPc) continue;
+        if (data.fromPc !== myPc && data.toPc !== myPc) continue;
+
+        list.push({
+          id: docSnap.id,
+          officeId: String(data.officeId || SHARED_OFFICE_ID),
+          pairKey: String(data.pairKey || buildPcPairKey(data.fromPc, data.toPc)),
+          fromPc: data.fromPc,
+          toPc: data.toPc,
+          fileName: String(data.fileName || 'File'),
+          fileExt: String(data.fileExt || 'bin'),
+          mimeType: String(data.mimeType || 'application/octet-stream'),
+          fileSize: typeof data.fileSize === 'number' ? data.fileSize : 1,
+          fileUrl: isValidStorageFileUrl(data.fileUrl) ? data.fileUrl : undefined,
+          storagePath: sanitizeStoragePath(data.storagePath),
+          note: String(data.note || ''),
+          transferMode: sanitizeTransferMode(data.transferMode),
+          voiceNoteData:
+            typeof data.voiceNoteData === 'string' && data.voiceNoteData.length > 0
+              ? data.voiceNoteData
+              : undefined,
+          voiceNoteMimeType:
+            typeof data.voiceNoteMimeType === 'string' && data.voiceNoteMimeType.length > 0
+              ? data.voiceNoteMimeType
+              : undefined,
+          voiceNoteDurationSec:
+            typeof data.voiceNoteDurationSec === 'number'
+              ? data.voiceNoteDurationSec
+              : undefined,
+          createdAt: data.createdAt ?? null,
+          updatedAt: data.updatedAt ?? null,
+        });
+      }
+
+      if (!initialized) {
+        for (const msg of list) knownIds.add(msg.id);
+        initialized = true;
+      } else {
+        const byId = new Map(list.map((m) => [m.id, m]));
+        for (const change of snapshot.docChanges()) {
+          if (change.type !== 'added') continue;
+          const id = change.doc.id;
+          if (knownIds.has(id)) continue;
+          knownIds.add(id);
+
+          const added = byId.get(id);
+          if (added && added.toPc === myPc && onIncomingAdded) {
+            onIncomingAdded(added);
+          }
+        }
+      }
+
+      list.sort((a, b) => {
+        const msA = a.createdAt ? a.createdAt.toMillis() : Number.MAX_SAFE_INTEGER;
+        const msB = b.createdAt ? b.createdAt.toMillis() : Number.MAX_SAFE_INTEGER;
+        if (msA !== msB) return msA - msB;
+        return a.id.localeCompare(b.id);
+      });
+
+      onChange(list);
+    },
+    () => {
+      // Keep UI responsive even on transient listener error
+    }
+  );
+}
+
+export async function sendPcDirectTextMessage(input: {
+  fromPc: OfficePcName;
+  toPc: OfficePcName;
+  note: string;
+}): Promise<string> {
+  const cleanNote = sanitizeNote(input.note);
+  if (!cleanNote) {
+    throw new Error('Type a message first.');
+  }
+  if (input.fromPc === input.toPc) {
+    throw new Error('Cannot send a direct message to the same PC.');
+  }
+
+  await ensureSharedOffice();
+  const messageId = generateTransferDocId();
+  const pairKey = buildPcPairKey(input.fromPc, input.toPc);
+  const path = `offices/${SHARED_OFFICE_ID}/pcMessages/${messageId}`;
+  const ref = doc(db, 'offices', SHARED_OFFICE_ID, 'pcMessages', messageId);
+
+  const byteSize = Math.max(1, new TextEncoder().encode(cleanNote).length);
+
+  try {
+    await setDoc(ref, {
+      officeId: SHARED_OFFICE_ID,
+      pairKey,
+      fromPc: input.fromPc,
+      toPc: input.toPc,
+      fileName: 'PC_Message.txt',
+      fileExt: 'txt',
+      mimeType: 'text/plain',
+      fileSize: byteSize,
+      note: cleanNote,
+      transferMode: 'cloud',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+
+  return messageId;
+}
+
+export async function sendPcDirectVoiceMessage(input: {
+  fromPc: OfficePcName;
+  toPc: OfficePcName;
+  voiceNote: VoiceNoteAttachment;
+  note?: string;
+}): Promise<string> {
+  if (input.fromPc === input.toPc) {
+    throw new Error('Cannot send a voice note to the same PC.');
+  }
+
+  const voiceData = input.voiceNote.data;
+  if (!voiceData || voiceData.length > BLUEPRINT_LIMITS.VOICE_NOTE_MAX_BASE64_LENGTH) {
+    throw new Error('Voice note is too long. Please record a shorter message.');
+  }
+
+  await ensureSharedOffice();
+  const messageId = generateTransferDocId();
+  const pairKey = buildPcPairKey(input.fromPc, input.toPc);
+  const ext = getAudioExtForMime(input.voiceNote.mimeType);
+  const stamp = new Date().toTimeString().slice(0, 8).replace(/:/g, '');
+  const cleanFileName = sanitizeFileName(`Voice_Note_${stamp}.${ext}`);
+  const cleanMime = input.voiceNote.mimeType.slice(0, BLUEPRINT_LIMITS.VOICE_NOTE_MIME_MAX_LENGTH);
+  const durationSec = Math.max(1, Math.min(35, Math.round(input.voiceNote.durationSec)));
+  const cleanNote = sanitizeNote(input.note || '');
+  const approxBytes = Math.max(1, Math.round((voiceData.length * 3) / 4));
+
+  const path = `offices/${SHARED_OFFICE_ID}/pcMessages/${messageId}`;
+  const ref = doc(db, 'offices', SHARED_OFFICE_ID, 'pcMessages', messageId);
+
+  try {
+    await setDoc(ref, {
+      officeId: SHARED_OFFICE_ID,
+      pairKey,
+      fromPc: input.fromPc,
+      toPc: input.toPc,
+      fileName: cleanFileName,
+      fileExt: ext,
+      mimeType: cleanMime || 'audio/webm',
+      fileSize: approxBytes,
+      note: cleanNote,
+      transferMode: 'cloud',
+      voiceNoteData: voiceData,
+      voiceNoteMimeType: cleanMime || 'audio/webm',
+      voiceNoteDurationSec: durationSec,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+
+  return messageId;
+}
+
+export interface SendPcFileResult {
+  messageId: string;
+  mode: TransferMode;
+  localWifiMessage?: PcDirectMessage;
+}
+
+export async function sendPcDirectFileMessage(input: {
+  fromPc: OfficePcName;
+  toPc: OfficePcName;
+  file: File;
+  note?: string;
+  onlinePeers?: OnlineOfficePeer[];
+  mySessionId?: string;
+  onProgress?: (percent: number, mode: TransferMode) => void;
+}): Promise<SendPcFileResult> {
+  if (input.fromPc === input.toPc) {
+    throw new Error('Cannot send a file to the same PC.');
+  }
+
+  const validationError = validateSelectedFile(input.file);
+  if (validationError) {
+    throw new Error(validationError);
+  }
+
+  const cleanFileName = sanitizeFileName(input.file.name);
+  const cleanFileExt = extractSafeExtension(cleanFileName);
+  const cleanMimeType = resolveSafeMimeType(cleanFileExt).slice(
+    0,
+    BLUEPRINT_LIMITS.MIME_TYPE_MAX_LENGTH
+  );
+  const cleanNote = sanitizeNote(input.note || '');
+  const pairKey = buildPcPairKey(input.fromPc, input.toPc);
+  const messageId = generateTransferDocId();
+
+  // 1. Try Direct Wi-Fi P2P when the target Office PC is online on the local network
+  const matchingPeers = filterExactPcPeers(
+    input.onlinePeers || [],
+    input.toPc,
+    input.mySessionId
+  );
+
+  if (matchingPeers.length > 0 && !isDirectWifiBlockedByNetwork()) {
+    await ensureSharedOffice();
+    const tempPool = new DirectWifiPreconnector(() => {});
+    try {
+      tempPool.syncTargetPeers(matchingPeers, true);
+      input.onProgress?.(5, 'wifi');
+      const deliveredViaWifi = await tempPool.sendFile({
+        file: input.file,
+        transferId: messageId,
+        channelKind: 'pc',
+        fromPc: input.fromPc,
+        pairKey,
+        senderRole: 'Office PC',
+        senderName: input.fromPc,
+        targetPc: input.toPc,
+        taskTag: 'Save',
+        note: cleanNote,
+        onProgress: (pct) => input.onProgress?.(pct, 'wifi'),
+      });
+
+      if (deliveredViaWifi) {
+        const localCopy = await saveLocalPcWifiMessage({
+          id: messageId,
+          pairKey,
+          fromPc: input.fromPc,
+          toPc: input.toPc,
+          fileName: cleanFileName,
+          fileExt: cleanFileExt,
+          mimeType: cleanMimeType,
+          fileSize: input.file.size,
+          note: cleanNote,
+          blob: input.file,
+        });
+        input.onProgress?.(100, 'wifi');
+        return { messageId, mode: 'wifi', localWifiMessage: localCopy };
+      }
+    } finally {
+      tempPool.destroy();
+    }
+  }
+
+  // 2. Cloud Mode: Direct binary upload to Supabase Storage (up to 50 MB, ZERO compression)
+  const cloudSizeError = validateCloudFileSize(input.file);
+  if (cloudSizeError) {
+    throw new Error(cloudSizeError);
+  }
+
+  await ensureSharedOffice();
+  input.onProgress?.(2, 'cloud');
+
+  const targetStoragePath = buildStoragePath('pc-messages', messageId, cleanFileName);
+  const uploaded = await uploadFileToSupabaseStorage(
+    input.file,
+    targetStoragePath,
+    cleanMimeType,
+    (pct) => {
+      input.onProgress?.(Math.min(96, Math.max(2, Math.round(pct * 0.96))), 'cloud');
+    }
+  );
+
+  const path = `offices/${SHARED_OFFICE_ID}/pcMessages/${messageId}`;
+  const ref = doc(db, 'offices', SHARED_OFFICE_ID, 'pcMessages', messageId);
+
+  try {
+    await setDoc(ref, {
+      officeId: SHARED_OFFICE_ID,
+      pairKey,
+      fromPc: input.fromPc,
+      toPc: input.toPc,
+      fileName: cleanFileName,
+      fileExt: cleanFileExt,
+      mimeType: cleanMimeType,
+      fileSize: input.file.size,
+      fileUrl: uploaded.fileUrl,
+      storagePath: uploaded.storagePath,
+      note: cleanNote,
+      transferMode: 'cloud',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    if (uploaded.storagePath) {
+      void deleteFileFromSupabaseStorage(uploaded.storagePath);
+    }
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+
+  input.onProgress?.(100, 'cloud');
+  return { messageId, mode: 'cloud' };
+}
+
+export async function downloadPcMessageBlob(msg: PcDirectMessage): Promise<Blob> {
+  if (msg.transferMode === 'wifi') {
+    const localBlob = await getLocalPcWifiBlob(msg.id);
+    if (!localBlob) {
+      throw new Error('This Direct Wi-Fi file is no longer in local browser storage.');
+    }
+    return localBlob;
+  }
+
+  if (msg.fileUrl && isValidStorageFileUrl(msg.fileUrl)) {
+    return fetchFileBlobFromUrl(msg.fileUrl, msg.mimeType);
+  }
+
+  if (msg.fileExt === 'txt' || msg.mimeType === 'text/plain') {
+    return new Blob([msg.note || msg.fileName], { type: 'text/plain' });
+  }
+
+  throw new Error('File content is no longer available.');
+}
+
+export async function deletePcDirectMessage(msg: PcDirectMessage): Promise<void> {
+  if (msg.transferMode === 'wifi') {
+    await deleteLocalPcWifiMessage(msg.id);
+    return;
+  }
+
+  if (msg.storagePath) {
+    await deleteFileFromSupabaseStorage(msg.storagePath);
+  }
+
+  const path = `offices/${SHARED_OFFICE_ID}/pcMessages/${msg.id}`;
+  try {
+    await deleteDoc(doc(db, 'offices', SHARED_OFFICE_ID, 'pcMessages', msg.id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}

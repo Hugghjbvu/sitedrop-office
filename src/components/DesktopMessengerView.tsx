@@ -11,6 +11,7 @@ import {
   FolderDown,
   Inbox,
   Loader2,
+  LogOut,
   Mail,
   Monitor,
   Paperclip,
@@ -45,17 +46,28 @@ import {
 } from '../lib/validation';
 import { formatVoiceDuration } from '../lib/voiceNote';
 import {
+  buildPcPairKey,
+  getOtherOfficePcs,
+  isPcTextOnlyMessage,
+  isPcVoiceOnlyMessage,
+  loadPcReadTimestamps,
+  savePcReadTimestamps,
+} from '../lib/pcChatStore';
+import { filterExactPcPeers, type OnlineOfficePeer } from '../lib/webrtcP2P';
+import {
   BLUEPRINT_LIMITS,
+  OFFICE_PC_NAMES,
   OFFICE_RETURN_RECIPIENTS,
-  TARGET_PCS,
   type FileTransfer,
+  type OfficePcName,
   type OfficeReturn,
   type OfficeReturnRecipient,
+  type PcDirectMessage,
   type SenderRole,
-  type TargetPc,
   type TaskTag,
 } from '../types';
 import { FileTypeIcon } from './FileTypeIcon';
+import { PcDirectChatPane } from './PcDirectChatPane';
 import { PWAInstallButton } from './PWAInstallButton';
 import { TransferImageThumb } from './TransferImageThumb';
 import { UserAvatar } from './UserAvatar';
@@ -83,9 +95,14 @@ interface SenderThread {
 }
 
 interface DesktopMessengerViewProps {
-  officeName: string;
-  receivingPc: TargetPc;
-  onSelectReceivingPc: (pc: TargetPc) => void;
+  myPc: OfficePcName;
+  onSelectMyPc: (pc: OfficePcName) => void;
+  onSignOut: () => void;
+  onlinePeers: OnlineOfficePeer[];
+  mySessionId: string;
+  pcMessages: PcDirectMessage[];
+  onLocalPcWifiMessageSent: (message: PcDirectMessage) => void;
+  onLocalPcWifiMessagesDeleted: (ids: string[]) => void;
   autoSaveActive: boolean;
   autoSaveFolderName: string | null;
   onToggleAutoSave: () => void;
@@ -100,7 +117,6 @@ interface DesktopMessengerViewProps {
   autoSaveError: string | null;
   onDismissAutoSaveError: () => void;
   loading: boolean;
-  onRenameOffice: (name: string) => Promise<void>;
   onOpenPreview: (transfer: FileTransfer) => void;
   onToggleStatus: (transfer: FileTransfer) => Promise<void>;
   onSendReply: (transfer: FileTransfer, replyText: string, markDone?: boolean) => Promise<void>;
@@ -155,8 +171,14 @@ type ChatFeedItem =
   | { kind: 'return'; id: string; createdAtMs: number; item: OfficeReturn };
 
 export function DesktopMessengerView({
-  receivingPc,
-  onSelectReceivingPc,
+  myPc,
+  onSelectMyPc,
+  onSignOut,
+  onlinePeers,
+  mySessionId,
+  pcMessages,
+  onLocalPcWifiMessageSent,
+  onLocalPcWifiMessagesDeleted,
   autoSaveActive,
   autoSaveFolderName,
   onToggleAutoSave,
@@ -177,10 +199,14 @@ export function DesktopMessengerView({
   onDeleteTransfer,
   onDeleteTransfers,
 }: DesktopMessengerViewProps) {
+  const receivingPc = myPc;
   const [showAllInbox, setShowAllInbox] = useState(false);
   const [selectedThreadKey, setSelectedThreadKey] = useState<string>('');
   const [quickFilter, setQuickFilter] = useState<QuickFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [pcReadTimestamps, setPcReadTimestamps] = useState<Record<string, number>>(() =>
+    loadPcReadTimestamps()
+  );
 
   // Per-bubble actions state
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -205,9 +231,16 @@ export function DesktopMessengerView({
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
-  // Filter transfers matching this Receiving PC
+  const otherOfficePcs = useMemo(() => getOtherOfficePcs(myPc), [myPc]);
+
+  const activePeerPc = useMemo<OfficePcName | null>(() => {
+    if (!selectedThreadKey.startsWith('PC:')) return null;
+    const candidate = selectedThreadKey.slice(3) as OfficePcName;
+    return otherOfficePcs.includes(candidate) ? candidate : null;
+  }, [selectedThreadKey, otherOfficePcs]);
+
+  // Filter transfers matching this Office PC (or All PCs)
   const pcTransfers = useMemo(() => {
-    if (receivingPc === 'All PCs') return transfers;
     return transfers.filter(
       (item) => item.targetPc === receivingPc || item.targetPc === 'All PCs'
     );
@@ -301,10 +334,94 @@ export function DesktopMessengerView({
     });
   }, [senderThreads, quickFilter, searchQuery]);
 
-  // Auto-select the most recent staff chat by default (and recover cleanly if a chat is deleted or All Inbox is hidden)
+  // Group PC-to-PC messages per peer PC + compute online status & unread counts
+  const officePcThreads = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return otherOfficePcs
+      .map((peerPc) => {
+        const pairKey = buildPcPairKey(myPc, peerPc);
+        const threadMsgs = pcMessages.filter((m) => m.pairKey === pairKey);
+        const lastMsg = threadMsgs.length > 0 ? threadMsgs[threadMsgs.length - 1] : null;
+        const lastMs = lastMsg
+          ? lastMsg.createdAt
+            ? lastMsg.createdAt.toMillis()
+            : Date.now()
+          : 0;
+        const lastReadMs = pcReadTimestamps[pairKey] ?? 0;
+
+        let unreadCount = 0;
+        for (const msg of threadMsgs) {
+          if (msg.fromPc === peerPc && msg.toPc === myPc) {
+            const msgMs = msg.createdAt ? msg.createdAt.toMillis() : Date.now();
+            if (msgMs > lastReadMs) unreadCount += 1;
+          }
+        }
+
+        const isOnline = filterExactPcPeers(onlinePeers, peerPc, mySessionId).length > 0;
+        let lastPreview = isOnline ? 'Online · Direct chat ready' : 'Direct PC chat';
+        if (lastMsg) {
+          const prefix = lastMsg.fromPc === myPc ? 'You: ' : '';
+          if (isPcVoiceOnlyMessage(lastMsg)) {
+            lastPreview = `${prefix}Voice note (${formatVoiceDuration(
+              lastMsg.voiceNoteDurationSec ?? 0
+            )})`;
+          } else if (isPcTextOnlyMessage(lastMsg)) {
+            lastPreview = `${prefix}${lastMsg.note}`;
+          } else {
+            lastPreview = `${prefix}${lastMsg.fileName}`;
+          }
+        }
+
+        return {
+          peerPc,
+          pairKey,
+          messages: threadMsgs,
+          lastMs,
+          lastPreview,
+          unreadCount,
+          isOnline,
+        };
+      })
+      .filter((entry) => {
+        if (!q) return true;
+        if (entry.peerPc.toLowerCase().includes(q)) return true;
+        return entry.messages.some((m) =>
+          `${m.fileName} ${m.note}`.toLowerCase().includes(q)
+        );
+      });
+  }, [otherOfficePcs, myPc, pcMessages, pcReadTimestamps, onlinePeers, mySessionId, searchQuery]);
+
+  const activePcThread = useMemo(
+    () =>
+      activePeerPc
+        ? officePcThreads.find((t) => t.peerPc === activePeerPc) ?? null
+        : null,
+    [activePeerPc, officePcThreads]
+  );
+
+  // Mark currently opened PC-to-PC chat as read whenever opened or when new incoming messages arrive
   useEffect(() => {
+    if (!activePeerPc) return;
+    const pairKey = buildPcPairKey(myPc, activePeerPc);
+    const threadMsgs = pcMessages.filter((m) => m.pairKey === pairKey);
+    const latestMs = threadMsgs.reduce((max, m) => {
+      const ms = m.createdAt ? m.createdAt.toMillis() : Date.now();
+      return Math.max(max, ms);
+    }, Date.now());
+
+    setPcReadTimestamps((prev) => {
+      if ((prev[pairKey] ?? 0) >= latestMs) return prev;
+      const next = { ...prev, [pairKey]: latestMs };
+      savePcReadTimestamps(next);
+      return next;
+    });
+  }, [activePeerPc, myPc, pcMessages]);
+
+  // Auto-select the most recent staff chat by default (and recover cleanly if a chat is deleted or PC switched)
+  useEffect(() => {
+    if (activePeerPc) return;
     if (showAllInbox && selectedThreadKey === 'ALL') return;
-    if (selectedThreadKey && selectedThreadKey !== 'ALL') {
+    if (selectedThreadKey && selectedThreadKey !== 'ALL' && !selectedThreadKey.startsWith('PC:')) {
       const stillExists = senderThreads.some((t) => t.key === selectedThreadKey);
       if (stillExists) return;
     }
@@ -314,14 +431,23 @@ export function DesktopMessengerView({
       setSelectedThreadKey(senderThreads[0].key);
     } else if (showAllInbox) {
       setSelectedThreadKey('ALL');
+    } else if (otherOfficePcs.length > 0) {
+      setSelectedThreadKey(`PC:${otherOfficePcs[0]}`);
     } else {
       setSelectedThreadKey('');
     }
-  }, [showAllInbox, selectedThreadKey, senderThreads, visibleSidebarThreads]);
+  }, [
+    activePeerPc,
+    showAllInbox,
+    selectedThreadKey,
+    senderThreads,
+    visibleSidebarThreads,
+    otherOfficePcs,
+  ]);
 
   const activeThread = useMemo(
     () =>
-      selectedThreadKey === 'ALL' || !selectedThreadKey
+      selectedThreadKey === 'ALL' || !selectedThreadKey || selectedThreadKey.startsWith('PC:')
         ? null
         : senderThreads.find((t) => t.key === selectedThreadKey) ?? null,
     [selectedThreadKey, senderThreads]
@@ -711,6 +837,16 @@ export function DesktopMessengerView({
               </button>
 
               <PWAInstallButton />
+
+              <button
+                type="button"
+                onClick={onSignOut}
+                aria-label="Sign out of Office Desk"
+                title="Sign out of Office Desk"
+                className="w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-400 hover:text-red-600 hover:border-red-200 hover:bg-red-50 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+              </button>
             </div>
           </div>
 
@@ -733,17 +869,18 @@ export function DesktopMessengerView({
             </div>
           )}
 
-          {/* Sidebar Row 2: Receiving PC selector + Search + subtle All Inbox toggle */}
+          {/* Sidebar Row 2: This PC identity selector + Search + subtle All Inbox toggle */}
           <div className="flex items-center gap-1.5">
             <label className="inline-flex items-center gap-1.5 h-8 pl-2 pr-1 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-500 shrink-0 focus-within:border-orange-500">
               <Monitor className="w-3.5 h-3.5 text-slate-500 shrink-0" />
               <select
-                value={receivingPc}
-                onChange={(e) => onSelectReceivingPc(e.target.value as TargetPc)}
-                aria-label="Receiving PC"
+                value={myPc}
+                onChange={(e) => onSelectMyPc(e.target.value as OfficePcName)}
+                aria-label="This PC identity"
+                title="This PC identity"
                 className="bg-transparent text-xs font-semibold text-slate-900 focus:outline-none cursor-pointer pr-0.5 max-w-[106px]"
               >
-                {TARGET_PCS.map((pc) => (
+                {OFFICE_PC_NAMES.map((pc) => (
                   <option key={pc} value={pc}>
                     {pc}
                   </option>
@@ -831,129 +968,217 @@ export function DesktopMessengerView({
           </div>
         </div>
 
-        {/* Sidebar Chat List */}
-        <div className="flex-1 overflow-y-auto divide-y divide-slate-100/90">
-          {/* Optional "All Inbox" Conversation (hidden by default) */}
-          {showAllInbox && (
-            <button
-              type="button"
-              onClick={() => setSelectedThreadKey('ALL')}
-              className={`w-full px-3 py-2.5 flex items-center gap-2.5 text-left transition-colors cursor-pointer ${
-                selectedThreadKey === 'ALL' ? 'bg-slate-100/90' : 'hover:bg-slate-50'
-              }`}
-            >
-              <div className="w-9 h-9 rounded-full bg-slate-900 text-white flex items-center justify-center shrink-0">
-                <Inbox className="w-4 h-4" />
+        {/* Sidebar Chat List (Two Sections: Office PCs + Staff & Site) */}
+        <div className="flex-1 overflow-y-auto">
+          {/* Section 1: Private 1-on-1 Office PCs */}
+          {officePcThreads.length > 0 && (
+            <div className="border-b border-slate-200/80">
+              <div className="px-3 pt-2.5 pb-1 flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-slate-400">Office PCs</span>
+                <span className="text-[10px] font-medium text-slate-400">Private</span>
               </div>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-display text-[13.5px] font-bold text-slate-900 truncate">
-                    All Inbox
-                  </span>
-                  {allLatestTime && (
-                    <span className="text-[11px] text-slate-400 font-mono tabular-nums shrink-0">
-                      {allLatestTime}
-                    </span>
-                  )}
-                </div>
-                <div className="mt-0.5 flex items-center justify-between gap-2">
-                  <p className="text-xs text-slate-500 truncate">{allLatestPreview}</p>
-                  {globalCounts.pending > 0 && (
-                    <span
-                      className={`min-w-[18px] h-[18px] px-1.5 rounded-full text-[10px] font-bold font-mono tabular-nums inline-flex items-center justify-center shrink-0 ${
-                        globalCounts.urgent > 0
-                          ? 'bg-red-600 text-white'
-                          : 'bg-orange-600 text-white'
+              <div className="divide-y divide-slate-100/80">
+                {officePcThreads.map((entry) => {
+                  const key = `PC:${entry.peerPc}`;
+                  const active = selectedThreadKey === key;
+                  const clock =
+                    entry.lastMs > 0 ? formatRelativeTime(new Date(entry.lastMs)).clock : '';
+
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setSelectedThreadKey(key)}
+                      className={`w-full px-3 py-2.5 flex items-center gap-2.5 text-left transition-colors cursor-pointer ${
+                        active ? 'bg-slate-100/90' : 'hover:bg-slate-50'
                       }`}
                     >
-                      {globalCounts.pending}
-                    </span>
-                  )}
-                </div>
+                      <div className="relative w-9 h-9 rounded-full bg-slate-900 text-white flex items-center justify-center shrink-0">
+                        <Monitor className="w-4 h-4" />
+                        <span
+                          aria-label={entry.isOnline ? 'Online' : 'Offline'}
+                          className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-white ${
+                            entry.isOnline ? 'bg-emerald-500' : 'bg-slate-300'
+                          }`}
+                        />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[13.5px] font-semibold text-slate-900 truncate">
+                            {entry.peerPc}
+                          </span>
+                          {clock && (
+                            <span className="text-[11px] text-slate-400 font-mono tabular-nums shrink-0">
+                              {clock}
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 flex items-center justify-between gap-2">
+                          <p className="text-xs text-slate-500 truncate">{entry.lastPreview}</p>
+                          {entry.unreadCount > 0 && (
+                            <span className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-orange-600 text-white text-[10px] font-bold font-mono tabular-nums inline-flex items-center justify-center shrink-0">
+                              {entry.unreadCount}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
-            </button>
+            </div>
           )}
 
-          {/* Grouped Sender Conversations */}
-          {loading ? (
-            <div className="p-3 space-y-3">
-              {[1, 2, 3].map((n) => (
-                <div key={n} className="flex items-center gap-2.5">
-                  <div className="w-9 h-9 rounded-full bg-slate-100 shrink-0" />
-                  <div className="flex-1 space-y-1.5">
-                    <div className="h-3.5 w-28 bg-slate-100 rounded" />
-                    <div className="h-3 w-40 bg-slate-100 rounded" />
-                  </div>
-                </div>
-              ))}
+          {/* Section 2: Staff & Site Chats */}
+          <div>
+            <div className="px-3 pt-2.5 pb-1 flex items-center justify-between">
+              <span className="text-[11px] font-semibold text-slate-400">Staff &amp; Site</span>
+              {globalCounts.pending > 0 && (
+                <span className="text-[10px] font-mono tabular-nums font-semibold text-slate-400">
+                  {globalCounts.pending} pending
+                </span>
+              )}
             </div>
-          ) : visibleSidebarThreads.length === 0 ? (
-            <div className="px-5 py-10 text-center">
-              <p className="text-xs font-semibold text-slate-700">No chats yet</p>
-              <p className="text-[11px] text-slate-500 mt-1">
-                Incoming messages from staff phones appear here.
-              </p>
-            </div>
-          ) : (
-            visibleSidebarThreads.map((thread) => {
-              const active = selectedThreadKey === thread.key;
-              const clock = formatRelativeTime(new Date(thread.latestMs)).clock;
-              return (
+            <div className="divide-y divide-slate-100/90">
+              {/* Optional "All Inbox" Conversation (hidden by default) */}
+              {showAllInbox && (
                 <button
-                  key={thread.key}
                   type="button"
-                  onClick={() => setSelectedThreadKey(thread.key)}
+                  onClick={() => setSelectedThreadKey('ALL')}
                   className={`w-full px-3 py-2.5 flex items-center gap-2.5 text-left transition-colors cursor-pointer ${
-                    active ? 'bg-slate-100/90' : 'hover:bg-slate-50'
+                    selectedThreadKey === 'ALL' ? 'bg-slate-100/90' : 'hover:bg-slate-50'
                   }`}
                 >
-                  <UserAvatar
-                    name={thread.senderName}
-                    role={thread.senderRole}
-                    avatarUrl={thread.senderAvatar}
-                    size="sm"
-                  />
+                  <div className="w-9 h-9 rounded-full bg-slate-900 text-white flex items-center justify-center shrink-0">
+                    <Inbox className="w-4 h-4" />
+                  </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1 min-w-0">
-                        <span className="text-[13.5px] font-semibold text-slate-900 truncate">
-                          {thread.displayName}
-                        </span>
-                        {thread.senderName.trim() && (
-                          <span className="text-[11px] text-slate-400 shrink-0">
-                            · {thread.senderRole}
-                          </span>
-                        )}
-                      </div>
-                      <span className="text-[11px] text-slate-400 font-mono tabular-nums shrink-0">
-                        {clock}
+                      <span className="font-display text-[13.5px] font-bold text-slate-900 truncate">
+                        All Inbox
                       </span>
+                      {allLatestTime && (
+                        <span className="text-[11px] text-slate-400 font-mono tabular-nums shrink-0">
+                          {allLatestTime}
+                        </span>
+                      )}
                     </div>
                     <div className="mt-0.5 flex items-center justify-between gap-2">
-                      <p className="text-xs text-slate-500 truncate">{thread.lastPreview}</p>
-                      {thread.pendingCount > 0 && (
+                      <p className="text-xs text-slate-500 truncate">{allLatestPreview}</p>
+                      {globalCounts.pending > 0 && (
                         <span
                           className={`min-w-[18px] h-[18px] px-1.5 rounded-full text-[10px] font-bold font-mono tabular-nums inline-flex items-center justify-center shrink-0 ${
-                            thread.urgentPendingCount > 0
+                            globalCounts.urgent > 0
                               ? 'bg-red-600 text-white'
-                              : 'bg-slate-900 text-white'
+                              : 'bg-orange-600 text-white'
                           }`}
                         >
-                          {thread.pendingCount}
+                          {globalCounts.pending}
                         </span>
                       )}
                     </div>
                   </div>
                 </button>
-              );
-            })
-          )}
+              )}
+
+              {/* Grouped Sender Conversations */}
+              {loading ? (
+                <div className="p-3 space-y-3">
+                  {[1, 2, 3].map((n) => (
+                    <div key={n} className="flex items-center gap-2.5">
+                      <div className="w-9 h-9 rounded-full bg-slate-100 shrink-0" />
+                      <div className="flex-1 space-y-1.5">
+                        <div className="h-3.5 w-28 bg-slate-100 rounded" />
+                        <div className="h-3 w-40 bg-slate-100 rounded" />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : visibleSidebarThreads.length === 0 ? (
+                <div className="px-5 py-8 text-center">
+                  <p className="text-xs font-semibold text-slate-700">No staff chats yet</p>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Incoming messages for {myPc} appear here.
+                  </p>
+                </div>
+              ) : (
+                visibleSidebarThreads.map((thread) => {
+                  const active = selectedThreadKey === thread.key;
+                  const clock = formatRelativeTime(new Date(thread.latestMs)).clock;
+                  return (
+                    <button
+                      key={thread.key}
+                      type="button"
+                      onClick={() => setSelectedThreadKey(thread.key)}
+                      className={`w-full px-3 py-2.5 flex items-center gap-2.5 text-left transition-colors cursor-pointer ${
+                        active ? 'bg-slate-100/90' : 'hover:bg-slate-50'
+                      }`}
+                    >
+                      <UserAvatar
+                        name={thread.senderName}
+                        role={thread.senderRole}
+                        avatarUrl={thread.senderAvatar}
+                        size="sm"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1 min-w-0">
+                            <span className="text-[13.5px] font-semibold text-slate-900 truncate">
+                              {thread.displayName}
+                            </span>
+                            {thread.senderName.trim() && (
+                              <span className="text-[11px] text-slate-400 shrink-0">
+                                · {thread.senderRole}
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-[11px] text-slate-400 font-mono tabular-nums shrink-0">
+                            {clock}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 flex items-center justify-between gap-2">
+                          <p className="text-xs text-slate-500 truncate">{thread.lastPreview}</p>
+                          {thread.pendingCount > 0 && (
+                            <span
+                              className={`min-w-[18px] h-[18px] px-1.5 rounded-full text-[10px] font-bold font-mono tabular-nums inline-flex items-center justify-center shrink-0 ${
+                                thread.urgentPendingCount > 0
+                                  ? 'bg-red-600 text-white'
+                                  : 'bg-slate-900 text-white'
+                              }`}
+                            >
+                              {thread.pendingCount}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
         </div>
       </aside>
 
       {/* ================================================================= */}
-      {/* RIGHT MAIN CHAT AREA                                              */}
+      {/* RIGHT MAIN CHAT AREA (Private PC-to-PC Chat OR Staff & Site Chat) */}
       {/* ================================================================= */}
+      {activePcThread ? (
+        <PcDirectChatPane
+          myPc={myPc}
+          peerPc={activePcThread.peerPc}
+          isPeerOnline={activePcThread.isOnline}
+          onlinePeers={onlinePeers}
+          mySessionId={mySessionId}
+          messages={activePcThread.messages}
+          savedIds={savedTransferIds}
+          autoSaveError={autoSaveError}
+          onDismissAutoSaveError={onDismissAutoSaveError}
+          onOpenPreview={onOpenPreview}
+          onLocalWifiMessageSent={onLocalPcWifiMessageSent}
+          onLocalWifiMessagesDeleted={onLocalPcWifiMessagesDeleted}
+        />
+      ) : (
       <section className="flex-1 flex flex-col min-w-0 bg-[#F1F5F9]">
         {/* Chat Thread Header */}
         <header className="pwa-titlebar-drag pwa-wco-right-safe h-14 shrink-0 bg-white border-b border-slate-200/80 px-5 flex items-center justify-between gap-4">
@@ -1595,6 +1820,7 @@ export function DesktopMessengerView({
           </form>
         </div>
       </section>
+      )}
 
       {/* Delete Full Chat Confirmation Dialog */}
       {confirmDeleteChat && (

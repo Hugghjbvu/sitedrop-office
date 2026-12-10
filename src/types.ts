@@ -16,7 +16,9 @@ export type PresetSenderRole = (typeof PRESET_SENDER_ROLES)[number];
 export type SenderRole = string;
 export type OfficeReturnRecipient = string;
 export type TaskTag = 'Print' | 'Email' | 'Save';
-export type TargetPc = 'All PCs' | 'Nisar Sahab' | 'Subhan Ali' | 'Waqar Ali';
+export const OFFICE_PC_NAMES = ['Nisar Sahab', 'Subhan Ali', 'Waqar Ali'] as const;
+export type OfficePcName = (typeof OFFICE_PC_NAMES)[number];
+export type TargetPc = 'All PCs' | OfficePcName;
 export type TransferMode = 'wifi' | 'cloud';
 export type TransferStatus = 'pending' | 'done';
 export type AppView = 'upload' | 'inbox';
@@ -60,6 +62,27 @@ export interface FileTransfer {
   voiceNoteMimeType?: string;
   voiceNoteDurationSec?: number;
   pcReply?: string;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export interface PcDirectMessage {
+  id: string;
+  officeId: string;
+  pairKey: string;
+  fromPc: OfficePcName;
+  toPc: OfficePcName;
+  fileName: string;
+  fileExt: string;
+  mimeType: string;
+  fileSize: number;
+  fileUrl?: string;
+  storagePath?: string;
+  note: string;
+  transferMode: TransferMode;
+  voiceNoteData?: string;
+  voiceNoteMimeType?: string;
+  voiceNoteDurationSec?: number;
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
 }
@@ -124,6 +147,8 @@ export interface OfficeReturn {
 export const BLUEPRINT_LIMITS = {
   ID_PATTERN: /^[a-zA-Z0-9_-]+$/,
   ID_MAX_LENGTH: 128,
+  PAIR_KEY_PATTERN: /^[a-z0-9_-]+$/,
+  PAIR_KEY_MAX_LENGTH: 80,
   OFFICE_NAME_MAX_LENGTH: 80,
   SENDER_ROLE_MAX_LENGTH: 40,
   SENDER_NAME_MAX_LENGTH: 60,

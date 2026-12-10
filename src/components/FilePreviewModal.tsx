@@ -222,9 +222,23 @@ export function FilePreviewModal({
                 {isText ? 'Quick Message' : transfer.fileName}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5 truncate">
-                <span className="font-semibold text-slate-700">{transfer.senderRole}</span>
-                {transfer.senderName ? ` (${transfer.senderName})` : ''} · To: {transfer.targetPc} ·{' '}
-                {transfer.transferMode === 'wifi' ? 'Direct Wi-Fi' : 'Cloud'} · {transfer.taskTag} ·{' '}
+                {transfer.senderRole === 'Office PC' ? (
+                  <>
+                    <span className="font-semibold text-slate-700">
+                      {transfer.senderName || 'Office PC'}
+                    </span>{' '}
+                    · Office PC · To: {transfer.targetPc} ·{' '}
+                    {transfer.transferMode === 'wifi' ? 'Direct Wi-Fi' : 'Cloud'} ·{' '}
+                  </>
+                ) : (
+                  <>
+                    <span className="font-semibold text-slate-700">{transfer.senderRole}</span>
+                    {transfer.senderName ? ` (${transfer.senderName})` : ''} · To:{' '}
+                    {transfer.targetPc} ·{' '}
+                    {transfer.transferMode === 'wifi' ? 'Direct Wi-Fi' : 'Cloud'} ·{' '}
+                    {transfer.taskTag} ·{' '}
+                  </>
+                )}
                 <span className="font-mono tabular-nums">
                   {isText ? 'Text' : formatFileSize(transfer.fileSize)} · {time.clock}
                 </span>
@@ -233,28 +247,30 @@ export function FilePreviewModal({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              disabled={toggling}
-              onClick={() => void handleToggle()}
-              className={`min-h-[40px] px-3.5 py-2 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
-                isDone
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100/70'
-                  : 'bg-white border-amber-300 text-amber-800 hover:bg-amber-50'
-              }`}
-            >
-              {isDone ? (
-                <>
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>Done</span>
-                </>
-              ) : (
-                <>
-                  <Clock className="w-4 h-4 text-amber-600 shrink-0" />
-                  <span>Mark Done</span>
-                </>
-              )}
-            </button>
+            {transfer.senderRole !== 'Office PC' && (
+              <button
+                type="button"
+                disabled={toggling}
+                onClick={() => void handleToggle()}
+                className={`min-h-[40px] px-3.5 py-2 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
+                  isDone
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100/70'
+                    : 'bg-white border-amber-300 text-amber-800 hover:bg-amber-50'
+                }`}
+              >
+                {isDone ? (
+                  <>
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>Done</span>
+                  </>
+                ) : (
+                  <>
+                    <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+                    <span>Mark Done</span>
+                  </>
+                )}
+              </button>
+            )}
 
             {isText && (
               <button

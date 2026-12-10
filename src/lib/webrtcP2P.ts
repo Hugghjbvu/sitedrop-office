@@ -15,13 +15,17 @@ import {
 } from 'firebase/firestore';
 import {
   BLUEPRINT_LIMITS,
+  OFFICE_PC_NAMES,
   SHARED_OFFICE_ID,
   type FileTransfer,
+  type OfficePcName,
+  type PcDirectMessage,
   type SenderRole,
   type TargetPc,
   type TaskTag,
 } from '../types';
 import { db } from './firebase';
+import { saveLocalPcWifiMessage } from './localPcWifiStore';
 import { saveLocalWifiTransfer } from './localWifiStore';
 import {
   getInitialDisplayWifiStatus,
@@ -114,6 +118,24 @@ export function filterMatchingPeers(
       if (exactB !== exactA) return exactB - exactA;
       return b.lastSeenAtMs - a.lastSeenAtMs;
     });
+}
+
+/**
+ * Matches ONLY online Office PCs actively logged in as the exact peer PC name
+ * (used for private 1-on-1 PC-to-PC Direct Wi-Fi delivery).
+ */
+export function filterExactPcPeers(
+  peers: OnlineOfficePeer[],
+  targetPc: OfficePcName,
+  excludeSessionId?: string
+): OnlineOfficePeer[] {
+  return peers
+    .filter(
+      (peer) =>
+        peer.receivingPc === targetPc &&
+        (!excludeSessionId || peer.sessionId !== excludeSessionId)
+    )
+    .sort((a, b) => b.lastSeenAtMs - a.lastSeenAtMs);
 }
 
 /**
@@ -325,6 +347,9 @@ export async function findOnlineTargetPeers(targetPc: TargetPc): Promise<OnlineO
 interface WireMetaMessage {
   type: 'meta';
   transferId: string;
+  channelKind?: 'staff' | 'pc';
+  fromPc?: OfficePcName;
+  pairKey?: string;
   senderRole: SenderRole;
   senderName: string;
   senderAvatar?: string;
@@ -450,8 +475,9 @@ async function writeIceCandidate(
 export function startWebRtcReceiver(options: {
   sessionId: string;
   onFileReceived: (transfer: FileTransfer) => void;
+  onPcMessageReceived?: (message: PcDirectMessage) => void;
 }): () => void {
-  const { sessionId, onFileReceived } = options;
+  const { sessionId, onFileReceived, onPcMessageReceived } = options;
   if (typeof RTCPeerConnection === 'undefined') {
     return () => {};
   }
@@ -612,45 +638,92 @@ export function startWebRtcReceiver(options: {
                 'application/octet-stream';
               const blob = new Blob(chunksToSave, { type: safeMime });
 
-              const senderRole: SenderRole = sanitizeSenderRole(currentMeta.senderRole);
-              const taskTag: TaskTag =
-                currentMeta.taskTag === 'Print' || currentMeta.taskTag === 'Email'
-                  ? currentMeta.taskTag
-                  : 'Save';
+              const isPcChannel =
+                currentMeta.channelKind === 'pc' &&
+                typeof currentMeta.fromPc === 'string' &&
+                (OFFICE_PC_NAMES as readonly string[]).includes(currentMeta.fromPc) &&
+                (OFFICE_PC_NAMES as readonly string[]).includes(currentMeta.targetPc);
 
-              const transfer = await saveLocalWifiTransfer({
-                id: currentMeta.transferId,
-                senderRole,
-                senderName: sanitizeSenderName(currentMeta.senderName || ''),
-                senderAvatar: sanitizeSenderAvatar(currentMeta.senderAvatar),
-                senderDeviceId:
-                  typeof currentMeta.senderDeviceId === 'string'
-                    ? currentMeta.senderDeviceId.slice(0, BLUEPRINT_LIMITS.ID_MAX_LENGTH)
-                    : '',
-                fileName: safeName,
-                fileExt: safeExt,
-                mimeType: safeMime,
-                fileSize: blob.size,
-                taskTag,
-                note: sanitizeNote(currentMeta.note || ''),
-                targetPc: sanitizeTargetPc(currentMeta.targetPc),
-                voiceNoteData,
-                voiceNoteMimeType:
-                  typeof currentMeta.voiceNoteMimeType === 'string'
-                    ? currentMeta.voiceNoteMimeType.slice(
-                        0,
-                        BLUEPRINT_LIMITS.VOICE_NOTE_MIME_MAX_LENGTH
-                      )
-                    : '',
-                voiceNoteDurationSec:
-                  typeof currentMeta.voiceNoteDurationSec === 'number'
-                    ? currentMeta.voiceNoteDurationSec
-                    : 0,
-                blob,
-              });
+              if (isPcChannel) {
+                const fromPc = currentMeta.fromPc as OfficePcName;
+                const toPc = currentMeta.targetPc as OfficePcName;
+                const pairKey =
+                  typeof currentMeta.pairKey === 'string' && currentMeta.pairKey.length > 0
+                    ? currentMeta.pairKey
+                    : [fromPc, toPc]
+                        .map((name) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-'))
+                        .sort()
+                        .join('__');
 
-              if (!stopped) {
-                onFileReceived(transfer);
+                const pcMsg = await saveLocalPcWifiMessage({
+                  id: currentMeta.transferId,
+                  pairKey,
+                  fromPc,
+                  toPc,
+                  fileName: safeName,
+                  fileExt: safeExt,
+                  mimeType: safeMime,
+                  fileSize: blob.size,
+                  note: sanitizeNote(currentMeta.note || ''),
+                  voiceNoteData,
+                  voiceNoteMimeType:
+                    typeof currentMeta.voiceNoteMimeType === 'string'
+                      ? currentMeta.voiceNoteMimeType.slice(
+                          0,
+                          BLUEPRINT_LIMITS.VOICE_NOTE_MIME_MAX_LENGTH
+                        )
+                      : '',
+                  voiceNoteDurationSec:
+                    typeof currentMeta.voiceNoteDurationSec === 'number'
+                      ? currentMeta.voiceNoteDurationSec
+                      : 0,
+                  blob,
+                });
+
+                if (!stopped && onPcMessageReceived) {
+                  onPcMessageReceived(pcMsg);
+                }
+              } else {
+                const senderRole: SenderRole = sanitizeSenderRole(currentMeta.senderRole);
+                const taskTag: TaskTag =
+                  currentMeta.taskTag === 'Print' || currentMeta.taskTag === 'Email'
+                    ? currentMeta.taskTag
+                    : 'Save';
+
+                const transfer = await saveLocalWifiTransfer({
+                  id: currentMeta.transferId,
+                  senderRole,
+                  senderName: sanitizeSenderName(currentMeta.senderName || ''),
+                  senderAvatar: sanitizeSenderAvatar(currentMeta.senderAvatar),
+                  senderDeviceId:
+                    typeof currentMeta.senderDeviceId === 'string'
+                      ? currentMeta.senderDeviceId.slice(0, BLUEPRINT_LIMITS.ID_MAX_LENGTH)
+                      : '',
+                  fileName: safeName,
+                  fileExt: safeExt,
+                  mimeType: safeMime,
+                  fileSize: blob.size,
+                  taskTag,
+                  note: sanitizeNote(currentMeta.note || ''),
+                  targetPc: sanitizeTargetPc(currentMeta.targetPc),
+                  voiceNoteData,
+                  voiceNoteMimeType:
+                    typeof currentMeta.voiceNoteMimeType === 'string'
+                      ? currentMeta.voiceNoteMimeType.slice(
+                          0,
+                          BLUEPRINT_LIMITS.VOICE_NOTE_MIME_MAX_LENGTH
+                        )
+                      : '',
+                  voiceNoteDurationSec:
+                    typeof currentMeta.voiceNoteDurationSec === 'number'
+                      ? currentMeta.voiceNoteDurationSec
+                      : 0,
+                  blob,
+                });
+
+                if (!stopped) {
+                  onFileReceived(transfer);
+                }
               }
 
               try {
@@ -806,6 +879,9 @@ export function startWebRtcReceiver(options: {
 export interface DirectWifiFilePayload {
   file: File;
   transferId: string;
+  channelKind?: 'staff' | 'pc';
+  fromPc?: OfficePcName;
+  pairKey?: string;
   senderRole: SenderRole;
   senderName: string;
   senderAvatar?: string;
@@ -910,6 +986,9 @@ async function streamFileOverOpenChannel(
     const metaMsg: WireMetaMessage = {
       type: 'meta',
       transferId: input.transferId,
+      channelKind: input.channelKind || 'staff',
+      fromPc: input.fromPc,
+      pairKey: input.pairKey,
       senderRole: input.senderRole,
       senderName: sanitizeSenderName(input.senderName),
       senderAvatar: sanitizeSenderAvatar(input.senderAvatar),

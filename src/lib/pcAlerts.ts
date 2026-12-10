@@ -1,4 +1,4 @@
-import type { FileTransfer } from '../types';
+import type { FileTransfer, PcDirectMessage } from '../types';
 import { isTextOnlyTransfer, isVoiceOnlyTransfer } from './validation';
 import { formatVoiceDuration } from './voiceNote';
 
@@ -285,4 +285,35 @@ export function notifyIncomingTransfer(transfer: FileTransfer): void {
   const urgent = isUrgentTransfer(transfer);
   playNotificationChime(urgent);
   showDesktopTransferNotification(transfer, urgent);
+}
+
+export function notifyIncomingPcMessage(message: PcDirectMessage): void {
+  const urgent = (message.note || '').toLowerCase().includes('urgent');
+  playNotificationChime(urgent);
+
+  const synthetic: FileTransfer = {
+    id: message.id,
+    officeId: message.officeId,
+    senderRole: 'Office PC',
+    senderName: message.fromPc,
+    fileName: message.fileName,
+    fileExt: message.fileExt,
+    mimeType: message.mimeType,
+    fileSize: message.fileSize,
+    chunkCount: 0,
+    fileUrl: message.fileUrl,
+    storagePath: message.storagePath,
+    taskTag: 'Save',
+    note: message.note,
+    status: 'pending',
+    targetPc: message.toPc,
+    transferMode: message.transferMode,
+    voiceNoteData: message.voiceNoteData,
+    voiceNoteMimeType: message.voiceNoteMimeType,
+    voiceNoteDurationSec: message.voiceNoteDurationSec,
+    createdAt: message.createdAt,
+    updatedAt: message.updatedAt,
+  };
+
+  showDesktopTransferNotification(synthetic, urgent);
 }

@@ -87,7 +87,7 @@ export function MobileProfileSetupScreen({
   };
 
   return (
-    <div className="h-[100dvh] w-full bg-slate-50 flex flex-col overflow-hidden overscroll-none">
+    <div className="h-full w-full bg-slate-50 flex flex-col overflow-hidden overscroll-none">
       <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 py-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
         <div className="max-w-sm mx-auto">
           {/* Brand Header */}

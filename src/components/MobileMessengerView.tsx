@@ -908,7 +908,7 @@ export function MobileMessengerView({
   }
 
   return (
-    <div className="h-[100dvh] w-full flex flex-col bg-[#edf1f5] overflow-hidden overscroll-none">
+    <div className="h-full w-full flex flex-col bg-[#edf1f5] overflow-hidden overscroll-none">
       {/* 1. WhatsApp-style Mobile Top Header (exact 56px height, 12px horizontal padding) */}
       <header className="h-[56px] shrink-0 bg-white border-b border-slate-200 px-[12px] flex items-center justify-between gap-2.5 z-30">
         {/* Left: Sender 36px Profile Avatar + Name (15px bold) & Role (12px muted) */}

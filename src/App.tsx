@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { collection, doc, limit, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { DesktopMessengerView } from './components/DesktopMessengerView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FilePreviewModal } from './components/FilePreviewModal';
 import { MobileMessengerView } from './components/MobileMessengerView';
+import { OfficeLoginView, OfficePcIdentityPicker } from './components/OfficeLoginView';
 import {
   isDirectoryPickerSupported,
   loadPersistedSavedIds,
@@ -13,17 +14,26 @@ import {
   type AutoSaveTarget,
 } from './lib/autoSaveFolder';
 import { db, handleFirestoreError, OperationType } from './lib/firebase';
+import { loadLocalPcWifiMessages } from './lib/localPcWifiStore';
 import {
   deleteLocalWifiTransfer,
   loadLocalWifiTransfers,
   updateLocalWifiReply,
   updateLocalWifiStatus,
 } from './lib/localWifiStore';
+import type { User } from 'firebase/auth';
+import { Loader2 } from 'lucide-react';
+import {
+  isOfficeHashRoute,
+  loadSavedOfficePcIdentity,
+  saveOfficePcIdentity,
+  signOutOffice,
+  subscribeOfficeAuth,
+} from './lib/officeAuth';
 import {
   downloadTransferBlob,
   ensureSharedOffice,
   removeTransfer,
-  renameOffice,
   sendCloudTransferReply,
   setTransferStatus,
   subscribeOfficeReturns,
@@ -33,6 +43,7 @@ import {
 import {
   getDesktopNotificationPermission,
   loadPcAlertsEnabled,
+  notifyIncomingPcMessage,
   notifyIncomingTransfer,
   playNotificationChime,
   requestDesktopNotificationPermission,
@@ -40,6 +51,13 @@ import {
   unlockAlertAudio,
   type DesktopNotificationPermission,
 } from './lib/pcAlerts';
+import {
+  downloadPcMessageBlob,
+  isPcTextOnlyMessage,
+  isPcVoiceOnlyMessage,
+  pcMessageToTransferAdapter,
+  subscribePcDirectMessages,
+} from './lib/pcChatStore';
 import { isValidStorageFileUrl, sanitizeStoragePath } from './lib/supabaseStorage';
 import {
   isTextOnlyTransfer,
@@ -53,73 +71,49 @@ import {
   getOrCreatePcSessionId,
   startOfficePresenceHeartbeat,
   startWebRtcReceiver,
+  subscribeOnlineOfficePeers,
+  type OnlineOfficePeer,
 } from './lib/webrtcP2P';
 import {
-  DEFAULT_OFFICE_NAME,
   SHARED_OFFICE_ID,
   type FileTransfer,
+  type OfficePcName,
   type OfficeReturn,
+  type PcDirectMessage,
   type SenderRole,
-  type TargetPc,
 } from './types';
 
-const DESKTOP_MEDIA_QUERY = '(min-width: 900px)';
-const RECEIVING_PC_STORAGE_KEY = 'sitedrop_receiving_pc';
 const SENDER_ROLE_STORAGE_KEY = 'sitedrop_sender_role';
 
-function useIsDesktop(): boolean {
-  const [isDesktop, setIsDesktop] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return true;
-    return window.matchMedia(DESKTOP_MEDIA_QUERY).matches;
+function useIsOfficeRoute(): boolean {
+  const [isOffice, setIsOffice] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return isOfficeHashRoute(window.location.hash);
   });
 
   useEffect(() => {
-    const mq = window.matchMedia(DESKTOP_MEDIA_QUERY);
-    const onChange = (event: MediaQueryListEvent) => setIsDesktop(event.matches);
-    setIsDesktop(mq.matches);
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
+    const syncRoute = () => {
+      setIsOffice(isOfficeHashRoute(window.location.hash));
+    };
+    window.addEventListener('hashchange', syncRoute);
+    window.addEventListener('popstate', syncRoute);
+    return () => {
+      window.removeEventListener('hashchange', syncRoute);
+      window.removeEventListener('popstate', syncRoute);
+    };
   }, []);
 
-  return isDesktop;
+  return isOffice;
 }
 
-function matchesReceivingPc(transfer: FileTransfer, receivingPc: TargetPc): boolean {
-  if (receivingPc === 'All PCs') return true;
-  return transfer.targetPc === receivingPc || transfer.targetPc === 'All PCs';
+function matchesOfficePc(transfer: FileTransfer, myPc: OfficePcName): boolean {
+  return transfer.targetPc === myPc || transfer.targetPc === 'All PCs';
 }
 
-function SiteDropWorkspace() {
-  const isDesktop = useIsDesktop();
-  const [officeName, setOfficeName] = useState<string>(DEFAULT_OFFICE_NAME);
-  const [receivingPc, setReceivingPc] = useState<TargetPc>(() => {
-    if (typeof window === 'undefined') return 'All PCs';
-    return sanitizeTargetPc(localStorage.getItem(RECEIVING_PC_STORAGE_KEY));
-  });
-
-  const [cloudTransfers, setCloudTransfers] = useState<FileTransfer[]>([]);
-  const [wifiTransfers, setWifiTransfers] = useState<FileTransfer[]>([]);
-  const [transfersLoading, setTransfersLoading] = useState(true);
-  const [listenerError, setListenerError] = useState<Error | null>(null);
-
-  const [previewTransferId, setPreviewTransferId] = useState<string | null>(null);
-
-  // Auto-Save to PC Folder state (Desktop PC Inbox only)
-  const [autoSaveTarget, setAutoSaveTarget] = useState<AutoSaveTarget | null>(null);
-  const [autoSaveError, setAutoSaveError] = useState<string | null>(null);
-  const [savedTransferIds, setSavedTransferIds] = useState<Set<string>>(() =>
-    typeof window === 'undefined' ? new Set() : loadPersistedSavedIds()
-  );
-
-  // PC Notification Sound & Desktop Alert state (Desktop PC Inbox only)
-  const [alertsEnabled, setAlertsEnabled] = useState<boolean>(() =>
-    typeof window === 'undefined' ? true : loadPcAlertsEnabled()
-  );
-  const [notificationPermission, setNotificationPermission] =
-    useState<DesktopNotificationPermission>(() => getDesktopNotificationPermission());
-  const [blockedHintDismissed, setBlockedHintDismissed] = useState(false);
-
-  // PC -> Mobile reverse files & messages (shared live across Desktop & Mobile)
+// =============================================================================
+// Default Route (/): Public Staff WhatsApp Chat for Mobile & PC (NO login)
+// =============================================================================
+function StaffPublicApp() {
   const [officeReturns, setOfficeReturns] = useState<OfficeReturn[]>([]);
   const [mobileSenderRole, setMobileSenderRole] = useState<SenderRole>(() => {
     if (typeof window === 'undefined') return 'Office Staff';
@@ -132,17 +126,80 @@ function SiteDropWorkspace() {
     return 'Office Staff';
   });
 
+  useEffect(() => {
+    return subscribeOfficeReturns(setOfficeReturns);
+  }, []);
+
+  const visibleOfficeReturns = useMemo(() => {
+    return officeReturns.filter(
+      (item) => item.recipientRole === 'All' || item.recipientRole === mobileSenderRole
+    );
+  }, [officeReturns, mobileSenderRole]);
+
+  return (
+    <div className="h-[100dvh] w-full bg-[#e6ecf2] sm:py-5 sm:px-4 flex items-center justify-center overflow-hidden">
+      <div className="w-full h-full sm:max-w-[460px] sm:h-[min(860px,calc(100dvh-2.5rem))] sm:rounded-2xl sm:border sm:border-slate-200/90 sm:shadow-xl overflow-hidden bg-[#edf1f5]">
+        <MobileMessengerView
+          officeReturns={visibleOfficeReturns}
+          onSenderRoleChange={setMobileSenderRole}
+        />
+      </div>
+    </div>
+  );
+}
+
+// =============================================================================
+// Hidden Route (/#office): Authenticated Office PC Dashboard + Private PC Chat
+// =============================================================================
+interface OfficeDeskWorkspaceProps {
+  myPc: OfficePcName;
+  onSelectMyPc: (pc: OfficePcName) => void;
+  onSignOut: () => void;
+}
+
+function OfficeDeskWorkspace({ myPc, onSelectMyPc, onSignOut }: OfficeDeskWorkspaceProps) {
+  const mySessionId = useMemo(() => getOrCreatePcSessionId(), []);
+
+  const [cloudTransfers, setCloudTransfers] = useState<FileTransfer[]>([]);
+  const [wifiTransfers, setWifiTransfers] = useState<FileTransfer[]>([]);
+  const [transfersLoading, setTransfersLoading] = useState(true);
+  const [listenerError, setListenerError] = useState<Error | null>(null);
+
+  const [officeReturns, setOfficeReturns] = useState<OfficeReturn[]>([]);
+  const [onlinePeers, setOnlinePeers] = useState<OnlineOfficePeer[]>([]);
+
+  // Private PC-to-PC messages (Cloud Firestore + Local Direct Wi-Fi IndexedDB)
+  const [cloudPcMessages, setCloudPcMessages] = useState<PcDirectMessage[]>([]);
+  const [wifiPcMessages, setWifiPcMessages] = useState<PcDirectMessage[]>([]);
+
+  // Shared preview modal (supports both Staff transfers and PC-to-PC files)
+  const [previewItem, setPreviewItem] = useState<FileTransfer | null>(null);
+
+  // Auto-Save to PC Folder state
+  const [autoSaveTarget, setAutoSaveTarget] = useState<AutoSaveTarget | null>(null);
+  const [autoSaveError, setAutoSaveError] = useState<string | null>(null);
+  const [savedTransferIds, setSavedTransferIds] = useState<Set<string>>(() =>
+    typeof window === 'undefined' ? new Set() : loadPersistedSavedIds()
+  );
+
+  // PC Notification Sound & Desktop Alert state
+  const [alertsEnabled, setAlertsEnabled] = useState<boolean>(() =>
+    typeof window === 'undefined' ? true : loadPcAlertsEnabled()
+  );
+  const [notificationPermission, setNotificationPermission] =
+    useState<DesktopNotificationPermission>(() => getDesktopNotificationPermission());
+  const [blockedHintDismissed, setBlockedHintDismissed] = useState(false);
+
   const presenceControllerRef = useRef<{
-    updateReceivingPc: (pc: TargetPc) => void;
+    updateReceivingPc: (pc: OfficePcName) => void;
     stop: () => void;
   } | null>(null);
 
-  // Track baseline IDs that existed before Auto-Save was enabled + currently in-flight writes
   const autoSaveBaselineIdsRef = useRef<Set<string>>(new Set());
   const autoSaveInFlightIdsRef = useRef<Set<string>>(new Set());
   const savedIdsRef = useRef<Set<string>>(savedTransferIds);
   const autoSaveTargetRef = useRef<AutoSaveTarget | null>(autoSaveTarget);
-  const receivingPcRef = useRef<TargetPc>(receivingPc);
+  const myPcRef = useRef<OfficePcName>(myPc);
   const alertsEnabledRef = useRef<boolean>(alertsEnabled);
   const alertedIdsRef = useRef<Set<string>>(new Set());
   const knownCloudIdsRef = useRef<Set<string>>(new Set());
@@ -156,9 +213,21 @@ function SiteDropWorkspace() {
     alertsEnabledRef.current = alertsEnabled;
   }, [alertsEnabled]);
 
-  // Unlock Web Audio context on first desktop interaction & keep Notification permission in sync
   useEffect(() => {
-    if (!isDesktop) return;
+    savedIdsRef.current = savedTransferIds;
+  }, [savedTransferIds]);
+
+  useEffect(() => {
+    autoSaveTargetRef.current = autoSaveTarget;
+  }, [autoSaveTarget]);
+
+  useEffect(() => {
+    myPcRef.current = myPc;
+    presenceControllerRef.current?.updateReceivingPc(myPc);
+  }, [myPc]);
+
+  // Unlock Web Audio context on first interaction & keep Notification permission in sync
+  useEffect(() => {
     const syncPermission = () => {
       if (document.visibilityState === 'visible') {
         const latest = getDesktopNotificationPermission();
@@ -182,27 +251,14 @@ function SiteDropWorkspace() {
       window.removeEventListener('pointerdown', unlock);
       window.removeEventListener('keydown', unlock);
     };
-  }, [isDesktop, alertsEnabled]);
+  }, [alertsEnabled]);
 
-  useEffect(() => {
-    savedIdsRef.current = savedTransferIds;
-  }, [savedTransferIds]);
-
-  useEffect(() => {
-    autoSaveTargetRef.current = autoSaveTarget;
-  }, [autoSaveTarget]);
-
-  useEffect(() => {
-    receivingPcRef.current = receivingPc;
-    localStorage.setItem(RECEIVING_PC_STORAGE_KEY, receivingPc);
-    presenceControllerRef.current?.updateReceivingPc(receivingPc);
-  }, [receivingPc]);
-
+  // Auto-save Staff incoming file into SiteDrop/<Name> - <Department>/
   const autoSaveTransferIfEligible = useCallback(async (transfer: FileTransfer) => {
     const target = autoSaveTargetRef.current;
     if (!target) return;
     if (isTextOnlyTransfer(transfer) || isVoiceOnlyTransfer(transfer)) return;
-    if (!matchesReceivingPc(transfer, receivingPcRef.current)) return;
+    if (!matchesOfficePc(transfer, myPcRef.current)) return;
     if (savedIdsRef.current.has(transfer.id)) return;
     if (autoSaveBaselineIdsRef.current.has(transfer.id)) return;
     if (autoSaveInFlightIdsRef.current.has(transfer.id)) return;
@@ -213,7 +269,6 @@ function SiteDropWorkspace() {
       try {
         blob = await downloadTransferBlob(transfer);
       } catch (firstErr) {
-        // If a legacy multi-chunk Cloud transfer is still finishing its last chunks, retry once more
         if (transfer.transferMode === 'cloud' && !transfer.fileUrl && transfer.chunkCount > 0) {
           await new Promise((resolve) => setTimeout(resolve, 2_000));
           blob = await downloadTransferBlob(transfer);
@@ -222,7 +277,6 @@ function SiteDropWorkspace() {
         }
       }
 
-      // Confirm Auto-Save wasn't turned off while downloading
       const latestTarget = autoSaveTargetRef.current;
       if (!latestTarget) return;
 
@@ -236,112 +290,119 @@ function SiteDropWorkspace() {
         return next;
       });
     } catch (err) {
-      // If folder permission was revoked or lost, turn Auto-Save off gracefully
       if (err instanceof DOMException && err.name === 'NotAllowedError') {
         setAutoSaveTarget(null);
-        setAutoSaveError('Folder write permission ended. Click "Auto-Save Folder" to re-enable.');
+        setAutoSaveError('Folder write permission ended. Click "Auto-Save" to re-enable.');
       }
     } finally {
       autoSaveInFlightIdsRef.current.delete(transfer.id);
     }
   }, []);
 
-  // Ensure the shared office document exists and sync its display name
-  useEffect(() => {
-    let cancelled = false;
-    const normalizeOfficeTitle = (raw: string): string => {
-      const trimmed = raw.trim();
-      if (!trimmed || trimmed.toLowerCase() === 'main site office') {
-        return DEFAULT_OFFICE_NAME;
-      }
-      return trimmed;
-    };
+  // Auto-save incoming PC-to-PC file into SiteDrop/<SenderPC> - Office PC/
+  const autoSavePcMessageIfEligible = useCallback(async (message: PcDirectMessage) => {
+    const target = autoSaveTargetRef.current;
+    if (!target) return;
+    if (message.toPc !== myPcRef.current) return;
+    if (isPcTextOnlyMessage(message) || isPcVoiceOnlyMessage(message)) return;
+    if (savedIdsRef.current.has(message.id)) return;
+    if (autoSaveBaselineIdsRef.current.has(message.id)) return;
+    if (autoSaveInFlightIdsRef.current.has(message.id)) return;
 
-    void ensureSharedOffice()
-      .then((office) => {
-        if (!cancelled) setOfficeName(normalizeOfficeTitle(office.name));
-      })
-      .catch((error) => {
-        if (!cancelled) {
-          setListenerError(error instanceof Error ? error : new Error(String(error)));
-        }
+    autoSaveInFlightIdsRef.current.add(message.id);
+    try {
+      const blob = await downloadPcMessageBlob(message);
+      const latestTarget = autoSaveTargetRef.current;
+      if (!latestTarget) return;
+
+      await saveTransferBlobToFolder(latestTarget, pcMessageToTransferAdapter(message), blob);
+
+      setSavedTransferIds((prev) => {
+        if (prev.has(message.id)) return prev;
+        const next = new Set(prev);
+        next.add(message.id);
+        persistSavedIds(next);
+        return next;
       });
-
-    const officePath = `offices/${SHARED_OFFICE_ID}`;
-    const unsubscribeOffice = onSnapshot(
-      doc(db, 'offices', SHARED_OFFICE_ID),
-      (snap) => {
-        if (snap.exists()) {
-          const data = snap.data();
-          if (typeof data.name === 'string' && data.name.trim()) {
-            setOfficeName(normalizeOfficeTitle(data.name));
-          }
-        }
-      },
-      (error) => {
-        try {
-          handleFirestoreError(error, OperationType.GET, officePath);
-        } catch (wrapped) {
-          setListenerError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
-        }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'NotAllowedError') {
+        setAutoSaveTarget(null);
+        setAutoSaveError('Folder write permission ended. Click "Auto-Save" to re-enable.');
       }
-    );
-
-    return () => {
-      cancelled = true;
-      unsubscribeOffice();
-    };
+    } finally {
+      autoSaveInFlightIdsRef.current.delete(message.id);
+    }
   }, []);
 
-  // Load any previously received local Direct Wi-Fi files on Desktop
+  // Ensure the shared office document exists
   useEffect(() => {
-    if (!isDesktop) return;
+    void ensureSharedOffice().catch(() => {
+      // Handled by listener error boundary if Firestore is unreachable
+    });
+  }, []);
+
+  // Load locally saved Direct Wi-Fi Staff files & PC-to-PC files from IndexedDB
+  useEffect(() => {
     let cancelled = false;
     void loadLocalWifiTransfers().then((items) => {
       if (!cancelled) setWifiTransfers(items);
     });
+    void loadLocalPcWifiMessages().then((items) => {
+      if (!cancelled) setWifiPcMessages(items);
+    });
     return () => {
       cancelled = true;
     };
-  }, [isDesktop]);
-
-  // Subscribe to PC -> Mobile return files & messages on both Desktop and Mobile
-  useEffect(() => {
-    return subscribeOfficeReturns(setOfficeReturns);
   }, []);
 
-  const visibleOfficeReturns = useMemo(() => {
-    return officeReturns.filter(
-      (item) => item.recipientRole === 'All' || item.recipientRole === mobileSenderRole
-    );
-  }, [officeReturns, mobileSenderRole]);
-
-  // Publish live online presence heartbeat every 15s & listen for Direct Wi-Fi P2P transfers on Desktop
+  // Subscribe to PC -> Mobile returns & live online Office PCs
   useEffect(() => {
-    if (!isDesktop) return;
+    const unsubReturns = subscribeOfficeReturns(setOfficeReturns);
+    const unsubPeers = subscribeOnlineOfficePeers((peers) => {
+      setOnlinePeers(peers);
+    });
+    return () => {
+      unsubReturns();
+      unsubPeers();
+    };
+  }, []);
 
-    const sessionId = getOrCreatePcSessionId();
-    const presence = startOfficePresenceHeartbeat(sessionId, receivingPc, ensureSharedOffice);
+  // Publish live online presence heartbeat every 15s & listen for Direct Wi-Fi P2P transfers (Staff + PC-to-PC)
+  useEffect(() => {
+    const presence = startOfficePresenceHeartbeat(mySessionId, myPc, ensureSharedOffice);
     presenceControllerRef.current = presence;
 
     const stopReceiver = startWebRtcReceiver({
-      sessionId,
+      sessionId: mySessionId,
       onFileReceived: (transfer) => {
         setWifiTransfers((prev) => {
           const withoutDup = prev.filter((item) => item.id !== transfer.id);
           return [transfer, ...withoutDup];
         });
-        // Play chime & Desktop Notification for newly arrived Direct Wi-Fi files
         if (
           alertsEnabledRef.current &&
-          matchesReceivingPc(transfer, receivingPcRef.current) &&
+          matchesOfficePc(transfer, myPcRef.current) &&
           !alertedIdsRef.current.has(transfer.id)
         ) {
           alertedIdsRef.current.add(transfer.id);
           notifyIncomingTransfer(transfer);
         }
-        // Immediately auto-save newly received Direct Wi-Fi files when Auto-Save is ON
         void autoSaveTransferIfEligible(transfer);
+      },
+      onPcMessageReceived: (message) => {
+        setWifiPcMessages((prev) => {
+          const withoutDup = prev.filter((item) => item.id !== message.id);
+          return [...withoutDup, message];
+        });
+        if (
+          alertsEnabledRef.current &&
+          message.toPc === myPcRef.current &&
+          !alertedIdsRef.current.has(message.id)
+        ) {
+          alertedIdsRef.current.add(message.id);
+          notifyIncomingPcMessage(message);
+        }
+        void autoSavePcMessageIfEligible(message);
       },
     });
 
@@ -356,17 +417,12 @@ function SiteDropWorkspace() {
       presence.stop();
       stopReceiver();
     };
-    // receivingPc updates are pushed via presenceControllerRef without restarting WebRTC receiver
+    // myPc updates are pushed via presenceControllerRef without restarting WebRTC receiver
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isDesktop, autoSaveTransferIfEligible]);
+  }, [mySessionId, autoSaveTransferIfEligible, autoSavePcMessageIfEligible]);
 
-  // Only subscribe to Office PC Inbox Cloud transfers on Desktop (>=900px)
+  // Subscribe to Staff -> Office PC Cloud transfers
   useEffect(() => {
-    if (!isDesktop) {
-      setPreviewTransferId(null);
-      return;
-    }
-
     setTransfersLoading(true);
     const transfersPath = `offices/${SHARED_OFFICE_ID}/transfers`;
     const transfersQuery = query(
@@ -422,7 +478,6 @@ function SiteDropWorkspace() {
         });
 
         if (!hasLoadedCloudSnapshotRef.current) {
-          // Initial load: record existing Cloud transfer IDs without triggering alerts
           knownCloudIdsRef.current = new Set(list.map((item) => item.id));
           hasLoadedCloudSnapshotRef.current = true;
         } else {
@@ -437,7 +492,7 @@ function SiteDropWorkspace() {
             if (
               addedItem &&
               alertsEnabledRef.current &&
-              matchesReceivingPc(addedItem, receivingPcRef.current) &&
+              matchesOfficePc(addedItem, myPcRef.current) &&
               !alertedIdsRef.current.has(id)
             ) {
               alertedIdsRef.current.add(id);
@@ -459,9 +514,26 @@ function SiteDropWorkspace() {
     );
 
     return unsubscribe;
-  }, [isDesktop]);
+  }, []);
 
-  // Merge Direct Wi-Fi transfers and Cloud transfers chronologically (newest first)
+  // Subscribe to private PC-to-PC Cloud messages for this PC identity
+  useEffect(() => {
+    return subscribePcDirectMessages(
+      myPc,
+      (messages) => {
+        setCloudPcMessages(messages);
+      },
+      (addedIncoming) => {
+        if (alertsEnabledRef.current && !alertedIdsRef.current.has(addedIncoming.id)) {
+          alertedIdsRef.current.add(addedIncoming.id);
+          notifyIncomingPcMessage(addedIncoming);
+        }
+        void autoSavePcMessageIfEligible(addedIncoming);
+      }
+    );
+  }, [myPc, autoSavePcMessageIfEligible]);
+
+  // Merge Staff Direct Wi-Fi transfers and Cloud transfers chronologically (newest first)
   const transfers = useMemo(() => {
     const byId = new Map<string, FileTransfer>();
     for (const item of cloudTransfers) {
@@ -480,88 +552,105 @@ function SiteDropWorkspace() {
     return merged;
   }, [cloudTransfers, wifiTransfers]);
 
-  // Automatically save newly arriving Cloud (or Wi-Fi) transfers while Auto-Save is ON
-  useEffect(() => {
-    if (!isDesktop || !autoSaveTarget) return;
-    for (const transfer of transfers) {
-      if (
-        matchesReceivingPc(transfer, receivingPc) &&
-        !autoSaveBaselineIdsRef.current.has(transfer.id) &&
-        !savedIdsRef.current.has(transfer.id) &&
-        !autoSaveInFlightIdsRef.current.has(transfer.id)
-      ) {
-        void autoSaveTransferIfEligible(transfer);
+  // Merge PC-to-PC Cloud messages and Local Direct Wi-Fi PC messages (oldest first for chat feed)
+  const pcMessages = useMemo(() => {
+    const byId = new Map<string, PcDirectMessage>();
+    for (const msg of cloudPcMessages) {
+      byId.set(msg.id, msg);
+    }
+    for (const msg of wifiPcMessages) {
+      if (msg.fromPc === myPc || msg.toPc === myPc) {
+        byId.set(msg.id, msg);
       }
     }
-  }, [isDesktop, autoSaveTarget, transfers, receivingPc, autoSaveTransferIfEligible]);
+    const merged = Array.from(byId.values());
+    merged.sort((a, b) => {
+      const msA = a.createdAt ? a.createdAt.toMillis() : Number.MAX_SAFE_INTEGER;
+      const msB = b.createdAt ? b.createdAt.toMillis() : Number.MAX_SAFE_INTEGER;
+      if (msA !== msB) return msA - msB;
+      return a.id.localeCompare(b.id);
+    });
+    return merged;
+  }, [cloudPcMessages, wifiPcMessages, myPc]);
+
+  // Auto-save newly arriving Staff Cloud files when Auto-Save Folder is active
+  useEffect(() => {
+    if (!autoSaveTarget) return;
+    for (const item of cloudTransfers) {
+      void autoSaveTransferIfEligible(item);
+    }
+  }, [cloudTransfers, autoSaveTarget, myPc, autoSaveTransferIfEligible]);
+
+  // Auto-save newly arriving PC-to-PC Cloud files when Auto-Save Folder is active
+  useEffect(() => {
+    if (!autoSaveTarget) return;
+    for (const msg of cloudPcMessages) {
+      void autoSavePcMessageIfEligible(msg);
+    }
+  }, [cloudPcMessages, autoSaveTarget, myPc, autoSavePcMessageIfEligible]);
 
   const handleToggleAutoSave = useCallback(async () => {
     setAutoSaveError(null);
-
     if (autoSaveTarget) {
       setAutoSaveTarget(null);
+      autoSaveBaselineIdsRef.current = new Set();
       return;
     }
 
     if (!isDirectoryPickerSupported()) {
-      setAutoSaveError('Auto-Save Folder requires Chrome or Edge on desktop.');
+      setAutoSaveError('Auto-Save Folder is supported in Chrome and Edge on desktop PCs.');
       return;
     }
 
     try {
-      const target = await pickAutoSaveDirectory();
-      if (!target) return;
-
-      // Record currently existing inbox items so only newly arriving files are auto-saved
-      const existingIds = new Set<string>();
-      for (const item of transfers) {
-        existingIds.add(item.id);
-      }
-      autoSaveBaselineIdsRef.current = existingIds;
-      setAutoSaveTarget(target);
+      const picked = await pickAutoSaveDirectory();
+      if (!picked) return;
+      // Record currently existing items as baseline so only NEW incoming files auto-save
+      autoSaveBaselineIdsRef.current = new Set([
+        ...transfers.map((t) => t.id),
+        ...pcMessages.map((m) => m.id),
+      ]);
+      setAutoSaveTarget(picked);
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : 'Could not access the selected folder.';
-      setAutoSaveError(message);
+      setAutoSaveError(
+        err instanceof Error ? err.message : 'Unable to access the selected folder.'
+      );
     }
-  }, [autoSaveTarget, transfers]);
+  }, [autoSaveTarget, transfers, pcMessages]);
 
   const handleToggleAlerts = useCallback(async () => {
     const currentPerm = getDesktopNotificationPermission();
-    setNotificationPermission(currentPerm);
 
-    // If alerts are ON but browser notification permission hasn't been requested yet,
-    // clicking the Bell explicitly triggers the browser Allow prompt instead of muting.
     if (alertsEnabled && currentPerm === 'default') {
       unlockAlertAudio();
+      const result = await requestDesktopNotificationPermission();
+      setNotificationPermission(result);
+      if (result === 'denied') {
+        setBlockedHintDismissed(false);
+      } else if (result === 'granted') {
+        playNotificationChime(false);
+      }
+      return;
+    }
+
+    const next = !alertsEnabled;
+    setAlertsEnabled(next);
+    savePcAlertsEnabled(next);
+
+    if (next) {
+      unlockAlertAudio();
       playNotificationChime(false);
-      const nextPerm = await requestDesktopNotificationPermission();
-      setNotificationPermission(nextPerm);
-      if (nextPerm === 'denied') setBlockedHintDismissed(false);
-      return;
+      const result = await requestDesktopNotificationPermission();
+      setNotificationPermission(result);
+      if (result === 'denied') {
+        setBlockedHintDismissed(false);
+      }
     }
-
-    if (alertsEnabled) {
-      setAlertsEnabled(false);
-      savePcAlertsEnabled(false);
-      return;
-    }
-
-    setAlertsEnabled(true);
-    savePcAlertsEnabled(true);
-    setBlockedHintDismissed(false);
-    unlockAlertAudio();
-    playNotificationChime(false);
-    const nextPerm = await requestDesktopNotificationPermission();
-    setNotificationPermission(nextPerm);
   }, [alertsEnabled]);
 
-  const previewTransfer = useMemo(
-    () => (isDesktop ? transfers.find((t) => t.id === previewTransferId) ?? null : null),
-    [isDesktop, transfers, previewTransferId]
-  );
-
   const handleToggleStatus = useCallback(async (transfer: FileTransfer) => {
+    // Ignore status toggle for synthetic PC-to-PC preview items
+    if (transfer.senderRole === 'Office PC') return;
     const nextStatus = transfer.status === 'pending' ? 'done' : 'pending';
     if (transfer.transferMode === 'wifi') {
       const updated = await updateLocalWifiStatus(transfer.id, nextStatus);
@@ -595,8 +684,8 @@ function SiteDropWorkspace() {
 
   const handleDeleteTransfer = useCallback(
     async (transfer: FileTransfer) => {
-      if (previewTransferId === transfer.id) {
-        setPreviewTransferId(null);
+      if (previewItem?.id === transfer.id) {
+        setPreviewItem(null);
       }
       if (transfer.transferMode === 'wifi') {
         await deleteLocalWifiTransfer(transfer.id);
@@ -605,15 +694,15 @@ function SiteDropWorkspace() {
       }
       await removeTransfer(transfer);
     },
-    [previewTransferId]
+    [previewItem]
   );
 
   const handleDeleteTransfers = useCallback(
     async (items: FileTransfer[]) => {
       if (items.length === 0) return;
       const deletingIds = new Set(items.map((item) => item.id));
-      if (previewTransferId && deletingIds.has(previewTransferId)) {
-        setPreviewTransferId(null);
+      if (previewItem && deletingIds.has(previewItem.id)) {
+        setPreviewItem(null);
       }
 
       const wifiItems = items.filter((item) => item.transferMode === 'wifi');
@@ -642,29 +731,38 @@ function SiteDropWorkspace() {
           : new Error('Some messages could not be deleted.');
       }
     },
-    [previewTransferId]
+    [previewItem]
   );
 
-  const handleRenameOffice = useCallback(async (nextName: string) => {
-    const saved = await renameOffice(nextName);
-    setOfficeName(saved);
-  }, []);
-
-  if (!isDesktop) {
-    return (
-      <MobileMessengerView
-        officeReturns={visibleOfficeReturns}
-        onSenderRoleChange={setMobileSenderRole}
-      />
-    );
-  }
+  // Keep preview modal synchronized if transfer status changes while open
+  const resolvedPreviewTransfer = useMemo(() => {
+    if (!previewItem) return null;
+    if (previewItem.senderRole === 'Office PC') return previewItem;
+    return transfers.find((t) => t.id === previewItem.id) ?? previewItem;
+  }, [previewItem, transfers]);
 
   return (
     <>
       <DesktopMessengerView
-        officeName={officeName}
-        receivingPc={receivingPc}
-        onSelectReceivingPc={setReceivingPc}
+        myPc={myPc}
+        onSelectMyPc={onSelectMyPc}
+        onSignOut={onSignOut}
+        onlinePeers={onlinePeers}
+        mySessionId={mySessionId}
+        pcMessages={pcMessages}
+        onLocalPcWifiMessageSent={(msg) => {
+          setWifiPcMessages((prev) => {
+            const withoutDup = prev.filter((item) => item.id !== msg.id);
+            return [...withoutDup, msg];
+          });
+        }}
+        onLocalPcWifiMessagesDeleted={(ids) => {
+          const idSet = new Set(ids);
+          setWifiPcMessages((prev) => prev.filter((item) => !idSet.has(item.id)));
+          if (previewItem && idSet.has(previewItem.id)) {
+            setPreviewItem(null);
+          }
+        }}
         autoSaveActive={Boolean(autoSaveTarget)}
         autoSaveFolderName={autoSaveTarget?.rootName ?? null}
         onToggleAutoSave={() => void handleToggleAutoSave()}
@@ -681,8 +779,7 @@ function SiteDropWorkspace() {
         autoSaveError={autoSaveError}
         onDismissAutoSaveError={() => setAutoSaveError(null)}
         loading={transfersLoading}
-        onRenameOffice={handleRenameOffice}
-        onOpenPreview={(item) => setPreviewTransferId(item.id)}
+        onOpenPreview={(item) => setPreviewItem(item)}
         onToggleStatus={handleToggleStatus}
         onSendReply={handleSendReply}
         onDeleteTransfer={handleDeleteTransfer}
@@ -690,18 +787,80 @@ function SiteDropWorkspace() {
       />
 
       <FilePreviewModal
-        transfer={previewTransfer}
-        onClose={() => setPreviewTransferId(null)}
+        transfer={resolvedPreviewTransfer}
+        onClose={() => setPreviewItem(null)}
         onToggleStatus={handleToggleStatus}
       />
     </>
   );
 }
 
+function OfficeDashboardGate() {
+  const [authReady, setAuthReady] = useState(false);
+  const [officeUser, setOfficeUser] = useState<User | null>(null);
+  const [myPc, setMyPc] = useState<OfficePcName | null>(() => loadSavedOfficePcIdentity());
+
+  useEffect(() => {
+    return subscribeOfficeAuth((user) => {
+      setOfficeUser(user);
+      setAuthReady(true);
+    });
+  }, []);
+
+  const handleSignOut = useCallback(() => {
+    void signOutOffice();
+  }, []);
+
+  const handleSelectPc = useCallback((pc: OfficePcName) => {
+    const saved = saveOfficePcIdentity(pc);
+    setMyPc(saved);
+  }, []);
+
+  if (!authReady) {
+    return (
+      <div className="min-h-[100dvh] w-full bg-[#F1F5F9] flex items-center justify-center p-4">
+        <div className="flex items-center gap-2.5 text-sm font-medium text-slate-500">
+          <Loader2 className="w-4 h-4 animate-spin text-slate-600" />
+          <span>Checking office session...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!officeUser) {
+    return <OfficeLoginView />;
+  }
+
+  if (!myPc) {
+    return (
+      <OfficePcIdentityPicker
+        onSelectPc={handleSelectPc}
+        onSignOut={handleSignOut}
+      />
+    );
+  }
+
+  return (
+    <OfficeDeskWorkspace
+      myPc={myPc}
+      onSelectMyPc={handleSelectPc}
+      onSignOut={handleSignOut}
+    />
+  );
+}
+
+function SiteDropRouter() {
+  const isOfficeRoute = useIsOfficeRoute();
+  if (isOfficeRoute) {
+    return <OfficeDashboardGate />;
+  }
+  return <StaffPublicApp />;
+}
+
 export default function App() {
   return (
     <ErrorBoundary>
-      <SiteDropWorkspace />
+      <SiteDropRouter />
     </ErrorBoundary>
   );
 }

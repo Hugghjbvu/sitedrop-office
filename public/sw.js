@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sitedrop-shell-v7';
+const CACHE_NAME = 'sitedrop-shell-v8';
 const SHARE_CACHE_NAME = 'sitedrop-share-target-v1';
 const APP_SHELL = ['./', './index.html', './manifest.json', './icon.svg', './icon-192.png', './icon-512.png'];
 
@@ -123,6 +123,17 @@ self.addEventListener('fetch', (event) => {
   }
 
   if (request.method !== 'GET') return;
+
+  // Never cache Vite dev server source modules or HMR endpoints (prevents stale module export errors)
+  if (
+    url.pathname.startsWith('/src/') ||
+    url.pathname.startsWith('/@') ||
+    url.pathname.startsWith('/node_modules/') ||
+    url.pathname.endsWith('.ts') ||
+    url.pathname.endsWith('.tsx')
+  ) {
+    return;
+  }
 
   // Network-first for navigations so deployments update immediately, cache fallback when offline
   if (request.mode === 'navigate') {
