@@ -264,17 +264,20 @@ function OfficeDeskWorkspace({
   // Unlock Web Audio context on first interaction & keep Notification permission in sync
   useEffect(() => {
     const syncPermission = () => {
-      if (document.visibilityState === 'visible') {
-        const latest = getDesktopNotificationPermission();
-        setNotificationPermission(latest);
-        if (latest !== 'denied') setBlockedHintDismissed(false);
-      }
+      const latest = getDesktopNotificationPermission();
+      setNotificationPermission(latest);
+      if (latest !== 'denied') setBlockedHintDismissed(false);
     };
-    document.addEventListener('visibilitychange', syncPermission);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') syncPermission();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('focus', syncPermission);
 
     if (!alertsEnabled) {
       return () => {
-        document.removeEventListener('visibilitychange', syncPermission);
+        document.removeEventListener('visibilitychange', handleVisibility);
+        window.removeEventListener('focus', syncPermission);
       };
     }
 
@@ -282,7 +285,8 @@ function OfficeDeskWorkspace({
     window.addEventListener('pointerdown', unlock, { passive: true, once: true });
     window.addEventListener('keydown', unlock, { passive: true, once: true });
     return () => {
-      document.removeEventListener('visibilitychange', syncPermission);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', syncPermission);
       window.removeEventListener('pointerdown', unlock);
       window.removeEventListener('keydown', unlock);
     };
@@ -432,6 +436,7 @@ function OfficeDeskWorkspace({
         if (
           alertsEnabledRef.current &&
           message.toPc === myPcRef.current &&
+          message.fromPc !== myPcRef.current &&
           !alertedIdsRef.current.has(message.id)
         ) {
           alertedIdsRef.current.add(message.id);
@@ -459,6 +464,7 @@ function OfficeDeskWorkspace({
   // Subscribe to Staff -> Office PC Cloud transfers
   useEffect(() => {
     setTransfersLoading(true);
+    const subscriptionStartedAtMs = Date.now();
     const transfersPath = `offices/${SHARED_OFFICE_ID}/transfers`;
     const transfersQuery = query(
       collection(db, 'offices', SHARED_OFFICE_ID, 'transfers'),
@@ -524,8 +530,13 @@ function OfficeDeskWorkspace({
             knownCloudIdsRef.current.add(id);
 
             const addedItem = byId.get(id);
+            if (!addedItem) continue;
+            // Skip historical messages that may slide into the limit(100) window after a deletion
+            const createdAtMs = addedItem.createdAt ? addedItem.createdAt.toMillis() : null;
+            if (createdAtMs !== null && createdAtMs < subscriptionStartedAtMs - 60_000) {
+              continue;
+            }
             if (
-              addedItem &&
               alertsEnabledRef.current &&
               matchesOfficePc(addedItem, myPcRef.current) &&
               !alertedIdsRef.current.has(id)
@@ -559,7 +570,12 @@ function OfficeDeskWorkspace({
         setCloudPcMessages(messages);
       },
       (addedIncoming) => {
-        if (alertsEnabledRef.current && !alertedIdsRef.current.has(addedIncoming.id)) {
+        if (
+          alertsEnabledRef.current &&
+          addedIncoming.toPc === myPcRef.current &&
+          addedIncoming.fromPc !== myPcRef.current &&
+          !alertedIdsRef.current.has(addedIncoming.id)
+        ) {
           alertedIdsRef.current.add(addedIncoming.id);
           notifyIncomingPcMessage(addedIncoming);
         }

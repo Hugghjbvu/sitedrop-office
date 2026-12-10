@@ -159,77 +159,112 @@ function truncateLine(text: string, maxLen = 110): string {
 
 function resolveNotificationIcon(senderAvatar: string | undefined, fallbackUrl: string): string {
   const avatar = (senderAvatar || '').trim();
-  if (avatar.startsWith('data:image/') || avatar.startsWith('https://')) {
+  // Windows Toast Notifications reject/drop data: URIs silently; only allow https:// or same-origin icon
+  if (avatar.startsWith('https://')) {
     return avatar;
   }
   return fallbackUrl;
 }
 
-export function showDesktopTransferNotification(
-  transfer: FileTransfer,
+function buildNotificationTitle(
+  senderName: string,
+  department: string,
   urgent: boolean
-): void {
-  if (typeof window === 'undefined' || !('Notification' in window)) return;
-  if (Notification.permission !== 'granted') return;
+): string {
+  const cleanName = senderName.trim();
+  const cleanDept = department.trim();
 
-  const senderName = transfer.senderName.trim();
-  const department = transfer.senderRole.trim();
+  if (urgent) {
+    return `URGENT · ${cleanName || cleanDept || 'Site Drop'}`;
+  }
 
-  // Clean WhatsApp-style Title: "<SenderName> · <Department>" or "URGENT · <SenderName>"
-  const title = urgent
-    ? `URGENT · ${senderName || department}`
-    : senderName
-      ? `${senderName} · ${department}`
-      : department;
+  if (cleanName) {
+    if (cleanDept && cleanDept !== 'Office PC' && cleanDept.toLowerCase() !== cleanName.toLowerCase()) {
+      return `${cleanName} (${cleanDept})`;
+    }
+    return cleanName;
+  }
 
-  // Clean 1-line Body summary without repeating "Note: Urgent"
-  const isText = isTextOnlyTransfer(transfer);
+  return cleanDept || 'Site Drop';
+}
+
+function buildNotificationBody(transfer: FileTransfer, urgent: boolean): string {
   const isVoice = isVoiceOnlyTransfer(transfer);
-  let body: string;
+  const isText = isTextOnlyTransfer(transfer);
 
   if (isVoice) {
     const durSec = transfer.voiceNoteDurationSec ?? 0;
-    const voiceLabel = durSec > 0 ? `Voice Note (${formatVoiceDuration(durSec)})` : 'Voice Note';
+    const voiceLabel = durSec > 0 ? `Voice note (${formatVoiceDuration(durSec)})` : 'Voice note';
     const notePreview = cleanNotificationNote(transfer.note, urgent);
-    body = notePreview ? truncateLine(`${voiceLabel} — ${notePreview}`) : voiceLabel;
-  } else if (isText) {
-    const textPreview =
-      cleanNotificationNote(transfer.note, urgent) || transfer.note.trim() || transfer.fileName;
-    body = truncateLine(textPreview);
-  } else {
-    body = truncateLine(`${transfer.taskTag} — ${transfer.fileName}`);
+    return notePreview ? truncateLine(`${voiceLabel} — ${notePreview}`) : voiceLabel;
   }
 
-  const defaultIconUrl = new URL('./icon-192.png', window.location.href).href;
-  const preferredIconUrl = resolveNotificationIcon(transfer.senderAvatar, defaultIconUrl);
+  if (isText) {
+    const textPreview =
+      cleanNotificationNote(transfer.note, urgent) ||
+      transfer.note.trim() ||
+      transfer.fileName;
+    return truncateLine(textPreview);
+  }
 
-  const buildOptions = (iconUrl: string): NotificationOptions & { renotify?: boolean } => ({
+  return truncateLine(transfer.fileName);
+}
+
+async function dispatchNativeNotification(
+  title: string,
+  body: string,
+  tag: string,
+  iconUrl: string,
+  defaultIconUrl: string,
+  urgent: boolean,
+  messageId: string
+): Promise<void> {
+  if (typeof window === 'undefined' || !('Notification' in window)) return;
+  if (Notification.permission !== 'granted') return;
+
+  const url = window.location.href;
+
+  const buildSwOptions = (icon: string): NotificationOptions & { renotify?: boolean } => ({
     body,
-    icon: iconUrl,
+    icon,
     badge: defaultIconUrl,
-    tag: transfer.id,
+    tag,
     renotify: true,
     requireInteraction: urgent,
     silent: false,
     data: {
-      transferId: transfer.id,
-      url: window.location.href,
+      transferId: messageId,
+      url,
     },
   });
 
-  const preferredOptions = buildOptions(preferredIconUrl);
-
-  const fallbackToWindowNotification = (opts: NotificationOptions = preferredOptions) => {
+  const fallbackToWindowNotification = (icon: string = iconUrl) => {
     try {
-      const notification = new Notification(title, opts);
+      const notification = new Notification(title, {
+        body,
+        icon,
+        tag,
+        requireInteraction: urgent,
+        silent: false,
+        data: {
+          transferId: messageId,
+          url,
+        },
+      });
       notification.onclick = () => {
         window.focus();
         notification.close();
       };
     } catch {
-      if (opts.icon !== defaultIconUrl) {
+      if (icon !== defaultIconUrl) {
         try {
-          const notification = new Notification(title, buildOptions(defaultIconUrl));
+          const notification = new Notification(title, {
+            body,
+            icon: defaultIconUrl,
+            tag,
+            requireInteraction: urgent,
+            silent: false,
+          });
           notification.onclick = () => {
             window.focus();
             notification.close();
@@ -241,44 +276,58 @@ export function showDesktopTransferNotification(
     }
   };
 
-  const showViaRegistration = (reg: ServiceWorkerRegistration) => {
-    if (typeof reg.showNotification !== 'function') {
-      fallbackToWindowNotification();
-      return;
-    }
-    return reg.showNotification(title, preferredOptions).catch(() => {
-      if (preferredIconUrl !== defaultIconUrl) {
-        return reg
-          .showNotification(title, buildOptions(defaultIconUrl))
-          .catch(() => fallbackToWindowNotification(buildOptions(defaultIconUrl)));
-      }
-      fallbackToWindowNotification();
-    });
-  };
-
   if ('serviceWorker' in navigator) {
-    if (navigator.serviceWorker.controller) {
-      void navigator.serviceWorker.ready
-        .then((reg) => showViaRegistration(reg))
-        .catch(() => fallbackToWindowNotification());
-      return;
-    }
+    try {
+      let reg: ServiceWorkerRegistration | undefined;
+      if (typeof navigator.serviceWorker.getRegistration === 'function') {
+        reg = await navigator.serviceWorker.getRegistration();
+      }
+      if (!reg && navigator.serviceWorker.controller) {
+        reg = await navigator.serviceWorker.ready;
+      }
 
-    if (typeof navigator.serviceWorker.getRegistration === 'function') {
-      void navigator.serviceWorker
-        .getRegistration()
-        .then((reg) => {
-          if (reg && reg.active && typeof reg.showNotification === 'function') {
-            return navigator.serviceWorker.ready.then((readyReg) => showViaRegistration(readyReg));
+      if (reg && reg.active && typeof reg.showNotification === 'function') {
+        try {
+          await reg.showNotification(title, buildSwOptions(iconUrl));
+          return;
+        } catch {
+          if (iconUrl !== defaultIconUrl) {
+            await reg.showNotification(title, buildSwOptions(defaultIconUrl));
+            return;
           }
-          fallbackToWindowNotification();
-        })
-        .catch(() => fallbackToWindowNotification());
-      return;
+        }
+      }
+    } catch {
+      // Fall through to window Notification API
     }
   }
 
   fallbackToWindowNotification();
+}
+
+export function showDesktopTransferNotification(
+  transfer: FileTransfer,
+  urgent: boolean
+): void {
+  if (typeof window === 'undefined' || !('Notification' in window)) return;
+  if (Notification.permission !== 'granted') return;
+
+  const title = buildNotificationTitle(transfer.senderName, transfer.senderRole, urgent);
+  const body = buildNotificationBody(transfer, urgent);
+  const tag = `sitedrop-${transfer.id}`;
+
+  const defaultIconUrl = new URL('./icon-192.png', window.location.href).href;
+  const preferredIconUrl = resolveNotificationIcon(transfer.senderAvatar, defaultIconUrl);
+
+  void dispatchNativeNotification(
+    title,
+    body,
+    tag,
+    preferredIconUrl,
+    defaultIconUrl,
+    urgent,
+    transfer.id
+  );
 }
 
 export function notifyIncomingTransfer(transfer: FileTransfer): void {

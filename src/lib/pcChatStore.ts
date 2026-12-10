@@ -184,6 +184,7 @@ export function subscribePcDirectMessages(
 
   let initialized = false;
   const knownIds = new Set<string>();
+  const subscriptionStartedAtMs = Date.now();
 
   return onSnapshot(
     messagesQuery,
@@ -238,7 +239,13 @@ export function subscribePcDirectMessages(
           knownIds.add(id);
 
           const added = byId.get(id);
-          if (added && added.toPc === myPc && onIncomingAdded) {
+          if (!added) continue;
+          // Ignore messages sent by this same PC or historical messages sliding into the query window
+          if (added.fromPc === myPc || added.toPc !== myPc) continue;
+          const createdAtMs = added.createdAt ? added.createdAt.toMillis() : null;
+          if (createdAtMs !== null && createdAtMs < subscriptionStartedAtMs - 60_000) continue;
+
+          if (onIncomingAdded) {
             onIncomingAdded(added);
           }
         }
