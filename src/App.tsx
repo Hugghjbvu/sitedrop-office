@@ -33,6 +33,7 @@ import {
 import { subscribeStaffProfiles } from './lib/staffProfilesStore';
 import { db, handleFirestoreError, OperationType } from './lib/firebase';
 import { getFriendlyErrorMessage } from './lib/friendlyErrors';
+import { removeHiddenMessageIdsLocally } from './lib/localHiddenStore';
 import { loadLocalPcWifiMessages } from './lib/localPcWifiStore';
 import {
   loadLocalWifiTransfers,
@@ -1530,6 +1531,13 @@ function OfficeDeskWorkspace({
       }
       if (returnIds.size > 0) {
         setOfficeReturns((prev) => prev.filter((item) => !returnIds.has(item.id)));
+      }
+      const hiddenKeysToRemove = [
+        ...transferIdList.map((id) => `tr_${id}`),
+        ...Array.from(returnIds).map((id) => `ret_${id}`),
+      ];
+      if (hiddenKeysToRemove.length > 0) {
+        removeHiddenMessageIdsLocally(hiddenKeysToRemove);
       }
 
       try {

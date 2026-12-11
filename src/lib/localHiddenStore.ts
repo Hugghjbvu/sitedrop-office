@@ -37,3 +37,26 @@ export function hideMessageIdsLocally(ids: string[]): Set<string> {
   }
   return new Set(trimmed);
 }
+
+export function removeHiddenMessageIdsLocally(ids: readonly string[]): Set<string> {
+  const existing = loadHiddenMessageIds();
+  let changed = false;
+  for (const id of ids) {
+    if (existing.delete(id)) {
+      changed = true;
+    }
+  }
+  if (!changed) return existing;
+
+  const list = Array.from(existing);
+  try {
+    if (list.length === 0) {
+      localStorage.removeItem(STORAGE_KEY);
+    } else {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return existing;
+}

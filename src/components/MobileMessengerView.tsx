@@ -725,17 +725,15 @@ export function MobileMessengerView({
     for (const ret of officeReturns) {
       const retKey = `ret_${ret.id}`;
       if (hiddenIds.has(retKey)) continue;
-      // Hide old broadcast ("To All") messages sent before this fresh install first opened
-      if ((ret.recipientRole || '').trim().toLowerCase() === 'all') {
-        const retCreatedMs = ret.createdAt ? ret.createdAt.toMillis() : null;
-        if (retCreatedMs !== null && retCreatedMs < firstJoinedAt) {
-          continue;
-        }
+      // Strictly ignore ALL incoming Office-to-Mobile replies/messages older than sitedrop_first_joined_at (or without a timestamp)
+      const retCreatedMs = ret.createdAt ? ret.createdAt.toMillis() : null;
+      if (retCreatedMs === null || retCreatedMs < firstJoinedAt) {
+        continue;
       }
       entries.push({
         kind: 'incoming',
         id: retKey,
-        createdAtMs: ret.createdAt ? ret.createdAt.toMillis() : Date.now(),
+        createdAtMs: retCreatedMs,
         item: ret,
       });
     }

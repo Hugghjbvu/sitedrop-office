@@ -945,21 +945,25 @@ export async function permanentlyDeleteStaffMessages(params: {
     }
   }
 
-  if (params.clearScope?.maybeTruncatedReturns) {
+  if (params.clearScope) {
     try {
-      const olderReturnsSnap = await getDocs(
+      const allReturnsSnap = await getDocs(
         query(
           collection(db, 'offices', SHARED_OFFICE_ID, 'officeReturns'),
           where('officeId', '==', SHARED_OFFICE_ID),
           limit(200)
         )
       );
-      for (const docSnap of olderReturnsSnap.docs) {
+      for (const docSnap of allReturnsSnap.docs) {
         if (returnsById.has(docSnap.id)) continue;
         const data = docSnap.data();
+        const rawRole =
+          typeof data.recipientRole === 'string' ? data.recipientRole.trim().toLowerCase() : '';
         const recipientRole = sanitizeRecipientRole(data.recipientRole);
+        const isLegacyBroadcast = rawRole === 'all';
         if (
           params.clearScope.threadKey !== 'ALL' &&
+          !isLegacyBroadcast &&
           (!params.clearScope.senderRole || recipientRole !== params.clearScope.senderRole)
         ) {
           continue;
