@@ -69,6 +69,7 @@ import {
   hasSharedQueryParam,
 } from '../lib/shareTarget';
 import {
+  discoverLanPcs,
   findMatchingLanPcs,
   isAndroidNativeApp,
   uploadFileToLanPc,
@@ -282,6 +283,9 @@ export function MobileMessengerView({
   const [wifiStatus, setWifiStatus] = useState<WifiLinkStatus>(() =>
     getInitialDisplayWifiStatus()
   );
+  const [discoveredLanPcs, setDiscoveredLanPcs] = useState<DiscoveredLanPc[]>(() =>
+    isAndroidNativeApp() && !isDirectWifiBlockedByNetwork() ? discoverLanPcs() : []
+  );
 
   // Chat history state (local sent items + live Firestore status receipts + local-only hidden IDs)
   const [localSentItems, setLocalSentItems] = useState<LocalSentItem[]>(() =>
@@ -411,6 +415,43 @@ export function MobileMessengerView({
   useEffect(() => {
     preconnectorRef.current?.syncTargetPeers(matchingPeers, presenceLoaded);
   }, [matchingPeers, presenceLoaded]);
+
+  // Background Fast LAN PC discovery on Android APK when on Wi-Fi so the top PC pill
+  // turns green ("Direct Wi-Fi") immediately as soon as the Office PC desktop app is detected
+  useEffect(() => {
+    if (!isAndroidNativeApp() || isCellularOrOffline) {
+      setDiscoveredLanPcs([]);
+      return;
+    }
+
+    const refreshLanPcs = () => {
+      if (document.visibilityState === 'hidden') return;
+      setDiscoveredLanPcs(discoverLanPcs());
+    };
+
+    refreshLanPcs();
+    const intervalId = window.setInterval(refreshLanPcs, 3_000);
+    document.addEventListener('visibilitychange', refreshLanPcs);
+    window.addEventListener('focus', refreshLanPcs);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', refreshLanPcs);
+      window.removeEventListener('focus', refreshLanPcs);
+    };
+  }, [isCellularOrOffline]);
+
+  const hasMatchingLanPc = useCallback(
+    (pc: TargetPc): boolean => {
+      if (isCellularOrOffline || discoveredLanPcs.length === 0) return false;
+      if (pc === 'All PCs') return true;
+      const normalized = pc.trim().toLowerCase();
+      return discoveredLanPcs.some((item) => item.pcName.trim().toLowerCase() === normalized);
+    },
+    [discoveredLanPcs, isCellularOrOffline]
+  );
+
+  const isDirectWifiConnected = wifiStatus === 'connected' || hasMatchingLanPc(targetPc);
 
   // Subscribe to this device's live sent status & PC replies
   useEffect(() => {
@@ -959,6 +1000,16 @@ export function MobileMessengerView({
         );
       }
 
+      // Enforce 50 MB limit ONLY when actually falling back to Cloud (Supabase Storage)
+      if (!wifiChannelOpen) {
+        const oversizedForCloud = queue.find(
+          (item) => item.file.size > BLUEPRINT_LIMITS.CLOUD_FILE_SIZE_MAX_BYTES
+        );
+        if (oversizedForCloud) {
+          throw new Error('Files over 50 MB require Office Wi-Fi with the PC app open.');
+        }
+      }
+
       const useParallelCloud = total > 1 && !wifiChannelOpen;
 
       if (useParallelCloud) {
@@ -1416,8 +1467,9 @@ export function MobileMessengerView({
             {targetPcOptions.map((pc) => {
               const active = targetPc === pc;
               const isDirectWifi = active
-                ? wifiStatus === 'connected'
-                : !isCellularOrOffline && filterMatchingPeers(onlinePeers, pc).length > 0;
+                ? isDirectWifiConnected
+                : !isCellularOrOffline &&
+                  (filterMatchingPeers(onlinePeers, pc).length > 0 || hasMatchingLanPc(pc));
               return (
                 <button
                   key={pc}
@@ -1475,7 +1527,7 @@ export function MobileMessengerView({
                 Drop files to send to {targetPc}
               </p>
               <p className="text-xs text-slate-500">
-                Photos, PDF, Excel, Word, PowerPoint (up to 50 MB)
+                Photos, videos, PDF, Office docs, CAD, and archives
               </p>
             </div>
           </div>
@@ -1489,7 +1541,7 @@ export function MobileMessengerView({
               <span
                 aria-hidden="true"
                 className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-white ${
-                  wifiStatus === 'connected' ? 'bg-emerald-500' : 'bg-sky-500'
+                  isDirectWifiConnected ? 'bg-emerald-500' : 'bg-sky-500'
                 }`}
               />
             </div>
@@ -1498,7 +1550,7 @@ export function MobileMessengerView({
                 {targetPc}
               </h1>
               <p className="text-xs text-slate-500 truncate mt-0.5">
-                {wifiStatus === 'connected' ? 'Direct Wi-Fi' : 'Cloud'}
+                {isDirectWifiConnected ? 'Direct Wi-Fi' : 'Cloud'}
               </p>
             </div>
           </div>
@@ -1546,15 +1598,15 @@ export function MobileMessengerView({
               onClick={() => setPcMenuOpen((v) => !v)}
               aria-expanded={pcMenuOpen}
               aria-label={`Target PC: ${targetPc} (${
-                wifiStatus === 'connected' ? 'Direct Wi-Fi' : 'Cloud'
+                isDirectWifiConnected ? 'Direct Wi-Fi' : 'Cloud'
               })`}
-              title={wifiStatus === 'connected' ? 'Direct Wi-Fi Connected' : 'Cloud Mode'}
+              title={isDirectWifiConnected ? 'Direct Wi-Fi Connected' : 'Cloud Mode'}
               className="h-9 px-3 rounded-full bg-slate-100 hover:bg-slate-200/80 active:bg-slate-200 border border-slate-200/90 transition-all duration-150 active:scale-95 inline-flex items-center gap-1.5 cursor-pointer"
             >
               <span
                 aria-hidden="true"
                 className={`w-2 h-2 rounded-full shrink-0 ${
-                  wifiStatus === 'connected' ? 'bg-emerald-500' : 'bg-sky-500'
+                  isDirectWifiConnected ? 'bg-emerald-500' : 'bg-sky-500'
                 }`}
               />
               <span className="text-[13px] font-semibold text-slate-800 leading-none whitespace-nowrap">
@@ -1576,16 +1628,16 @@ export function MobileMessengerView({
                   <span className="text-[11px] font-semibold text-slate-400">Send To PC</span>
                   <span
                     className={`inline-flex items-center gap-1 text-[11px] font-semibold ${
-                      wifiStatus === 'connected' ? 'text-emerald-600' : 'text-sky-600'
+                      isDirectWifiConnected ? 'text-emerald-600' : 'text-sky-600'
                     }`}
                   >
                     <span
                       aria-hidden="true"
                       className={`w-1.5 h-1.5 rounded-full ${
-                        wifiStatus === 'connected' ? 'bg-emerald-500' : 'bg-sky-500'
+                        isDirectWifiConnected ? 'bg-emerald-500' : 'bg-sky-500'
                       }`}
                     />
-                    {wifiStatus === 'connected' ? 'Direct Wi-Fi' : 'Cloud'}
+                    {isDirectWifiConnected ? 'Direct Wi-Fi' : 'Cloud'}
                   </span>
                 </div>
                 {targetPcOptions.map((pc) => {

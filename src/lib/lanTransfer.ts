@@ -80,6 +80,8 @@ export function findMatchingLanPcs(targetPc: TargetPc): DiscoveredLanPc[] {
   return discovered.filter((pc) => pc.pcName.trim().toLowerCase() === normalizedTarget);
 }
 
+export const LAN_MAX_FILE_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB
+
 export function uploadFileToLanPc(
   pcUrl: string,
   file: File,
@@ -90,6 +92,11 @@ export function uploadFileToLanPc(
     const baseUrl = pcUrl.trim().replace(/\/+$/, '');
     if (!isValidLanHttpUrl(baseUrl)) {
       reject(new Error('Invalid LAN PC address.'));
+      return;
+    }
+
+    if (file.size > LAN_MAX_FILE_BYTES) {
+      reject(new Error('File exceeds the 10 GB local Wi-Fi transfer limit.'));
       return;
     }
 
@@ -107,6 +114,7 @@ export function uploadFileToLanPc(
     const endpoint = `${baseUrl}/upload?${params.toString()}`;
     const xhr = new XMLHttpRequest();
     xhr.open('POST', endpoint, true);
+    xhr.timeout = 0; // Unlimited duration for multi-GB videos/archives over local Wi-Fi
 
     try {
       xhr.setRequestHeader('Content-Type', meta.mimeType || 'application/octet-stream');

@@ -152,6 +152,12 @@ export function getFriendlyErrorMessage(error: unknown): string {
   }
 
   // 5. File size > 50 MB / Payload too large
+  if (combined.includes('require office wi-fi with the pc app open')) {
+    return 'Files over 50 MB require Office Wi-Fi with the PC app open.';
+  }
+  if (combined.includes('10 gb')) {
+    return 'File exceeds the 10 GB local Wi-Fi transfer limit.';
+  }
   if (
     combined.includes('payload too large') ||
     combined.includes('entity too large') ||
@@ -164,7 +170,7 @@ export function getFriendlyErrorMessage(error: unknown): string {
     combined.includes('50 mb') ||
     combined.includes('50mb')
   ) {
-    return 'File is too large. Maximum limit is 50 MB.';
+    return 'Files over 50 MB require Office Wi-Fi with the PC app open.';
   }
 
   // 6. Login / Auth credential errors

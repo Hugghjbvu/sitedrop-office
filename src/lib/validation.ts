@@ -1,13 +1,8 @@
 import { BLUEPRINT_LIMITS, type TargetPc, type TransferMode } from '../types';
 
 export const ACCEPTED_FILE_EXTENSIONS = [
+  // Documents & Text
   'pdf',
-  'jpg',
-  'jpeg',
-  'png',
-  'webp',
-  'gif',
-  'heic',
   'xls',
   'xlsx',
   'csv',
@@ -15,16 +10,66 @@ export const ACCEPTED_FILE_EXTENSIONS = [
   'docx',
   'ppt',
   'pptx',
+  'txt',
+  'rtf',
+  'odt',
+  'ods',
+  'odp',
+  // Images
+  'jpg',
+  'jpeg',
+  'png',
+  'webp',
+  'gif',
+  'heic',
+  'heif',
+  'bmp',
+  'svg',
+  'tif',
+  'tiff',
+  // Videos
+  'mp4',
+  'mov',
+  'mkv',
+  'avi',
+  'webm',
+  '3gp',
+  'm4v',
+  'wmv',
+  'flv',
+  'mpeg',
+  'mpg',
+  // Archives
+  'zip',
+  'rar',
+  '7z',
+  'tar',
+  'gz',
+  // CAD & Construction Drawings
+  'dwg',
+  'dxf',
+  'dgn',
+  'rvt',
+  'skp',
+  'ifc',
+  'step',
+  'stp',
+  'iges',
+  'igs',
+  'stl',
+  'obj',
+  // Audio
+  'mp3',
+  'wav',
+  'm4a',
+  'ogg',
+  'aac',
+  'flac',
 ] as const;
 
 export const EXT_TO_SAFE_MIME: Record<string, string> = {
+  // Documents & Text
   pdf: 'application/pdf',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  png: 'image/png',
-  webp: 'image/webp',
-  gif: 'image/gif',
-  heic: 'image/heic',
   xls: 'application/vnd.ms-excel',
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   csv: 'text/csv',
@@ -33,17 +78,68 @@ export const EXT_TO_SAFE_MIME: Record<string, string> = {
   ppt: 'application/vnd.ms-powerpoint',
   pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   txt: 'text/plain',
-  webm: 'audio/webm',
+  rtf: 'application/rtf',
+  odt: 'application/vnd.oasis.opendocument.text',
+  ods: 'application/vnd.oasis.opendocument.spreadsheet',
+  odp: 'application/vnd.oasis.opendocument.presentation',
+  // Images
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  heic: 'image/heic',
+  heif: 'image/heif',
+  bmp: 'image/bmp',
+  svg: 'image/svg+xml',
+  tif: 'image/tiff',
+  tiff: 'image/tiff',
+  // Videos
+  mp4: 'video/mp4',
+  mov: 'video/quicktime',
+  mkv: 'video/x-matroska',
+  avi: 'video/x-msvideo',
+  webm: 'video/webm',
+  '3gp': 'video/3gpp',
+  m4v: 'video/x-m4v',
+  wmv: 'video/x-ms-wmv',
+  flv: 'video/x-flv',
+  mpeg: 'video/mpeg',
+  mpg: 'video/mpeg',
+  // Archives
+  zip: 'application/zip',
+  rar: 'application/vnd.rar',
+  '7z': 'application/x-7z-compressed',
+  tar: 'application/x-tar',
+  gz: 'application/gzip',
+  // CAD
+  dwg: 'image/vnd.dwg',
+  dxf: 'image/vnd.dxf',
+  dgn: 'application/octet-stream',
+  rvt: 'application/octet-stream',
+  skp: 'application/octet-stream',
+  ifc: 'application/octet-stream',
+  step: 'application/step',
+  stp: 'application/step',
+  iges: 'model/iges',
+  igs: 'model/iges',
+  stl: 'model/stl',
+  obj: 'model/obj',
+  // Audio
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
   m4a: 'audio/mp4',
   ogg: 'audio/ogg',
+  aac: 'audio/aac',
+  flac: 'audio/flac',
 };
 
-export const DOCUMENT_INPUT_ACCEPT =
-  '.pdf,.xls,.xlsx,.csv,.doc,.docx,.ppt,.pptx,application/pdf,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation';
+export const DOCUMENT_INPUT_ACCEPT = '*/*';
 
-export const IMAGE_INPUT_ACCEPT = 'image/*,.jpg,.jpeg,.png,.webp,.gif,.heic';
+export const IMAGE_INPUT_ACCEPT =
+  'image/*,video/*,.jpg,.jpeg,.png,.webp,.gif,.heic,.mp4,.mov,.mkv,.avi,.webm,.3gp';
 
-export const FILE_INPUT_ACCEPT = `${DOCUMENT_INPUT_ACCEPT},${IMAGE_INPUT_ACCEPT}`;
+export const FILE_INPUT_ACCEPT = '*/*';
 
 export function isValidId(value: string): boolean {
   return (
@@ -149,19 +245,34 @@ export function validateSelectedFile(
   if (!file || file.size < 1) {
     return 'Selected file is empty.';
   }
-  if (!options?.allowLargeLan && file.size > BLUEPRINT_LIMITS.WIFI_FILE_SIZE_MAX_BYTES) {
-    return 'File is larger than 100 MB. Maximum size is 100 MB on Direct Wi-Fi (50 MB via Cloud).';
+
+  // Android APK on Office Wi-Fi: allow ANY file type and size up to 10 GB over Fast LAN
+  if (options?.allowLargeLan) {
+    if (file.size > BLUEPRINT_LIMITS.LAN_FILE_SIZE_MAX_BYTES) {
+      return 'File exceeds the 10 GB local Wi-Fi transfer limit.';
+    }
+    return null;
   }
+
+  if (file.size > BLUEPRINT_LIMITS.WIFI_FILE_SIZE_MAX_BYTES) {
+    return 'Files over 50 MB require Office Wi-Fi with the PC app open.';
+  }
+
+  const mime = (file.type || '').toLowerCase();
+  if (mime.startsWith('video/') || mime.startsWith('image/')) {
+    return null;
+  }
+
   const ext = extractSafeExtension(file.name);
   if (!ACCEPTED_FILE_EXTENSIONS.includes(ext as (typeof ACCEPTED_FILE_EXTENSIONS)[number])) {
-    return 'Supported files: PDF, Images (JPG/PNG/WebP/HEIC), Excel, Word, and PowerPoint (PPT/PPTX).';
+    return 'Unsupported file type. Supported: Photos, Videos, PDF, Office docs, CAD, and ZIP/RAR archives.';
   }
   return null;
 }
 
 export function validateCloudFileSize(file: File): string | null {
   if (file.size > BLUEPRINT_LIMITS.CLOUD_FILE_SIZE_MAX_BYTES) {
-    return 'Target PC is not reachable on Direct Wi-Fi. Files over 50 MB require Direct Wi-Fi (max 50 MB via Cloud).';
+    return 'Files over 50 MB require Office Wi-Fi with the PC app open.';
   }
   return null;
 }
@@ -184,20 +295,51 @@ export function generateTransferDocId(): string {
 export function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 export function getFileCategory(
-  ext: string
-): 'PDF' | 'Image' | 'Excel' | 'Word' | 'PowerPoint' | 'Text' | 'Voice' {
+  ext: string,
+  mimeType?: string
+):
+  | 'PDF'
+  | 'Image'
+  | 'Video'
+  | 'Excel'
+  | 'Word'
+  | 'PowerPoint'
+  | 'Archive'
+  | 'CAD'
+  | 'Text'
+  | 'Voice'
+  | 'File' {
   const lower = ext.toLowerCase();
+  const mime = (mimeType || '').toLowerCase();
+  if (mime.startsWith('video/')) return 'Video';
+  if (
+    ['mp4', 'mov', 'mkv', 'avi', '3gp', 'm4v', 'wmv', 'flv', 'mpeg', 'mpg'].includes(lower)
+  ) {
+    return 'Video';
+  }
   if (lower === 'txt') return 'Text';
-  if (['webm', 'm4a', 'ogg', 'mp3', 'wav'].includes(lower)) return 'Voice';
+  if (['webm', 'm4a', 'ogg', 'mp3', 'wav', 'aac', 'flac'].includes(lower)) return 'Voice';
   if (lower === 'pdf') return 'PDF';
-  if (['jpg', 'jpeg', 'png', 'webp', 'gif', 'heic'].includes(lower)) return 'Image';
-  if (['xls', 'xlsx', 'csv'].includes(lower)) return 'Excel';
-  if (['ppt', 'pptx'].includes(lower)) return 'PowerPoint';
-  return 'Word';
+  if (['jpg', 'jpeg', 'png', 'webp', 'gif', 'heic', 'heif', 'bmp', 'svg', 'tif', 'tiff'].includes(lower)) {
+    return 'Image';
+  }
+  if (['xls', 'xlsx', 'csv', 'ods'].includes(lower)) return 'Excel';
+  if (['ppt', 'pptx', 'odp'].includes(lower)) return 'PowerPoint';
+  if (['doc', 'docx', 'rtf', 'odt'].includes(lower)) return 'Word';
+  if (['zip', 'rar', '7z', 'tar', 'gz'].includes(lower)) return 'Archive';
+  if (
+    ['dwg', 'dxf', 'dgn', 'rvt', 'skp', 'ifc', 'step', 'stp', 'iges', 'igs', 'stl', 'obj'].includes(
+      lower
+    )
+  ) {
+    return 'CAD';
+  }
+  return 'File';
 }
 
 export function isTextOnlyTransfer(transfer: { fileExt: string; mimeType?: string }): boolean {
@@ -205,11 +347,10 @@ export function isTextOnlyTransfer(transfer: { fileExt: string; mimeType?: strin
 }
 
 export function isVoiceOnlyTransfer(transfer: { fileExt: string; mimeType?: string }): boolean {
+  const mime = (transfer.mimeType || '').toLowerCase();
+  if (mime.startsWith('video/')) return false;
   const ext = transfer.fileExt.toLowerCase();
-  return (
-    ['webm', 'm4a', 'ogg'].includes(ext) ||
-    Boolean(transfer.mimeType && transfer.mimeType.toLowerCase().startsWith('audio/'))
-  );
+  return ['webm', 'm4a', 'ogg'].includes(ext) || mime.startsWith('audio/');
 }
 
 export function isPreviewableInBrowser(ext: string): boolean {

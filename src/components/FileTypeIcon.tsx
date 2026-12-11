@@ -1,7 +1,11 @@
 import {
+  File,
+  FileArchive,
   FileSpreadsheet,
   FileText,
+  Film,
   Image as ImageIcon,
+  Layers,
   MessageSquareText,
   Mic,
   Presentation,
@@ -25,6 +29,17 @@ export function FileTypeIcon({ ext, size = 'md' }: FileTypeIconProps) {
         className={`${boxClass} bg-rose-50 border border-rose-200/80 text-rose-700 flex items-center justify-center shrink-0`}
       >
         <Mic className={iconClass} />
+      </div>
+    );
+  }
+
+  if (category === 'Video') {
+    return (
+      <div
+        aria-hidden="true"
+        className={`${boxClass} bg-purple-50 border border-purple-200/80 text-purple-700 flex items-center justify-center shrink-0`}
+      >
+        <Film className={iconClass} />
       </div>
     );
   }
@@ -84,12 +99,45 @@ export function FileTypeIcon({ ext, size = 'md' }: FileTypeIconProps) {
     );
   }
 
+  if (category === 'Archive') {
+    return (
+      <div
+        aria-hidden="true"
+        className={`${boxClass} bg-indigo-50 border border-indigo-200/80 text-indigo-700 flex items-center justify-center shrink-0`}
+      >
+        <FileArchive className={iconClass} />
+      </div>
+    );
+  }
+
+  if (category === 'CAD') {
+    return (
+      <div
+        aria-hidden="true"
+        className={`${boxClass} bg-teal-50 border border-teal-200/80 text-teal-700 flex items-center justify-center shrink-0`}
+      >
+        <Layers className={iconClass} />
+      </div>
+    );
+  }
+
+  if (category === 'Word') {
+    return (
+      <div
+        aria-hidden="true"
+        className={`${boxClass} bg-blue-50 border border-blue-200/80 text-blue-700 flex items-center justify-center shrink-0`}
+      >
+        <FileText className={iconClass} />
+      </div>
+    );
+  }
+
   return (
     <div
       aria-hidden="true"
-      className={`${boxClass} bg-blue-50 border border-blue-200/80 text-blue-700 flex items-center justify-center shrink-0`}
+      className={`${boxClass} bg-slate-100 border border-slate-200 text-slate-700 flex items-center justify-center shrink-0`}
     >
-      <FileText className={iconClass} />
+      <File className={iconClass} />
     </div>
   );
 }
