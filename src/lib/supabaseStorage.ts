@@ -207,46 +207,156 @@ export async function fetchFileBlobFromUrl(fileUrl: string, fallbackMimeType: st
   return blob;
 }
 
+const PUBLIC_FILES_MARKER_DEFAULT = '/storage/v1/object/public/files/';
+const SUPABASE_REMOVE_BATCH_SIZE = 100;
+
+/**
+ * Protects staff profile avatars stored under "avatars/" in Supabase bucket "files"
+ * so deleting chat messages or clearing a conversation never removes profile photos.
+ */
+export function isProtectedAvatarStoragePath(storagePath: string): boolean {
+  const normalized = storagePath.trim().replace(/^\/+/, '').toLowerCase();
+  return normalized === 'avatars' || normalized.startsWith('avatars/');
+}
+
+/**
+ * Extracts the relative storage path inside bucket "files" from a Supabase Cloud public URL
+ * containing "/storage/v1/object/public/files/" (or the configured bucket).
+ * Always returns undefined for non-Supabase URLs (e.g., Fast LAN URLs) and for anything under "avatars/".
+ */
+export function extractSupabaseStoragePathFromUrl(fileUrl: unknown): string | undefined {
+  if (typeof fileUrl !== 'string') return undefined;
+  const trimmed = fileUrl.trim();
+  if (!trimmed) return undefined;
+
+  const bucketMarker = `/storage/v1/object/public/${SUPABASE_STORAGE_BUCKET}/`;
+  const markers =
+    bucketMarker === PUBLIC_FILES_MARKER_DEFAULT
+      ? [bucketMarker]
+      : [bucketMarker, PUBLIC_FILES_MARKER_DEFAULT];
+
+  let rawRelative = '';
+  for (const marker of markers) {
+    const idx = trimmed.indexOf(marker);
+    if (idx !== -1) {
+      rawRelative = trimmed.slice(idx + marker.length);
+      break;
+    }
+  }
+  if (!rawRelative) return undefined;
+
+  // Strip query string and hash fragment if present
+  const withoutQuery = rawRelative.split(/[?#]/, 1)[0] || '';
+  if (!withoutQuery) return undefined;
+
+  // Safely URI-decode each path segment
+  const decodedSegments: string[] = [];
+  for (const seg of withoutQuery.split('/')) {
+    if (!seg) continue;
+    try {
+      decodedSegments.push(decodeURIComponent(seg));
+    } catch {
+      decodedSegments.push(seg);
+    }
+  }
+
+  const clean = sanitizeStoragePath(decodedSegments.join('/'));
+  if (!clean || isProtectedAvatarStoragePath(clean)) return undefined;
+  return clean;
+}
+
+/**
+ * Collects unique, non-avatar relative Supabase storage paths from a list of messages/transfers.
+ * Extracts paths from Supabase public file URLs first, falling back to stored `storagePath` metadata.
+ */
+export function collectDeletableSupabasePaths(
+  items: ReadonlyArray<{ fileUrl?: string | null; storagePath?: string | null }>
+): string[] {
+  const uniquePaths = new Set<string>();
+  for (const item of items) {
+    const fromUrl = extractSupabaseStoragePathFromUrl(item.fileUrl);
+    if (fromUrl) {
+      uniquePaths.add(fromUrl);
+      continue;
+    }
+    const fallback = sanitizeStoragePath(item.storagePath);
+    if (fallback && !isProtectedAvatarStoragePath(fallback)) {
+      uniquePaths.add(fallback);
+    }
+  }
+  return Array.from(uniquePaths);
+}
+
+/**
+ * Removes one or more objects from Supabase Storage bucket "files" using the Storage REST API
+ * (`DELETE /storage/v1/object/files` with `{ prefixes }`, identical to `supabase.storage.from("files").remove(paths)`).
+ * Strictly skips any path under "avatars/". Best-effort so Firestore cleanup always completes.
+ */
+export async function deleteFilesFromSupabaseStorage(
+  rawPaths: readonly string[]
+): Promise<void> {
+  const uniqueCleanPaths = new Set<string>();
+  for (const raw of rawPaths) {
+    const clean = sanitizeStoragePath(raw);
+    if (clean && !isProtectedAvatarStoragePath(clean)) {
+      uniqueCleanPaths.add(clean);
+    }
+  }
+  const cleanPaths = Array.from(uniqueCleanPaths);
+  if (cleanPaths.length === 0) return;
+
+  const baseHeaders: Record<string, string> = {
+    apikey: SUPABASE_KEY,
+  };
+  if (isLegacyJwtKey(SUPABASE_KEY)) {
+    baseHeaders.Authorization = `Bearer ${SUPABASE_KEY}`;
+  }
+
+  const bulkHeaders: Record<string, string> = {
+    ...baseHeaders,
+    'Content-Type': 'application/json',
+  };
+
+  for (let i = 0; i < cleanPaths.length; i += SUPABASE_REMOVE_BATCH_SIZE) {
+    const batch = cleanPaths.slice(i, i + SUPABASE_REMOVE_BATCH_SIZE);
+    try {
+      const res = await fetch(
+        `${SUPABASE_URL}/storage/v1/object/${SUPABASE_STORAGE_BUCKET}`,
+        {
+          method: 'DELETE',
+          headers: bulkHeaders,
+          body: JSON.stringify({ prefixes: batch }),
+        }
+      );
+      if (!res.ok) {
+        // Fallback to direct single-object DELETE endpoint if bulk prefixes delete is restricted
+        const concurrency = 5;
+        for (let j = 0; j < batch.length; j += concurrency) {
+          const slice = batch.slice(j, j + concurrency);
+          await Promise.allSettled(
+            slice.map((cleanPath) => {
+              const encoded = encodeStoragePath(cleanPath);
+              return fetch(
+                `${SUPABASE_URL}/storage/v1/object/${SUPABASE_STORAGE_BUCKET}/${encoded}`,
+                {
+                  method: 'DELETE',
+                  headers: baseHeaders,
+                }
+              );
+            })
+          );
+        }
+      }
+    } catch {
+      // Best-effort storage cleanup
+    }
+  }
+}
+
 /**
  * Removes a stored object from Supabase Storage bucket "files" when deleted from PC Inbox.
  * Best-effort so Firestore cleanup always succeeds even if the object was already deleted.
  */
 export async function deleteFileFromSupabaseStorage(storagePath: string): Promise<void> {
-  const cleanPath = sanitizeStoragePath(storagePath);
-  if (!cleanPath) return;
-
-  const headers: Record<string, string> = {
-    apikey: SUPABASE_KEY,
-    'Content-Type': 'application/json',
-  };
-  if (isLegacyJwtKey(SUPABASE_KEY)) {
-    headers.Authorization = `Bearer ${SUPABASE_KEY}`;
-  }
-
-  try {
-    const res = await fetch(
-      `${SUPABASE_URL}/storage/v1/object/${SUPABASE_STORAGE_BUCKET}`,
-      {
-        method: 'DELETE',
-        headers,
-        body: JSON.stringify({ prefixes: [cleanPath] }),
-      }
-    );
-    if (!res.ok) {
-      // Fallback to direct single-object DELETE endpoint if bulk prefixes delete is restricted
-      const encoded = encodeStoragePath(cleanPath);
-      await fetch(
-        `${SUPABASE_URL}/storage/v1/object/${SUPABASE_STORAGE_BUCKET}/${encoded}`,
-        {
-          method: 'DELETE',
-          headers: {
-            apikey: SUPABASE_KEY,
-            ...(isLegacyJwtKey(SUPABASE_KEY) ? { Authorization: `Bearer ${SUPABASE_KEY}` } : {}),
-          },
-        }
-      );
-    }
-  } catch {
-    // Best-effort storage cleanup
-  }
+  await deleteFilesFromSupabaseStorage([storagePath]);
 }

@@ -23,7 +23,7 @@ interface SendToMobileModalProps {
 }
 
 export function SendToMobileModal({ open, fromPc, onClose }: SendToMobileModalProps) {
-  const [recipientRole, setRecipientRole] = useState<OfficeReturnRecipient>('Staff');
+  const [recipientRole, setRecipientRole] = useState<OfficeReturnRecipient>('Office Staff');
   const [file, setFile] = useState<File | null>(null);
   const [note, setNote] = useState('');
   const [sending, setSending] = useState(false);

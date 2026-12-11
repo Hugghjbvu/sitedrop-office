@@ -2,12 +2,15 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDocs,
   limit,
   onSnapshot,
   query,
   serverTimestamp,
   setDoc,
   where,
+  writeBatch,
+  type DocumentReference,
 } from 'firebase/firestore';
 import {
   BLUEPRINT_LIMITS,
@@ -29,7 +32,9 @@ import { isDirectWifiBlockedByNetwork } from './networkMode';
 import { ensureSharedOffice } from './officeStore';
 import {
   buildStoragePath,
+  collectDeletableSupabasePaths,
   deleteFileFromSupabaseStorage,
+  deleteFilesFromSupabaseStorage,
   fetchFileBlobFromUrl,
   isValidStorageFileUrl,
   sanitizeStoragePath,
@@ -516,20 +521,145 @@ export async function downloadPcMessageBlob(msg: PcDirectMessage): Promise<Blob>
   throw new Error('File content is no longer available.');
 }
 
-export async function deletePcDirectMessage(msg: PcDirectMessage): Promise<void> {
-  if (msg.transferMode === 'wifi') {
-    await deleteLocalPcWifiMessage(msg.id);
-    return;
+const SAFE_PC_MSG_DOC_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+const PC_DELETE_BATCH_CHUNK_SIZE = 400;
+
+export interface ClearPcChatScope {
+  myPc: OfficePcName;
+  peerPc: OfficePcName;
+  maybeTruncated?: boolean;
+}
+
+/**
+ * Permanently deletes one or more PC-to-PC messages from Firestore (using deleteDoc / writeBatch
+ * in chunks of up to 400), removes associated Cloud files from Supabase Storage bucket "files"
+ * (skipping "avatars/"), and cleans browser IndexedDB for Direct Wi-Fi PC messages.
+ * Never touches files saved in the PC's local Auto-Save folder (D:\Site Drop).
+ */
+export async function permanentlyDeletePcMessages(
+  messages: readonly PcDirectMessage[],
+  clearScope?: ClearPcChatScope
+): Promise<void> {
+  const byId = new Map<string, PcDirectMessage>();
+  for (const msg of messages) {
+    if (msg?.id) byId.set(msg.id, msg);
   }
 
-  if (msg.storagePath) {
-    await deleteFileFromSupabaseStorage(msg.storagePath);
+  if (clearScope?.maybeTruncated) {
+    const targetPairKey = buildPcPairKey(clearScope.myPc, clearScope.peerPc);
+    try {
+      const snap = await getDocs(
+        query(
+          collection(db, 'offices', SHARED_OFFICE_ID, 'pcMessages'),
+          where('officeId', '==', SHARED_OFFICE_ID),
+          limit(500)
+        )
+      );
+      for (const docSnap of snap.docs) {
+        if (byId.has(docSnap.id)) continue;
+        const data = docSnap.data();
+        if (!isValidOfficePc(data.fromPc) || !isValidOfficePc(data.toPc)) continue;
+        const pairKey = String(data.pairKey || buildPcPairKey(data.fromPc, data.toPc));
+        if (pairKey !== targetPairKey) continue;
+        byId.set(docSnap.id, {
+          id: docSnap.id,
+          officeId: SHARED_OFFICE_ID,
+          pairKey,
+          fromPc: data.fromPc,
+          toPc: data.toPc,
+          fileName: String(data.fileName || 'File'),
+          fileExt: String(data.fileExt || 'bin'),
+          mimeType: String(data.mimeType || 'application/octet-stream'),
+          fileSize: typeof data.fileSize === 'number' ? data.fileSize : 1,
+          fileUrl: isValidStorageFileUrl(data.fileUrl) ? data.fileUrl : undefined,
+          storagePath: sanitizeStoragePath(data.storagePath),
+          note: String(data.note || ''),
+          transferMode: sanitizeTransferMode(data.transferMode),
+          createdAt: data.createdAt ?? null,
+          updatedAt: data.updatedAt ?? null,
+        });
+      }
+    } catch {
+      // Proceed with messages already loaded in memory
+    }
   }
 
-  const path = `offices/${SHARED_OFFICE_ID}/pcMessages/${msg.id}`;
+  const allMessages = Array.from(byId.values());
+  if (allMessages.length === 0) return;
+
+  const supabasePaths = collectDeletableSupabasePaths(allMessages);
+  const wifiDeletes: Promise<void>[] = [];
+  const refsToDelete: DocumentReference[] = [];
+
+  for (const msg of allMessages) {
+    if (msg.transferMode === 'wifi') {
+      wifiDeletes.push(deleteLocalPcWifiMessage(msg.id));
+      continue;
+    }
+    if (SAFE_PC_MSG_DOC_ID_RE.test(msg.id)) {
+      refsToDelete.push(doc(db, 'offices', SHARED_OFFICE_ID, 'pcMessages', msg.id));
+    }
+  }
+
+  const storagePromise =
+    supabasePaths.length > 0
+      ? deleteFilesFromSupabaseStorage(supabasePaths)
+      : Promise.resolve();
+  const wifiPromise =
+    wifiDeletes.length > 0 ? Promise.allSettled(wifiDeletes) : Promise.resolve();
+
   try {
-    await deleteDoc(doc(db, 'offices', SHARED_OFFICE_ID, 'pcMessages', msg.id));
+    if (refsToDelete.length === 1) {
+      try {
+        await deleteDoc(refsToDelete[0]);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, refsToDelete[0].path);
+      }
+    } else if (refsToDelete.length > 1) {
+      for (let i = 0; i < refsToDelete.length; i += PC_DELETE_BATCH_CHUNK_SIZE) {
+        const chunk = refsToDelete.slice(i, i + PC_DELETE_BATCH_CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const ref of chunk) {
+          batch.delete(ref);
+        }
+        try {
+          await batch.commit();
+        } catch (error) {
+          handleFirestoreError(
+            error,
+            OperationType.DELETE,
+            `offices/${SHARED_OFFICE_ID}/pcMessages`
+          );
+        }
+      }
+    }
+  } finally {
+    await Promise.allSettled([storagePromise, wifiPromise]);
+  }
+}
+
+export async function deletePcDirectMessage(msg: PcDirectMessage): Promise<void> {
+  await permanentlyDeletePcMessages([msg]);
+}
+
+/**
+ * Zero-storage relay cleanup for received PC-to-PC Cloud messages:
+ * called ONLY AFTER the recipient PC has saved the file to disk (if any) and persisted
+ * the message into its localStorage chat history.
+ */
+export async function relayDeleteDeliveredPcMessage(msg: PcDirectMessage): Promise<void> {
+  if (!msg?.id || !SAFE_PC_MSG_DOC_ID_RE.test(msg.id)) return;
+  if (msg.transferMode !== 'cloud') return;
+
+  const ref = doc(db, 'offices', SHARED_OFFICE_ID, 'pcMessages', msg.id);
+  try {
+    await deleteDoc(ref);
   } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
+    handleFirestoreError(error, OperationType.DELETE, ref.path);
+  }
+
+  const supabasePaths = collectDeletableSupabasePaths([msg]);
+  if (supabasePaths.length > 0) {
+    await deleteFilesFromSupabaseStorage(supabasePaths);
   }
 }

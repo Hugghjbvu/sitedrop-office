@@ -6,6 +6,7 @@ import { FilePreviewModal } from './components/FilePreviewModal';
 import { MobileMessengerView } from './components/MobileMessengerView';
 import { OfficeLoginView, OfficePcIdentityPicker } from './components/OfficeLoginView';
 import {
+  extractSavedFileUrlFromResult,
   extractSavedPathFromResult,
   isDesktopAutoSaveAvailable,
   isDirectoryPickerSupported,
@@ -20,6 +21,15 @@ import {
   saveTransferToDesktopDisk,
   type AutoSaveTarget,
 } from './lib/pcAutoSave';
+import {
+  loadPcDirectHistoryMessages,
+  loadPcHistoryTransfers,
+  removePcDirectHistoryMessages,
+  removePcHistoryTransfers,
+  updatePcHistoryTransferFields,
+  upsertPcDirectHistoryMessage,
+  upsertPcHistoryTransfer,
+} from './lib/pcLocalHistoryStore';
 import { subscribeStaffProfiles } from './lib/staffProfilesStore';
 import { db, handleFirestoreError, OperationType } from './lib/firebase';
 import { getFriendlyErrorMessage } from './lib/friendlyErrors';
@@ -54,11 +64,14 @@ import {
 import {
   downloadTransferBlob,
   ensureSharedOffice,
+  permanentlyDeleteStaffMessages,
+  relayDeleteDeliveredTransfer,
   sendCloudTransferReply,
   setTransferStatus,
   subscribeOfficeReturns,
   syncLocalWifiReceiptReply,
   syncLocalWifiReceiptStatus,
+  type ClearStaffChatScope,
 } from './lib/officeStore';
 import {
   getDesktopNotificationPermission,
@@ -76,9 +89,15 @@ import {
   isPcTextOnlyMessage,
   isPcVoiceOnlyMessage,
   pcMessageToTransferAdapter,
+  permanentlyDeletePcMessages,
+  relayDeleteDeliveredPcMessage,
   subscribePcDirectMessages,
 } from './lib/pcChatStore';
-import { isValidStorageFileUrl, sanitizeStoragePath } from './lib/supabaseStorage';
+import {
+  extractSupabaseStoragePathFromUrl,
+  isValidStorageFileUrl,
+  sanitizeStoragePath,
+} from './lib/supabaseStorage';
 import {
   extractSafeExtension,
   generateTransferDocId,
@@ -136,7 +155,9 @@ function useIsOfficeRoute(): boolean {
 }
 
 function matchesOfficePc(transfer: FileTransfer, myPc: OfficePcName): boolean {
-  return transfer.targetPc === myPc || transfer.targetPc === 'All PCs';
+  const target = (transfer.targetPc || '').trim().toLowerCase();
+  const mine = (myPc || '').trim().toLowerCase();
+  return Boolean(target) && Boolean(mine) && target === mine;
 }
 
 // =============================================================================
@@ -218,6 +239,9 @@ function OfficeDeskWorkspace({
 
   const [cloudTransfers, setCloudTransfers] = useState<FileTransfer[]>([]);
   const [wifiTransfers, setWifiTransfers] = useState<FileTransfer[]>([]);
+  const [localHistoryTransfers, setLocalHistoryTransfers] = useState<FileTransfer[]>(() =>
+    typeof window === 'undefined' ? [] : loadPcHistoryTransfers()
+  );
   const [transfersLoading, setTransfersLoading] = useState(true);
   const [listenerError, setListenerError] = useState<Error | null>(null);
 
@@ -225,15 +249,21 @@ function OfficeDeskWorkspace({
   const [onlinePeers, setOnlinePeers] = useState<OnlineOfficePeer[]>([]);
   const [staffAvatars, setStaffAvatars] = useState<Record<string, string>>({});
 
-  // Private PC-to-PC messages (Cloud Firestore + Local Direct Wi-Fi IndexedDB)
+  // Private PC-to-PC messages (Cloud Firestore + Local Direct Wi-Fi IndexedDB + PC localStorage History)
   const [cloudPcMessages, setCloudPcMessages] = useState<PcDirectMessage[]>([]);
   const [wifiPcMessages, setWifiPcMessages] = useState<PcDirectMessage[]>([]);
+  const [localHistoryPcMessages, setLocalHistoryPcMessages] = useState<PcDirectMessage[]>(() =>
+    typeof window === 'undefined' ? [] : loadPcDirectHistoryMessages()
+  );
 
   // Shared preview modal (supports both Staff transfers and PC-to-PC files)
   const [previewItem, setPreviewItem] = useState<FileTransfer | null>(null);
 
   // Auto-Save to PC Folder state
   const [autoSaveTarget, setAutoSaveTarget] = useState<AutoSaveTarget | null>(null);
+  const [autoSaveConfigReady, setAutoSaveConfigReady] = useState<boolean>(
+    () => !isDesktopAutoSaveAvailable()
+  );
   const [autoSaveError, setAutoSaveError] = useState<string | null>(null);
   const [savedTransferIds, setSavedTransferIds] = useState<Set<string>>(() =>
     typeof window === 'undefined' ? new Set() : loadPersistedSavedIds()
@@ -255,15 +285,24 @@ function OfficeDeskWorkspace({
     stop: () => void;
   } | null>(null);
 
-  const autoSaveBaselineIdsRef = useRef<Set<string>>(new Set());
   const autoSaveInFlightIdsRef = useRef<Set<string>>(new Set());
+  const relayInFlightTransferIdsRef = useRef<Set<string>>(new Set());
+  const relayInFlightPcMsgIdsRef = useRef<Set<string>>(new Set());
   const savedIdsRef = useRef<Set<string>>(savedTransferIds);
+  const localHistoryTransfersRef = useRef<FileTransfer[]>(localHistoryTransfers);
+  const localHistoryPcMessagesRef = useRef<PcDirectMessage[]>(localHistoryPcMessages);
   const autoSaveTargetRef = useRef<AutoSaveTarget | null>(autoSaveTarget);
   const myPcRef = useRef<OfficePcName>(myPc);
   const alertsEnabledRef = useRef<boolean>(alertsEnabled);
   const alertedIdsRef = useRef<Set<string>>(new Set());
   const knownCloudIdsRef = useRef<Set<string>>(new Set());
   const hasLoadedCloudSnapshotRef = useRef<boolean>(false);
+  const pendingDeletedTransferIdsRef = useRef<Set<string>>(new Set());
+  const pendingDeletedReturnIdsRef = useRef<Set<string>>(new Set());
+  const pendingDeletedPcMsgIdsRef = useRef<Set<string>>(new Set());
+  const cloudTransfersCountRef = useRef<number>(0);
+  const officeReturnsCountRef = useRef<number>(0);
+  const cloudPcMessagesCountRef = useRef<number>(0);
 
   if (listenerError) {
     throw listenerError;
@@ -276,6 +315,14 @@ function OfficeDeskWorkspace({
   useEffect(() => {
     savedIdsRef.current = savedTransferIds;
   }, [savedTransferIds]);
+
+  useEffect(() => {
+    localHistoryTransfersRef.current = localHistoryTransfers;
+  }, [localHistoryTransfers]);
+
+  useEffect(() => {
+    localHistoryPcMessagesRef.current = localHistoryPcMessages;
+  }, [localHistoryPcMessages]);
 
   useEffect(() => {
     autoSaveTargetRef.current = autoSaveTarget;
@@ -294,16 +341,24 @@ function OfficeDeskWorkspace({
 
   // On Office Dashboard load inside the Windows Desktop App, restore permanent Auto-Save automatically
   useEffect(() => {
-    if (!isDesktopAutoSaveAvailable()) return;
+    if (!isDesktopAutoSaveAvailable()) {
+      setAutoSaveConfigReady(true);
+      return;
+    }
     let cancelled = false;
     void loadDesktopAutoSaveTarget()
       .then((target) => {
-        if (cancelled || !target) return;
-        autoSaveTargetRef.current = target;
-        setAutoSaveTarget(target);
+        if (cancelled) return;
+        if (target) {
+          autoSaveTargetRef.current = target;
+          setAutoSaveTarget(target);
+        }
       })
       .catch((err) => {
         console.error('[SiteDrop Desktop Auto-Save] Failed to load config:', err);
+      })
+      .finally(() => {
+        if (!cancelled) setAutoSaveConfigReady(true);
       });
     return () => {
       cancelled = true;
@@ -502,15 +557,14 @@ function OfficeDeskWorkspace({
         taskTag,
         note,
         status: 'pending',
-        targetPc: sanitizeTargetPc(decodedTargetPc || myPcRef.current),
+        targetPc: sanitizeTargetPc(decodedTargetPc, myPcRef.current) || myPcRef.current,
         transferMode: 'wifi',
         pcReply: '',
         createdAt: nowTs,
         updatedAt: nowTs,
       };
 
-      // Already saved once on disk by SiteDrop Desktop -> mark as Saved and block auto-save permanently
-      autoSaveBaselineIdsRef.current.add(transfer.id);
+      // Already saved once on disk by SiteDrop Desktop -> mark as Saved & persist metadata in PC localStorage history
       savedIdsRef.current.add(transfer.id);
       setSavedTransferIds((prev) => {
         if (prev.has(transfer.id)) return prev;
@@ -522,6 +576,7 @@ function OfficeDeskWorkspace({
       if (cleanSavedPath) {
         recordSavedTransferPath(transfer.id, cleanSavedPath);
       }
+      setLocalHistoryTransfers(upsertPcHistoryTransfer(transfer));
 
       setWifiTransfers((prev) => {
         const withoutDup = prev.filter((existing) => existing.id !== transfer.id);
@@ -584,28 +639,82 @@ function OfficeDeskWorkspace({
   }, [alertsEnabled]);
 
   // Auto-save Staff incoming file into SiteDrop/<Name> - <Department>/
-  const autoSaveTransferIfEligible = useCallback(async (transfer: FileTransfer) => {
+  // For Cloud transfers addressed to this PC, implements 100% Receive -> Save Locally -> Auto-Delete Relay.
+  const processTransferSaveAndRelay = useCallback(async (transfer: FileTransfer) => {
     // Strict Single-Copy Rule: Fast LAN files are ALREADY saved once on disk at transfer.savedPath
     if (transfer.isLanDirect || transfer.savedPath) return;
+    if (!matchesOfficePc(transfer, myPcRef.current)) return;
+    if (pendingDeletedTransferIdsRef.current.has(transfer.id)) return;
+
+    const isCloudRelay = transfer.transferMode === 'cloud';
+    const isTextOrVoice = isTextOnlyTransfer(transfer) || isVoiceOnlyTransfer(transfer);
+    const hasSupabaseFile = Boolean(extractSupabaseStoragePathFromUrl(transfer.fileUrl));
+    const hasExternalFile =
+      !isTextOrVoice && (hasSupabaseFile || Boolean(transfer.fileUrl) || transfer.chunkCount > 0);
+
+    // Cloud Text / Voice message with no external file:
+    // Save immediately to PC localStorage history, then auto-delete from Firestore relay.
+    if (isCloudRelay && !hasExternalFile) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (relayInFlightTransferIdsRef.current.has(transfer.id)) return;
+      relayInFlightTransferIdsRef.current.add(transfer.id);
+      try {
+        setLocalHistoryTransfers(upsertPcHistoryTransfer(transfer));
+        await relayDeleteDeliveredTransfer(transfer);
+        setCloudTransfers((prev) => prev.filter((item) => item.id !== transfer.id));
+      } catch (err) {
+        console.warn('[SiteDrop Relay] Deferred Firestore cleanup for text/voice transfer:', err);
+      } finally {
+        relayInFlightTransferIdsRef.current.delete(transfer.id);
+      }
+      return;
+    }
+
+    // If this Cloud file was ALREADY saved locally on an earlier run (e.g. app closed right before
+    // Firestore delete completed), skip re-writing to disk and only finish relay cleanup.
+    if (isCloudRelay) {
+      const existingLocal = localHistoryTransfersRef.current.find((t) => t.id === transfer.id);
+      if (existingLocal?.savedLocally && (existingLocal.savedPath || savedIdsRef.current.has(transfer.id))) {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+        if (relayInFlightTransferIdsRef.current.has(transfer.id)) return;
+        relayInFlightTransferIdsRef.current.add(transfer.id);
+        try {
+          await relayDeleteDeliveredTransfer(transfer);
+          setCloudTransfers((prev) => prev.filter((item) => item.id !== transfer.id));
+        } catch (err) {
+          console.warn('[SiteDrop Relay] Retry Firestore/Supabase cleanup failed:', err);
+        } finally {
+          relayInFlightTransferIdsRef.current.delete(transfer.id);
+        }
+        return;
+      }
+    }
+
+    // External file transfer (Cloud or Direct Wi-Fi): requires Auto-Save active before saving (and before Cloud relay delete)
     const target = autoSaveTargetRef.current;
     if (!target) return;
-    if (isTextOnlyTransfer(transfer) || isVoiceOnlyTransfer(transfer)) return;
-    if (!matchesOfficePc(transfer, myPcRef.current)) return;
-    if (savedIdsRef.current.has(transfer.id)) return;
-    if (autoSaveBaselineIdsRef.current.has(transfer.id)) return;
+    if (isTextOrVoice) return;
+    if (!isCloudRelay && savedIdsRef.current.has(transfer.id)) return;
     if (autoSaveInFlightIdsRef.current.has(transfer.id)) return;
+    if (relayInFlightTransferIdsRef.current.has(transfer.id)) return;
 
     autoSaveInFlightIdsRef.current.add(transfer.id);
+    if (isCloudRelay) {
+      relayInFlightTransferIdsRef.current.add(transfer.id);
+    }
+
     try {
       let savedOk = false;
       let savedPath: string | undefined;
+      let savedFileUrl: string | undefined;
 
       if (target.mode === 'desktop') {
         if (transfer.transferMode === 'cloud' && transfer.fileUrl) {
-          // Cloud file with URL: let the native desktop app download & write directly
+          // Step (a): Download & save Cloud file directly to disk via window.siteDropDesktop.saveFile(...)
           const res = await saveTransferToDesktopDisk(transfer);
-          savedOk = Boolean(res?.ok);
+          savedOk = res?.ok === true;
           savedPath = extractSavedPathFromResult(res);
+          savedFileUrl = extractSavedFileUrlFromResult(res);
         } else {
           // Direct Wi-Fi local blob (or legacy chunked Cloud file)
           let blob: Blob;
@@ -621,8 +730,9 @@ function OfficeDeskWorkspace({
           }
           if (!autoSaveTargetRef.current) return;
           const res = await saveTransferToDesktopDisk(transfer, blob);
-          savedOk = Boolean(res?.ok);
+          savedOk = res?.ok === true;
           savedPath = extractSavedPathFromResult(res);
+          savedFileUrl = extractSavedFileUrlFromResult(res);
         }
       } else {
         // Browser File System Access API fallback (Chrome / Edge)
@@ -641,20 +751,48 @@ function OfficeDeskWorkspace({
         const latestTarget = autoSaveTargetRef.current;
         if (!latestTarget || latestTarget.mode !== 'browser') return;
 
-        await saveTransferBlobToFolder(latestTarget, transfer, blob);
+        savedPath = await saveTransferBlobToFolder(latestTarget, transfer, blob);
         savedOk = true;
       }
 
-      if (savedOk) {
-        setSavedTransferIds((prev) => {
-          if (prev.has(transfer.id)) return prev;
-          const next = new Set(prev);
-          next.add(transfer.id);
-          persistSavedIds(next);
-          return next;
-        });
-        if (savedPath) {
-          recordSavedTransferPath(transfer.id, savedPath);
+      // Step (d): If Auto-Save did NOT confirm ok === true, keep queued safely in Firestore/Supabase
+      if (!savedOk) return;
+
+      savedIdsRef.current.add(transfer.id);
+      setSavedTransferIds((prev) => {
+        if (prev.has(transfer.id)) return prev;
+        const next = new Set(prev);
+        next.add(transfer.id);
+        persistSavedIds(next);
+        return next;
+      });
+      if (savedPath) {
+        recordSavedTransferPath(transfer.id, savedPath);
+      }
+
+      // Step (b): Persist message into PC's localStorage chat history immediately
+      const persistedTransfer: FileTransfer = isCloudRelay
+        ? {
+            ...transfer,
+            savedPath,
+            savedLocally: true,
+            fileUrl: savedFileUrl,
+            storagePath: undefined,
+          }
+        : {
+            ...transfer,
+            savedPath,
+            savedLocally: true,
+          };
+      setLocalHistoryTransfers(upsertPcHistoryTransfer(persistedTransfer));
+
+      // Step (c): ONLY AFTER disk save succeeded and localStorage persisted, delete from Firestore & Supabase
+      if (isCloudRelay && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        try {
+          await relayDeleteDeliveredTransfer(transfer);
+          setCloudTransfers((prev) => prev.filter((item) => item.id !== transfer.id));
+        } catch (relayErr) {
+          console.warn('[SiteDrop Relay] Saved locally; cloud cleanup will retry:', relayErr);
         }
       }
     } catch (err) {
@@ -664,56 +802,129 @@ function OfficeDeskWorkspace({
       }
     } finally {
       autoSaveInFlightIdsRef.current.delete(transfer.id);
+      relayInFlightTransferIdsRef.current.delete(transfer.id);
     }
   }, [recordSavedTransferPath]);
 
   // Auto-save incoming PC-to-PC file into SiteDrop/<SenderPC> - Office PC/
-  const autoSavePcMessageIfEligible = useCallback(async (message: PcDirectMessage) => {
+  // For Cloud PC-to-PC messages addressed to this PC, implements Receive -> Save Locally -> Auto-Delete Relay.
+  const processPcMessageSaveAndRelay = useCallback(async (message: PcDirectMessage) => {
+    if (message.toPc.trim().toLowerCase() !== myPcRef.current.trim().toLowerCase()) return;
+    if (pendingDeletedPcMsgIdsRef.current.has(message.id)) return;
+
+    const isCloudRelay = message.transferMode === 'cloud';
+    const isTextOrVoice = isPcTextOnlyMessage(message) || isPcVoiceOnlyMessage(message);
+    const hasExternalFile = !isTextOrVoice && Boolean(message.fileUrl);
+
+    // Cloud PC-to-PC text/voice message with no external file: save locally then auto-delete from Firestore
+    if (isCloudRelay && !hasExternalFile) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (relayInFlightPcMsgIdsRef.current.has(message.id)) return;
+      relayInFlightPcMsgIdsRef.current.add(message.id);
+      try {
+        setLocalHistoryPcMessages(upsertPcDirectHistoryMessage(message));
+        await relayDeleteDeliveredPcMessage(message);
+        setCloudPcMessages((prev) => prev.filter((m) => m.id !== message.id));
+      } catch (err) {
+        console.warn('[SiteDrop Relay] Deferred Firestore cleanup for PC message:', err);
+      } finally {
+        relayInFlightPcMsgIdsRef.current.delete(message.id);
+      }
+      return;
+    }
+
+    if (isCloudRelay) {
+      const existingLocal = localHistoryPcMessagesRef.current.find((m) => m.id === message.id);
+      if (existingLocal && (existingLocal.savedPath || savedIdsRef.current.has(message.id))) {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+        if (relayInFlightPcMsgIdsRef.current.has(message.id)) return;
+        relayInFlightPcMsgIdsRef.current.add(message.id);
+        try {
+          await relayDeleteDeliveredPcMessage(message);
+          setCloudPcMessages((prev) => prev.filter((m) => m.id !== message.id));
+        } catch (err) {
+          console.warn('[SiteDrop Relay] Retry PC message cleanup failed:', err);
+        } finally {
+          relayInFlightPcMsgIdsRef.current.delete(message.id);
+        }
+        return;
+      }
+    }
+
     const target = autoSaveTargetRef.current;
     if (!target) return;
-    if (message.toPc !== myPcRef.current) return;
-    if (isPcTextOnlyMessage(message) || isPcVoiceOnlyMessage(message)) return;
-    if (savedIdsRef.current.has(message.id)) return;
-    if (autoSaveBaselineIdsRef.current.has(message.id)) return;
+    if (isTextOrVoice) return;
+    if (!isCloudRelay && savedIdsRef.current.has(message.id)) return;
     if (autoSaveInFlightIdsRef.current.has(message.id)) return;
+    if (relayInFlightPcMsgIdsRef.current.has(message.id)) return;
 
     autoSaveInFlightIdsRef.current.add(message.id);
+    if (isCloudRelay) {
+      relayInFlightPcMsgIdsRef.current.add(message.id);
+    }
+
     try {
       const adapted = pcMessageToTransferAdapter(message);
       let savedOk = false;
       let savedPath: string | undefined;
+      let savedFileUrl: string | undefined;
 
       if (target.mode === 'desktop') {
         if (message.transferMode === 'cloud' && message.fileUrl) {
           const res = await saveTransferToDesktopDisk(adapted);
-          savedOk = Boolean(res?.ok);
+          savedOk = res?.ok === true;
           savedPath = extractSavedPathFromResult(res);
+          savedFileUrl = extractSavedFileUrlFromResult(res);
         } else {
           const blob = await downloadPcMessageBlob(message);
           if (!autoSaveTargetRef.current) return;
           const res = await saveTransferToDesktopDisk(adapted, blob);
-          savedOk = Boolean(res?.ok);
+          savedOk = res?.ok === true;
           savedPath = extractSavedPathFromResult(res);
+          savedFileUrl = extractSavedFileUrlFromResult(res);
         }
       } else {
         const blob = await downloadPcMessageBlob(message);
         const latestTarget = autoSaveTargetRef.current;
         if (!latestTarget || latestTarget.mode !== 'browser') return;
 
-        await saveTransferBlobToFolder(latestTarget, adapted, blob);
+        savedPath = await saveTransferBlobToFolder(latestTarget, adapted, blob);
         savedOk = true;
       }
 
-      if (savedOk) {
-        setSavedTransferIds((prev) => {
-          if (prev.has(message.id)) return prev;
-          const next = new Set(prev);
-          next.add(message.id);
-          persistSavedIds(next);
-          return next;
-        });
-        if (savedPath) {
-          recordSavedTransferPath(message.id, savedPath);
+      if (!savedOk) return;
+
+      savedIdsRef.current.add(message.id);
+      setSavedTransferIds((prev) => {
+        if (prev.has(message.id)) return prev;
+        const next = new Set(prev);
+        next.add(message.id);
+        persistSavedIds(next);
+        return next;
+      });
+      if (savedPath) {
+        recordSavedTransferPath(message.id, savedPath);
+      }
+
+      const persistedMsg: PcDirectMessage = isCloudRelay
+        ? {
+            ...message,
+            savedPath,
+            fileUrl: savedFileUrl,
+            storagePath: undefined,
+          }
+        : {
+            ...message,
+            savedPath,
+          };
+      setLocalHistoryPcMessages(upsertPcDirectHistoryMessage(persistedMsg));
+
+      if (isCloudRelay && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        try {
+          await relayDeleteDeliveredPcMessage(message);
+          setCloudPcMessages((prev) => prev.filter((m) => m.id !== message.id));
+        } catch (relayErr) {
+          console.warn('[SiteDrop Relay] Saved PC file locally; cloud cleanup will retry:', relayErr);
         }
       }
     } catch (err) {
@@ -723,6 +934,7 @@ function OfficeDeskWorkspace({
       }
     } finally {
       autoSaveInFlightIdsRef.current.delete(message.id);
+      relayInFlightPcMsgIdsRef.current.delete(message.id);
     }
   }, [recordSavedTransferPath]);
 
@@ -749,7 +961,11 @@ function OfficeDeskWorkspace({
 
   // Subscribe to PC -> Mobile returns, live online Office PCs, and Staff profile photos
   useEffect(() => {
-    const unsubReturns = subscribeOfficeReturns(setOfficeReturns);
+    const unsubReturns = subscribeOfficeReturns((items) => {
+      officeReturnsCountRef.current = items.length;
+      const pending = pendingDeletedReturnIdsRef.current;
+      setOfficeReturns(pending.size > 0 ? items.filter((r) => !pending.has(r.id)) : items);
+    });
     const unsubPeers = subscribeOnlineOfficePeers((peers) => {
       setOnlinePeers(peers);
     });
@@ -769,6 +985,7 @@ function OfficeDeskWorkspace({
     const stopReceiver = startWebRtcReceiver({
       sessionId: mySessionId,
       onFileReceived: (transfer) => {
+        setLocalHistoryTransfers(upsertPcHistoryTransfer(transfer));
         setWifiTransfers((prev) => {
           const withoutDup = prev.filter((item) => item.id !== transfer.id);
           return [transfer, ...withoutDup];
@@ -781,9 +998,10 @@ function OfficeDeskWorkspace({
           alertedIdsRef.current.add(transfer.id);
           notifyIncomingTransfer(transfer);
         }
-        void autoSaveTransferIfEligible(transfer);
+        void processTransferSaveAndRelay(transfer);
       },
       onPcMessageReceived: (message) => {
+        setLocalHistoryPcMessages(upsertPcDirectHistoryMessage(message));
         setWifiPcMessages((prev) => {
           const withoutDup = prev.filter((item) => item.id !== message.id);
           return [...withoutDup, message];
@@ -797,7 +1015,7 @@ function OfficeDeskWorkspace({
           alertedIdsRef.current.add(message.id);
           notifyIncomingPcMessage(message);
         }
-        void autoSavePcMessageIfEligible(message);
+        void processPcMessageSaveAndRelay(message);
       },
     });
 
@@ -814,7 +1032,7 @@ function OfficeDeskWorkspace({
     };
     // myPc updates are pushed via presenceControllerRef without restarting WebRTC receiver
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mySessionId, autoSaveTransferIfEligible, autoSavePcMessageIfEligible]);
+  }, [mySessionId, processTransferSaveAndRelay, processPcMessageSaveAndRelay]);
 
   // Subscribe to Staff -> Office PC Cloud transfers
   useEffect(() => {
@@ -875,13 +1093,6 @@ function OfficeDeskWorkspace({
 
         if (!hasLoadedCloudSnapshotRef.current) {
           knownCloudIdsRef.current = new Set(list.map((item) => item.id));
-          // Mark older historical transfers from before startup as baseline so native auto-save only saves newly arriving files
-          for (const item of list) {
-            const createdAtMs = item.createdAt ? item.createdAt.toMillis() : null;
-            if (createdAtMs !== null && createdAtMs < subscriptionStartedAtMs - 60_000) {
-              autoSaveBaselineIdsRef.current.add(item.id);
-            }
-          }
           hasLoadedCloudSnapshotRef.current = true;
         } else {
           const byId = new Map(list.map((item) => [item.id, item]));
@@ -909,7 +1120,13 @@ function OfficeDeskWorkspace({
           }
         }
 
-        setCloudTransfers(list);
+        cloudTransfersCountRef.current = list.length;
+        const pendingTransfers = pendingDeletedTransferIdsRef.current;
+        setCloudTransfers(
+          pendingTransfers.size > 0
+            ? list.filter((item) => !pendingTransfers.has(item.id))
+            : list
+        );
         setTransfersLoading(false);
       },
       (error) => {
@@ -926,21 +1143,27 @@ function OfficeDeskWorkspace({
 
   // Subscribe to private PC-to-PC Cloud messages for this PC identity
   useEffect(() => {
-    const pcSubStartedAtMs = Date.now();
-    let initialLoaded = false;
     return subscribePcDirectMessages(
       myPc,
       (messages) => {
-        if (!initialLoaded) {
-          initialLoaded = true;
-          for (const msg of messages) {
-            const createdAtMs = msg.createdAt ? msg.createdAt.toMillis() : null;
-            if (createdAtMs !== null && createdAtMs < pcSubStartedAtMs - 60_000) {
-              autoSaveBaselineIdsRef.current.add(msg.id);
-            }
+        cloudPcMessagesCountRef.current = messages.length;
+        const pendingPc = pendingDeletedPcMsgIdsRef.current;
+        const visible =
+          pendingPc.size > 0 ? messages.filter((msg) => !pendingPc.has(msg.id)) : messages;
+        // Persist messages sent BY this PC into local history so they remain visible after the recipient auto-deletes from Firestore
+        let latestPcHistory: PcDirectMessage[] | null = null;
+        for (const msg of visible) {
+          if (
+            msg.fromPc === myPc &&
+            !localHistoryPcMessagesRef.current.some((existing) => existing.id === msg.id)
+          ) {
+            latestPcHistory = upsertPcDirectHistoryMessage(msg);
           }
         }
-        setCloudPcMessages(messages);
+        if (latestPcHistory) {
+          setLocalHistoryPcMessages(latestPcHistory);
+        }
+        setCloudPcMessages(visible);
       },
       (addedIncoming) => {
         if (
@@ -952,12 +1175,12 @@ function OfficeDeskWorkspace({
           alertedIdsRef.current.add(addedIncoming.id);
           notifyIncomingPcMessage(addedIncoming);
         }
-        void autoSavePcMessageIfEligible(addedIncoming);
+        void processPcMessageSaveAndRelay(addedIncoming);
       }
     );
-  }, [myPc, autoSavePcMessageIfEligible]);
+  }, [myPc, processPcMessageSaveAndRelay]);
 
-  // Merge Staff Direct Wi-Fi transfers and Cloud transfers chronologically (newest first)
+  // Merge PC localStorage chat history, live Cloud relay queue, and live Direct Wi-Fi/Fast LAN transfers
   const transfers = useMemo(() => {
     const byId = new Map<string, FileTransfer>();
     const enrich = (item: FileTransfer): FileTransfer => {
@@ -974,12 +1197,29 @@ function OfficeDeskWorkspace({
         savedLocally: isSaved,
       };
     };
+
+    for (const item of localHistoryTransfers) {
+      if (matchesOfficePc(item, myPc)) {
+        byId.set(item.id, enrich(item));
+      }
+    }
     for (const item of cloudTransfers) {
-      byId.set(item.id, enrich(item));
+      if (!matchesOfficePc(item, myPc)) continue;
+      const existing = byId.get(item.id);
+      if (existing && existing.savedLocally) {
+        // Already saved locally & pending relay cleanup — keep local savedPath/savedLocally intact
+        byId.set(item.id, enrich({ ...item, ...existing }));
+      } else {
+        byId.set(item.id, enrich(item));
+      }
     }
     for (const item of wifiTransfers) {
-      byId.set(item.id, enrich(item));
+      if (matchesOfficePc(item, myPc)) {
+        const existing = byId.get(item.id);
+        byId.set(item.id, enrich(existing ? { ...existing, ...item } : item));
+      }
     }
+
     const merged = Array.from(byId.values());
     merged.sort((a, b) => {
       const timeA = a.createdAt ? a.createdAt.toMillis() : Number.MAX_SAFE_INTEGER;
@@ -988,9 +1228,9 @@ function OfficeDeskWorkspace({
       return a.id.localeCompare(b.id);
     });
     return merged;
-  }, [cloudTransfers, wifiTransfers, savedTransferIds, savedTransferPaths]);
+  }, [localHistoryTransfers, cloudTransfers, wifiTransfers, myPc, savedTransferIds, savedTransferPaths]);
 
-  // Merge PC-to-PC Cloud messages and Local Direct Wi-Fi PC messages (oldest first for chat feed)
+  // Merge PC-to-PC localStorage history, live Cloud relay messages, and Direct Wi-Fi PC messages
   const pcMessages = useMemo(() => {
     const byId = new Map<string, PcDirectMessage>();
     const enrichPc = (msg: PcDirectMessage): PcDirectMessage => {
@@ -998,14 +1238,24 @@ function OfficeDeskWorkspace({
       if (!resolvedPath || resolvedPath === msg.savedPath) return msg;
       return { ...msg, savedPath: resolvedPath };
     };
-    for (const msg of cloudPcMessages) {
-      byId.set(msg.id, enrichPc(msg));
-    }
-    for (const msg of wifiPcMessages) {
+
+    for (const msg of localHistoryPcMessages) {
       if (msg.fromPc === myPc || msg.toPc === myPc) {
         byId.set(msg.id, enrichPc(msg));
       }
     }
+    for (const msg of cloudPcMessages) {
+      if (msg.fromPc !== myPc && msg.toPc !== myPc) continue;
+      const existing = byId.get(msg.id);
+      byId.set(msg.id, enrichPc(existing?.savedPath ? { ...msg, ...existing } : msg));
+    }
+    for (const msg of wifiPcMessages) {
+      if (msg.fromPc === myPc || msg.toPc === myPc) {
+        const existing = byId.get(msg.id);
+        byId.set(msg.id, enrichPc(existing ? { ...existing, ...msg } : msg));
+      }
+    }
+
     const merged = Array.from(byId.values());
     merged.sort((a, b) => {
       const msA = a.createdAt ? a.createdAt.toMillis() : Number.MAX_SAFE_INTEGER;
@@ -1014,23 +1264,41 @@ function OfficeDeskWorkspace({
       return a.id.localeCompare(b.id);
     });
     return merged;
-  }, [cloudPcMessages, wifiPcMessages, myPc, savedTransferPaths]);
+  }, [localHistoryPcMessages, cloudPcMessages, wifiPcMessages, myPc, savedTransferPaths]);
 
-  // Auto-save newly arriving Staff Cloud files when Auto-Save Folder is active
+  // Process all queued Staff Cloud transfers for this Office PC: Save Locally -> LocalStorage -> Auto-Delete Relay
   useEffect(() => {
-    if (!autoSaveTarget) return;
-    for (const item of cloudTransfers) {
-      void autoSaveTransferIfEligible(item);
-    }
-  }, [cloudTransfers, autoSaveTarget, myPc, autoSaveTransferIfEligible]);
+    if (!autoSaveConfigReady) return;
+    const runRelay = () => {
+      for (const item of cloudTransfers) {
+        if (matchesOfficePc(item, myPc)) {
+          void processTransferSaveAndRelay(item);
+        }
+      }
+    };
+    runRelay();
+    window.addEventListener('online', runRelay);
+    return () => {
+      window.removeEventListener('online', runRelay);
+    };
+  }, [cloudTransfers, autoSaveTarget, autoSaveConfigReady, myPc, processTransferSaveAndRelay]);
 
-  // Auto-save newly arriving PC-to-PC Cloud files when Auto-Save Folder is active
+  // Process all queued PC-to-PC Cloud messages for this Office PC: Save Locally -> LocalStorage -> Auto-Delete Relay
   useEffect(() => {
-    if (!autoSaveTarget) return;
-    for (const msg of cloudPcMessages) {
-      void autoSavePcMessageIfEligible(msg);
-    }
-  }, [cloudPcMessages, autoSaveTarget, myPc, autoSavePcMessageIfEligible]);
+    if (!autoSaveConfigReady) return;
+    const runPcRelay = () => {
+      for (const msg of cloudPcMessages) {
+        if (msg.toPc === myPc) {
+          void processPcMessageSaveAndRelay(msg);
+        }
+      }
+    };
+    runPcRelay();
+    window.addEventListener('online', runPcRelay);
+    return () => {
+      window.removeEventListener('online', runPcRelay);
+    };
+  }, [cloudPcMessages, autoSaveTarget, autoSaveConfigReady, myPc, processPcMessageSaveAndRelay]);
 
   const handleToggleAutoSave = useCallback(async () => {
     setAutoSaveError(null);
@@ -1041,13 +1309,6 @@ function OfficeDeskWorkspace({
         const picked = await pickDesktopAutoSaveTarget();
         if (picked === undefined) return; // User canceled dialog
         if (picked) {
-          if (!autoSaveTarget) {
-            autoSaveBaselineIdsRef.current = new Set([
-              ...autoSaveBaselineIdsRef.current,
-              ...transfers.map((t) => t.id),
-              ...pcMessages.map((m) => m.id),
-            ]);
-          }
           autoSaveTargetRef.current = picked;
           setAutoSaveTarget(picked);
         } else {
@@ -1063,7 +1324,6 @@ function OfficeDeskWorkspace({
     // Browser fallback (Chrome / Edge File System Access API)
     if (autoSaveTarget) {
       setAutoSaveTarget(null);
-      autoSaveBaselineIdsRef.current = new Set();
       return;
     }
 
@@ -1075,16 +1335,11 @@ function OfficeDeskWorkspace({
     try {
       const picked = await pickAutoSaveDirectory();
       if (!picked) return;
-      // Record currently existing items as baseline so only NEW incoming files auto-save
-      autoSaveBaselineIdsRef.current = new Set([
-        ...transfers.map((t) => t.id),
-        ...pcMessages.map((m) => m.id),
-      ]);
       setAutoSaveTarget(picked);
     } catch (err) {
       setAutoSaveError(getFriendlyErrorMessage(err));
     }
-  }, [autoSaveTarget, transfers, pcMessages]);
+  }, [autoSaveTarget]);
 
   const handleToggleAlerts = useCallback(async () => {
     const currentPerm = getDesktopNotificationPermission();
@@ -1120,6 +1375,8 @@ function OfficeDeskWorkspace({
     // Ignore status toggle for synthetic PC-to-PC preview items
     if (transfer.senderRole === 'Office PC') return;
     const nextStatus = transfer.status === 'pending' ? 'done' : 'pending';
+    setLocalHistoryTransfers(updatePcHistoryTransferFields(transfer.id, { status: nextStatus }));
+
     if (transfer.transferMode === 'wifi') {
       const updated = await updateLocalWifiStatus(transfer.id, nextStatus);
       if (updated) {
@@ -1141,6 +1398,13 @@ function OfficeDeskWorkspace({
 
   const handleSendReply = useCallback(
     async (transfer: FileTransfer, replyText: string, markDone = false) => {
+      setLocalHistoryTransfers(
+        updatePcHistoryTransferFields(transfer.id, {
+          pcReply: replyText,
+          ...(markDone ? { status: 'done' as const } : {}),
+        })
+      );
+
       if (transfer.transferMode === 'wifi') {
         const updated = await updateLocalWifiReply(transfer.id, replyText, markDone);
         if (updated) {
@@ -1166,6 +1430,127 @@ function OfficeDeskWorkspace({
       await sendCloudTransferReply(transfer.id, replyText, markDone);
     },
     []
+  );
+
+  const clearLocalSavedMetadataForIds = useCallback((ids: ReadonlySet<string>) => {
+    if (ids.size === 0) return;
+    // Remove only localStorage metadata entries — never touch files on PC local Auto-Save disk (D:\Site Drop)
+    setSavedTransferIds((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      for (const id of ids) {
+        if (next.delete(id)) changed = true;
+      }
+      if (!changed) return prev;
+      persistSavedIds(next);
+      return next;
+    });
+    setSavedTransferPaths((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const id of ids) {
+        if (Object.prototype.hasOwnProperty.call(next, id)) {
+          delete next[id];
+          changed = true;
+        }
+      }
+      if (!changed) return prev;
+      persistSavedPaths(next);
+      return next;
+    });
+  }, []);
+
+  const handleDeleteStaffItems = useCallback(
+    async (params: {
+      transfers: readonly FileTransfer[];
+      returns: readonly OfficeReturn[];
+      clearScope?: Omit<ClearStaffChatScope, 'maybeTruncatedTransfers' | 'maybeTruncatedReturns'>;
+    }) => {
+      const transferIdList = params.transfers.map((t) => t.id);
+      const transferIds = new Set(transferIdList);
+      const returnIds = new Set(params.returns.map((r) => r.id));
+
+      for (const id of transferIds) pendingDeletedTransferIdsRef.current.add(id);
+      for (const id of returnIds) pendingDeletedReturnIdsRef.current.add(id);
+
+      // Immediately remove from PC localStorage chat history, React state, and localStorage metadata
+      // (NEVER deletes files in Windows Auto-Save folder D:\Site Drop)
+      if (transferIds.size > 0) {
+        setLocalHistoryTransfers(removePcHistoryTransfers(transferIdList));
+        setCloudTransfers((prev) => prev.filter((item) => !transferIds.has(item.id)));
+        setWifiTransfers((prev) => prev.filter((item) => !transferIds.has(item.id)));
+        setPreviewItem((cur) => (cur && transferIds.has(cur.id) ? null : cur));
+        clearLocalSavedMetadataForIds(transferIds);
+      }
+      if (returnIds.size > 0) {
+        setOfficeReturns((prev) => prev.filter((item) => !returnIds.has(item.id)));
+      }
+
+      try {
+        await permanentlyDeleteStaffMessages({
+          transfers: params.transfers,
+          returns: params.returns,
+          clearScope: params.clearScope
+            ? {
+                ...params.clearScope,
+                maybeTruncatedTransfers: cloudTransfersCountRef.current >= 100,
+                maybeTruncatedReturns: officeReturnsCountRef.current >= 25,
+              }
+            : undefined,
+        });
+
+        window.setTimeout(() => {
+          for (const id of transferIds) pendingDeletedTransferIdsRef.current.delete(id);
+          for (const id of returnIds) pendingDeletedReturnIdsRef.current.delete(id);
+        }, 5_000);
+      } catch (err) {
+        for (const id of transferIds) pendingDeletedTransferIdsRef.current.delete(id);
+        for (const id of returnIds) pendingDeletedReturnIdsRef.current.delete(id);
+        throw err;
+      }
+    },
+    [clearLocalSavedMetadataForIds]
+  );
+
+  const handleDeletePcMessages = useCallback(
+    async (params: {
+      messages: readonly PcDirectMessage[];
+      peerPc: OfficePcName;
+      isClearChat: boolean;
+    }) => {
+      const msgIdList = params.messages.map((m) => m.id);
+      const msgIds = new Set(msgIdList);
+      for (const id of msgIds) pendingDeletedPcMsgIdsRef.current.add(id);
+
+      if (msgIds.size > 0) {
+        setLocalHistoryPcMessages(removePcDirectHistoryMessages(msgIdList));
+        setCloudPcMessages((prev) => prev.filter((m) => !msgIds.has(m.id)));
+        setWifiPcMessages((prev) => prev.filter((m) => !msgIds.has(m.id)));
+        setPreviewItem((cur) => (cur && msgIds.has(cur.id) ? null : cur));
+        clearLocalSavedMetadataForIds(msgIds);
+      }
+
+      try {
+        await permanentlyDeletePcMessages(
+          params.messages,
+          params.isClearChat
+            ? {
+                myPc: myPcRef.current,
+                peerPc: params.peerPc,
+                maybeTruncated: cloudPcMessagesCountRef.current >= 150,
+              }
+            : undefined
+        );
+
+        window.setTimeout(() => {
+          for (const id of msgIds) pendingDeletedPcMsgIdsRef.current.delete(id);
+        }, 5_000);
+      } catch (err) {
+        for (const id of msgIds) pendingDeletedPcMsgIdsRef.current.delete(id);
+        throw err;
+      }
+    },
+    [clearLocalSavedMetadataForIds]
   );
 
   // Keep preview modal synchronized if transfer status or savedPath changes while open
@@ -1195,6 +1580,7 @@ function OfficeDeskWorkspace({
         mySessionId={mySessionId}
         pcMessages={pcMessages}
         onLocalPcWifiMessageSent={(msg) => {
+          setLocalHistoryPcMessages(upsertPcDirectHistoryMessage(msg));
           setWifiPcMessages((prev) => {
             const withoutDup = prev.filter((item) => item.id !== msg.id);
             return [...withoutDup, msg];
@@ -1219,6 +1605,8 @@ function OfficeDeskWorkspace({
         onOpenPreview={(item) => setPreviewItem(item)}
         onToggleStatus={handleToggleStatus}
         onSendReply={handleSendReply}
+        onDeleteStaffItems={handleDeleteStaffItems}
+        onDeletePcMessages={handleDeletePcMessages}
       />
 
       <FilePreviewModal

@@ -12,10 +12,12 @@ import {
   updateDoc,
   where,
   writeBatch,
+  type DocumentReference,
 } from 'firebase/firestore';
 import {
   BLUEPRINT_LIMITS,
   DEFAULT_OFFICE_NAME,
+  DEFAULT_OFFICE_PC_NAMES,
   SHARED_OFFICE_ID,
   type FileTransfer,
   type Office,
@@ -33,10 +35,12 @@ import { reassembleChunksToBlob } from './fileChunks';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import { isDirectWifiBlockedByNetwork } from './networkMode';
 import { getLocalPcWifiBlob } from './localPcWifiStore';
-import { getLocalWifiBlob } from './localWifiStore';
+import { deleteLocalWifiTransfer, getLocalWifiBlob } from './localWifiStore';
 import {
   buildStoragePath,
+  collectDeletableSupabasePaths,
   deleteFileFromSupabaseStorage,
+  deleteFilesFromSupabaseStorage,
   fetchFileBlobFromUrl,
   isValidStorageFileUrl,
   sanitizeStoragePath,
@@ -340,7 +344,7 @@ async function sendTransferCore(
   const cleanSenderRole = sanitizeSenderRole(input.senderRole);
   const cleanSenderName = sanitizeSenderName(input.senderName);
   const cleanSenderAvatar = sanitizeSenderAvatar(input.senderAvatar);
-  const cleanTargetPc = sanitizeTargetPc(input.targetPc);
+  const cleanTargetPc = sanitizeTargetPc(input.targetPc, DEFAULT_OFFICE_PC_NAMES[0]);
   const cleanNote = sanitizeNote(input.note);
   const senderDeviceId = getOrCreateSenderDeviceId();
 
@@ -703,6 +707,14 @@ async function syncSentReceiptUpdateBestEffort(
   }
 }
 
+function isFirestoreNotFoundError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = (error as { code?: unknown }).code;
+  if (typeof code === 'string' && code.toLowerCase().includes('not-found')) return true;
+  const msg = (error as { message?: unknown }).message;
+  return typeof msg === 'string' && msg.toLowerCase().includes('no document to update');
+}
+
 export async function setTransferStatus(
   transferId: string,
   status: TransferStatus
@@ -714,7 +726,10 @@ export async function setTransferStatus(
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    // Transfer doc may already have been auto-deleted from Firestore after PC local save (relay mode)
+    if (!isFirestoreNotFoundError(error)) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
   }
   void syncSentReceiptUpdateBestEffort(transferId, { status });
 }
@@ -746,7 +761,10 @@ export async function sendCloudTransferReply(
   try {
     await updateDoc(doc(db, 'offices', SHARED_OFFICE_ID, 'transfers', transferId), updateFields);
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    // Transfer doc may already have been auto-deleted from Firestore after PC local save (relay mode)
+    if (!isFirestoreNotFoundError(error)) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
   }
 
   void syncSentReceiptUpdateBestEffort(transferId, {
@@ -779,40 +797,327 @@ export async function deleteSentReceiptBestEffort(transferId: string): Promise<v
   }
 }
 
-export async function removeTransfer(transfer: FileTransfer): Promise<void> {
-  const transferPath = `offices/${SHARED_OFFICE_ID}/transfers/${transfer.id}`;
-  const chunksPath = `${transferPath}/chunks`;
+const SAFE_FIRESTORE_DOC_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+const FIRESTORE_DELETE_BATCH_CHUNK_SIZE = 400;
 
-  // Clean up Supabase Storage object first (best-effort so storage stays clean)
-  if (transfer.storagePath) {
-    await deleteFileFromSupabaseStorage(transfer.storagePath);
+function isSafeFirestoreDocId(id: string): boolean {
+  return SAFE_FIRESTORE_DOC_ID_RE.test(id);
+}
+
+async function commitChunkedFirestoreDeletes(
+  refs: readonly DocumentReference[],
+  errorPath: string
+): Promise<void> {
+  const uniqueByPath = new Map<string, DocumentReference>();
+  for (const ref of refs) {
+    uniqueByPath.set(ref.path, ref);
+  }
+  const list = Array.from(uniqueByPath.values());
+  if (list.length === 0) return;
+
+  if (list.length === 1) {
+    try {
+      await deleteDoc(list[0]);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, list[0].path);
+    }
+    return;
   }
 
-  let chunkDocs: { ref: ReturnType<typeof doc> }[] = [];
-  if (transfer.chunkCount > 0) {
+  for (let i = 0; i < list.length; i += FIRESTORE_DELETE_BATCH_CHUNK_SIZE) {
+    const chunk = list.slice(i, i + FIRESTORE_DELETE_BATCH_CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const ref of chunk) {
+      batch.delete(ref);
+    }
     try {
-      const chunksQuery = query(
-        collection(db, 'offices', SHARED_OFFICE_ID, 'transfers', transfer.id, 'chunks'),
-        where('transferId', '==', transfer.id),
-        limit(30)
-      );
-      const snap = await getDocs(chunksQuery);
-      chunkDocs = snap.docs;
+      await batch.commit();
     } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, chunksPath);
+      handleFirestoreError(error, OperationType.DELETE, errorPath);
     }
   }
+}
+
+export function getStaffSenderThreadKey(item: {
+  senderRole: SenderRole;
+  senderName?: string;
+  senderDeviceId?: string;
+}): string {
+  const cleanName = (item.senderName || '').trim().toLowerCase();
+  if (cleanName) return `${item.senderRole}:${cleanName}`;
+  if (item.senderDeviceId) return `${item.senderRole}:${item.senderDeviceId}`;
+  return `${item.senderRole}:unnamed`;
+}
+
+export interface ClearStaffChatScope {
+  receivingPc: string;
+  /** Either 'ALL' (All Inbox) or a specific staff thread key from getStaffSenderThreadKey */
+  threadKey: string;
+  /** Optional senderRole when clearing a specific staff thread so matching officeReturns are cleaned */
+  senderRole?: SenderRole;
+  /** Set true when the live transfers listener hit its limit(100) window */
+  maybeTruncatedTransfers?: boolean;
+  /** Set true when the live returns listener hit its limit(25) window */
+  maybeTruncatedReturns?: boolean;
+}
+
+/**
+ * Permanently deletes one or more Staff transfers and/or Office PC returns from Firestore
+ * (using deleteDoc / writeBatch in chunks of up to 400), removes associated Cloud files
+ * from Supabase Storage bucket "files" (strictly skipping "avatars/"), and cleans browser
+ * IndexedDB for Direct Wi-Fi transfers.
+ * NEVER touches any files saved in the PC's local Auto-Save folder (D:\Site Drop).
+ */
+export async function permanentlyDeleteStaffMessages(params: {
+  transfers: readonly FileTransfer[];
+  returns: readonly OfficeReturn[];
+  clearScope?: ClearStaffChatScope;
+}): Promise<void> {
+  const transfersById = new Map<string, FileTransfer>();
+  for (const t of params.transfers) {
+    if (t?.id) transfersById.set(t.id, t);
+  }
+
+  const returnsById = new Map<string, OfficeReturn>();
+  for (const r of params.returns) {
+    if (r?.id) returnsById.set(r.id, r);
+  }
+
+  // If clearing a large conversation (100+ messages) where the live snapshot window may have truncated
+  // older docs, perform a bounded one-time query so all matching Firestore docs & Cloud files are purged.
+  if (params.clearScope?.maybeTruncatedTransfers) {
+    try {
+      const olderTransfersSnap = await getDocs(
+        query(
+          collection(db, 'offices', SHARED_OFFICE_ID, 'transfers'),
+          where('officeId', '==', SHARED_OFFICE_ID),
+          limit(500)
+        )
+      );
+      for (const docSnap of olderTransfersSnap.docs) {
+        if (transfersById.has(docSnap.id)) continue;
+        const data = docSnap.data();
+        const targetPc = sanitizeTargetPc(data.targetPc);
+        if (
+          !targetPc ||
+          targetPc.trim().toLowerCase() !== params.clearScope.receivingPc.trim().toLowerCase()
+        ) {
+          continue;
+        }
+
+        const senderRole = sanitizeSenderRole(data.senderRole);
+        const senderName = String(data.senderName || '');
+        const senderDeviceId =
+          typeof data.senderDeviceId === 'string' ? data.senderDeviceId : undefined;
+        if (
+          params.clearScope.threadKey !== 'ALL' &&
+          getStaffSenderThreadKey({ senderRole, senderName, senderDeviceId }) !==
+            params.clearScope.threadKey
+        ) {
+          continue;
+        }
+
+        transfersById.set(docSnap.id, {
+          id: docSnap.id,
+          officeId: SHARED_OFFICE_ID,
+          senderRole,
+          senderName,
+          senderDeviceId,
+          fileName: String(data.fileName || 'Untitled file'),
+          fileExt: String(data.fileExt || 'bin'),
+          mimeType: String(data.mimeType || 'application/octet-stream'),
+          fileSize: typeof data.fileSize === 'number' ? data.fileSize : 0,
+          chunkCount: typeof data.chunkCount === 'number' ? data.chunkCount : 0,
+          fileUrl: isValidStorageFileUrl(data.fileUrl) ? data.fileUrl : undefined,
+          storagePath: sanitizeStoragePath(data.storagePath),
+          taskTag:
+            data.taskTag === 'Print' || data.taskTag === 'Email' ? data.taskTag : 'Save',
+          note: String(data.note || ''),
+          status: data.status === 'done' ? 'done' : 'pending',
+          targetPc,
+          transferMode: sanitizeTransferMode(data.transferMode),
+          createdAt: data.createdAt ?? null,
+          updatedAt: data.updatedAt ?? null,
+        });
+      }
+    } catch {
+      // Proceed with the items already loaded in memory
+    }
+  }
+
+  if (params.clearScope?.maybeTruncatedReturns) {
+    try {
+      const olderReturnsSnap = await getDocs(
+        query(
+          collection(db, 'offices', SHARED_OFFICE_ID, 'officeReturns'),
+          where('officeId', '==', SHARED_OFFICE_ID),
+          limit(200)
+        )
+      );
+      for (const docSnap of olderReturnsSnap.docs) {
+        if (returnsById.has(docSnap.id)) continue;
+        const data = docSnap.data();
+        const recipientRole = sanitizeRecipientRole(data.recipientRole);
+        if (
+          params.clearScope.threadKey !== 'ALL' &&
+          (!params.clearScope.senderRole || recipientRole !== params.clearScope.senderRole)
+        ) {
+          continue;
+        }
+        returnsById.set(docSnap.id, {
+          id: docSnap.id,
+          officeId: SHARED_OFFICE_ID,
+          fromPc: sanitizeTargetPc(data.fromPc),
+          recipientRole,
+          fileName: String(data.fileName || 'File'),
+          fileExt: String(data.fileExt || 'bin'),
+          mimeType: String(data.mimeType || 'application/octet-stream'),
+          fileSize: typeof data.fileSize === 'number' ? data.fileSize : 0,
+          chunkCount: typeof data.chunkCount === 'number' ? data.chunkCount : 0,
+          fileUrl: isValidStorageFileUrl(data.fileUrl) ? data.fileUrl : undefined,
+          storagePath: sanitizeStoragePath(data.storagePath),
+          note: String(data.note || ''),
+          createdAt: data.createdAt ?? null,
+          updatedAt: data.updatedAt ?? null,
+        });
+      }
+    } catch {
+      // Proceed with the returns already loaded in memory
+    }
+  }
+
+  const allTransfers = Array.from(transfersById.values());
+  const allReturns = Array.from(returnsById.values());
+
+  // 1. Collect all Supabase Cloud storage paths (strictly skipping "avatars/" and Fast LAN URLs)
+  const supabasePaths = collectDeletableSupabasePaths([...allTransfers, ...allReturns]);
+
+  // 2. Clean browser IndexedDB blobs for any Direct Wi-Fi transfers (never touches D:\Site Drop)
+  const wifiDeleteTasks: Promise<void>[] = [];
+  for (const t of allTransfers) {
+    if (t.transferMode === 'wifi') {
+      wifiDeleteTasks.push(deleteLocalWifiTransfer(t.id));
+    }
+  }
+
+  // 3. Build Firestore DocumentReferences to permanently delete (including legacy chunk subcollections)
+  const refsToDelete: DocumentReference[] = [];
+  const legacyChunkFetches: Promise<void>[] = [];
+
+  for (const t of allTransfers) {
+    if (!isSafeFirestoreDocId(t.id)) continue;
+    if (t.transferMode === 'cloud') {
+      refsToDelete.push(doc(db, 'offices', SHARED_OFFICE_ID, 'transfers', t.id));
+      if (t.chunkCount > 0) {
+        legacyChunkFetches.push(
+          getDocs(
+            query(
+              collection(db, 'offices', SHARED_OFFICE_ID, 'transfers', t.id, 'chunks'),
+              where('transferId', '==', t.id),
+              limit(30)
+            )
+          )
+            .then((snap) => {
+              for (const d of snap.docs) refsToDelete.push(d.ref);
+            })
+            .catch(() => {
+              // Best-effort legacy chunk cleanup
+            })
+        );
+      }
+    }
+    // Clean up matching sentReceipts doc (safe no-op if absent)
+    refsToDelete.push(doc(db, 'offices', SHARED_OFFICE_ID, 'sentReceipts', t.id));
+  }
+
+  for (const r of allReturns) {
+    if (!isSafeFirestoreDocId(r.id)) continue;
+    refsToDelete.push(doc(db, 'offices', SHARED_OFFICE_ID, 'officeReturns', r.id));
+    if (r.chunkCount > 0) {
+      legacyChunkFetches.push(
+        getDocs(
+          query(
+            collection(db, 'offices', SHARED_OFFICE_ID, 'officeReturns', r.id, 'chunks'),
+            where('returnId', '==', r.id),
+            limit(30)
+          )
+        )
+          .then((snap) => {
+            for (const d of snap.docs) refsToDelete.push(d.ref);
+          })
+          .catch(() => {
+            // Best-effort legacy chunk cleanup
+          })
+      );
+    }
+  }
+
+  if (legacyChunkFetches.length > 0) {
+    await Promise.allSettled(legacyChunkFetches);
+  }
+
+  // 4. Execute Firestore chunked deletions (up to 400 per writeBatch), Supabase bucket removal, and IndexedDB cleanup
+  const storagePromise =
+    supabasePaths.length > 0
+      ? deleteFilesFromSupabaseStorage(supabasePaths)
+      : Promise.resolve();
+  const wifiPromise =
+    wifiDeleteTasks.length > 0 ? Promise.allSettled(wifiDeleteTasks) : Promise.resolve();
 
   try {
-    const batch = writeBatch(db);
-    for (const chunkDoc of chunkDocs) {
-      batch.delete(chunkDoc.ref);
+    await commitChunkedFirestoreDeletes(
+      refsToDelete,
+      `offices/${SHARED_OFFICE_ID}/transfers`
+    );
+  } finally {
+    await Promise.allSettled([storagePromise, wifiPromise]);
+  }
+}
+
+export async function removeTransfer(transfer: FileTransfer): Promise<void> {
+  await permanentlyDeleteStaffMessages({ transfers: [transfer], returns: [] });
+}
+
+/**
+ * Zero-storage relay cleanup: called ONLY AFTER a Cloud transfer addressed to the active
+ * Office PC has been saved safely to local disk (or immediately for text/voice messages
+ * with no external file) and persisted into the PC's localStorage chat history.
+ * Deletes the Firestore transfer document (plus any legacy chunks) and removes the file
+ * from Supabase Storage bucket "files" (strictly skipping "avatars/").
+ */
+export async function relayDeleteDeliveredTransfer(transfer: FileTransfer): Promise<void> {
+  if (!transfer?.id || !isSafeFirestoreDocId(transfer.id)) return;
+
+  const refsToDelete: DocumentReference[] = [
+    doc(db, 'offices', SHARED_OFFICE_ID, 'transfers', transfer.id),
+  ];
+
+  if (transfer.chunkCount > 0) {
+    try {
+      const snap = await getDocs(
+        query(
+          collection(db, 'offices', SHARED_OFFICE_ID, 'transfers', transfer.id, 'chunks'),
+          where('transferId', '==', transfer.id),
+          limit(30)
+        )
+      );
+      for (const d of snap.docs) {
+        refsToDelete.push(d.ref);
+      }
+    } catch {
+      // Best-effort legacy chunk cleanup
     }
-    batch.delete(doc(db, 'offices', SHARED_OFFICE_ID, 'transfers', transfer.id));
-    batch.delete(doc(db, 'offices', SHARED_OFFICE_ID, 'sentReceipts', transfer.id));
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, transferPath);
+  }
+
+  const supabasePaths = collectDeletableSupabasePaths([transfer]);
+
+  await commitChunkedFirestoreDeletes(
+    refsToDelete,
+    `offices/${SHARED_OFFICE_ID}/transfers/${transfer.id}`
+  );
+
+  if (supabasePaths.length > 0) {
+    await deleteFilesFromSupabaseStorage(supabasePaths);
   }
 }
 
@@ -1038,7 +1343,7 @@ async function sendOfficeReturnCore(
     BLUEPRINT_LIMITS.MIME_TYPE_MAX_LENGTH
   );
   const cleanNote = sanitizeNote(input.note);
-  const cleanFromPc = sanitizeTargetPc(input.fromPc);
+  const cleanFromPc = sanitizeTargetPc(input.fromPc, DEFAULT_OFFICE_PC_NAMES[0]);
 
   const returnId = generateTransferDocId();
   const returnPath = `offices/${SHARED_OFFICE_ID}/officeReturns/${returnId}`;
@@ -1193,36 +1498,5 @@ export async function downloadOfficeReturnBlob(item: OfficeReturn): Promise<Blob
 }
 
 export async function deleteOfficeReturn(item: OfficeReturn): Promise<void> {
-  const returnPath = `offices/${SHARED_OFFICE_ID}/officeReturns/${item.id}`;
-
-  if (item.storagePath) {
-    await deleteFileFromSupabaseStorage(item.storagePath);
-  }
-
-  let chunkDocs: { ref: ReturnType<typeof doc> }[] = [];
-  if (item.chunkCount > 0) {
-    try {
-      const snap = await getDocs(
-        query(
-          collection(db, 'offices', SHARED_OFFICE_ID, 'officeReturns', item.id, 'chunks'),
-          where('returnId', '==', item.id),
-          limit(30)
-        )
-      );
-      chunkDocs = snap.docs;
-    } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, `${returnPath}/chunks`);
-    }
-  }
-
-  try {
-    const batch = writeBatch(db);
-    for (const d of chunkDocs) {
-      batch.delete(d.ref);
-    }
-    batch.delete(doc(db, 'offices', SHARED_OFFICE_ID, 'officeReturns', item.id));
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, returnPath);
-  }
+  await permanentlyDeleteStaffMessages({ transfers: [], returns: [item] });
 }

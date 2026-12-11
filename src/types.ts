@@ -207,17 +207,6 @@ export const BLUEPRINT_LIMITS = {
 } as const;
 
 export const SENDER_ROLES: readonly PresetSenderRole[] = PRESET_SENDER_ROLES;
-export const OFFICE_RETURN_RECIPIENTS: readonly string[] = [
-  'All',
-  'CEO',
-  'Manager',
-  'Supervisor',
-  'HSE',
-  'CAPA',
-  'Office Staff',
-  'QC',
-  'Surveyor',
-  'Others',
-] as const;
+export const OFFICE_RETURN_RECIPIENTS: readonly string[] = PRESET_SENDER_ROLES;
 export const TASK_TAGS: readonly TaskTag[] = ['Print', 'Email', 'Save'] as const;
-export const TARGET_PCS: readonly TargetPc[] = ['All PCs', 'Nisar Sahab', 'Subhan Ali', 'Waqar Ali'] as const;
+export const TARGET_PCS: readonly TargetPc[] = DEFAULT_OFFICE_PC_NAMES;

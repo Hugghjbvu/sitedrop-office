@@ -77,7 +77,11 @@ interface PcDirectChatPaneProps {
   onDismissAutoSaveError: () => void;
   onOpenPreview: (transfer: FileTransfer) => void;
   onLocalWifiMessageSent: (message: PcDirectMessage) => void;
-  onHideIdsLocally: (ids: string[]) => void;
+  onDeleteMessages: (params: {
+    messages: readonly PcDirectMessage[];
+    peerPc: OfficePcName;
+    isClearChat: boolean;
+  }) => Promise<void>;
 }
 
 export function PcDirectChatPane({
@@ -92,7 +96,7 @@ export function PcDirectChatPane({
   onDismissAutoSaveError,
   onOpenPreview,
   onLocalWifiMessageSent,
-  onHideIdsLocally,
+  onDeleteMessages,
 }: PcDirectChatPaneProps) {
   const [composerText, setComposerText] = useState('');
   const [attachedFiles, setAttachedFiles] = useState<File[]>([]);
@@ -340,25 +344,32 @@ export function PcDirectChatPane({
     if (!deleteDialog) return;
     setActionError(null);
     if (deleteDialog.mode === 'message') {
-      const targetId = deleteDialog.msg.id;
+      const targetMsg = deleteDialog.msg;
       setDeleteDialog(null);
       setDeletingIds((prev) => {
         const next = new Set(prev);
-        next.add(targetId);
+        next.add(targetMsg.id);
         return next;
       });
       window.setTimeout(() => {
-        onHideIdsLocally([`pc_${targetId}`]);
         setDeletingIds((prev) => {
           const next = new Set(prev);
-          next.delete(targetId);
+          next.delete(targetMsg.id);
           return next;
         });
-      }, 200);
+        void onDeleteMessages({
+          messages: [targetMsg],
+          peerPc,
+          isClearChat: false,
+        }).catch((err) => {
+          setActionError(getFriendlyErrorMessage(err));
+        });
+      }, 190);
       return;
     }
 
-    const msgIds = messages.map((m) => m.id);
+    const msgsToDelete = messages.slice();
+    const msgIds = msgsToDelete.map((m) => m.id);
     setDeleteDialog(null);
     if (msgIds.length === 0) return;
 
@@ -368,13 +379,19 @@ export function PcDirectChatPane({
       return next;
     });
     window.setTimeout(() => {
-      onHideIdsLocally(msgIds.map((id) => `pc_${id}`));
       setDeletingIds((prev) => {
         const next = new Set(prev);
         for (const id of msgIds) next.delete(id);
         return next;
       });
-    }, 200);
+      void onDeleteMessages({
+        messages: msgsToDelete,
+        peerPc,
+        isClearChat: true,
+      }).catch((err) => {
+        setActionError(getFriendlyErrorMessage(err));
+      });
+    }, 190);
   };
 
 
@@ -455,7 +472,7 @@ export function PcDirectChatPane({
             const canPrint = !isText && !isVoice && isDirectlyPrintable(msg.fileExt);
             const clock = formatRelativeTime(msg.createdAt ? msg.createdAt.toDate() : null).clock;
             const adapted = pcMessageToTransferAdapter(msg);
-            const isAutoSaved = savedIds.has(msg.id);
+            const isAutoSaved = Boolean(msg.savedPath || savedIds.has(msg.id));
             const isPrinting = printingId === msg.id;
             const isDownloading = downloadingId === msg.id;
             const isDeletingMsg = deletingIds.has(msg.id);

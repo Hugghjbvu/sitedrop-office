@@ -54,7 +54,12 @@ const MAX_STORED_SAVED_IDS = 500;
 export function getDesktopBridge(): SiteDropDesktopBridge | null {
   if (typeof window === 'undefined') return null;
   const bridge = window.siteDropDesktop;
-  return bridge?.isDesktopApp ? bridge : null;
+  if (!bridge) return null;
+  return bridge.isDesktopApp ||
+    typeof bridge.saveFile === 'function' ||
+    typeof bridge.saveFileToDisk === 'function'
+    ? bridge
+    : null;
 }
 
 export function isDesktopAutoSaveAvailable(): boolean {
@@ -158,6 +163,14 @@ export function extractSavedPathFromResult(
   if (!res) return undefined;
   const candidate = res.savedPath ?? res.filePath ?? res.path;
   return typeof candidate === 'string' && candidate.trim() ? candidate.trim() : undefined;
+}
+
+export function extractSavedFileUrlFromResult(
+  res: SiteDropSaveFileResult | null | undefined
+): string | undefined {
+  if (!res || typeof res.fileUrl !== 'string') return undefined;
+  const trimmed = res.fileUrl.trim();
+  return /^(https?:\/\/|file:\/\/)/i.test(trimmed) ? trimmed : undefined;
 }
 
 /**
@@ -294,10 +307,10 @@ export async function saveTransferToDesktopDisk(
   const fileName = buildAutoSaveFileName(transfer.senderName, transfer.fileName);
 
   const saveFn =
-    typeof bridge.saveFileToDisk === 'function'
-      ? bridge.saveFileToDisk.bind(bridge)
-      : typeof bridge.saveFile === 'function'
-        ? bridge.saveFile.bind(bridge)
+    typeof bridge.saveFile === 'function'
+      ? bridge.saveFile.bind(bridge)
+      : typeof bridge.saveFileToDisk === 'function'
+        ? bridge.saveFileToDisk.bind(bridge)
         : null;
   if (!saveFn) {
     return { ok: false, reason: 'Desktop save method unavailable' };

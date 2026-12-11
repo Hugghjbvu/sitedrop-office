@@ -96,29 +96,19 @@ export interface OnlineOfficePeer {
 export type WifiLinkStatus = 'checking' | 'connected' | 'cloud';
 
 /**
- * Matches online Office PCs for a given Staff "Send To" target:
- * - "All PCs": connects to ANY online PC (regardless of its Receiving PC setting).
- * - Specific PC (Nisar Sahab / Subhan Ali / Waqar Ali): connects to that PC (or any PC listening to "All PCs"),
- *   prioritizing exact matches first.
+ * Matches online Office PCs for a specific Staff "Send To" Office PC.
  */
 export function filterMatchingPeers(
   peers: OnlineOfficePeer[],
   targetPc: TargetPc
 ): OnlineOfficePeer[] {
   if (peers.length === 0) return [];
-
-  if (targetPc === 'All PCs') {
-    return [...peers].sort((a, b) => b.lastSeenAtMs - a.lastSeenAtMs);
-  }
+  const normalizedTarget = typeof targetPc === 'string' ? targetPc.trim().toLowerCase() : '';
+  if (!normalizedTarget || normalizedTarget === 'all pcs') return [];
 
   return peers
-    .filter((peer) => peer.receivingPc === targetPc || peer.receivingPc === 'All PCs')
-    .sort((a, b) => {
-      const exactA = a.receivingPc === targetPc ? 1 : 0;
-      const exactB = b.receivingPc === targetPc ? 1 : 0;
-      if (exactB !== exactA) return exactB - exactA;
-      return b.lastSeenAtMs - a.lastSeenAtMs;
-    });
+    .filter((peer) => peer.receivingPc.trim().toLowerCase() === normalizedTarget)
+    .sort((a, b) => b.lastSeenAtMs - a.lastSeenAtMs);
 }
 
 /**

@@ -345,7 +345,7 @@ export function resolveLanEndpointForPc(
 }
 
 /**
- * Resolves verified reachable Fast LAN PC(s) for either a single selected Office PC or "All PCs".
+ * Resolves the verified reachable Fast LAN endpoint for the selected specific Office PC.
  * Checks Firestore office_pcs IPs first (verified via pingLanPc), then falls back to UDP discoverLanPcs().
  */
 export function resolveMatchingLanPcs(
@@ -354,76 +354,27 @@ export function resolveMatchingLanPcs(
   options?: { skipCache?: boolean }
 ): DiscoveredLanPc[] {
   if (!isAndroidNativeApp()) return [];
+  const cleanTarget = typeof targetPc === 'string' ? targetPc.trim() : '';
+  if (!cleanTarget || cleanTarget.toLowerCase() === 'all pcs') return [];
 
-  if (targetPc !== 'All PCs') {
-    const resolved = resolveLanEndpointForPc(targetPc, officePcs, options);
-    return resolved ? [resolved] : [];
-  }
-
-  // "All PCs": resolve every known Firestore PC (Firestore IP first, UDP fallback)
-  // plus any extra UDP-discovered PCs not yet in officePcs.
-  const discovered = discoverLanPcs();
-  const results: DiscoveredLanPc[] = [];
-  const seenEndpoints = new Set<string>();
-  const seenPcKeys = new Set<string>();
-
-  const pushUnique = (endpoint: DiscoveredLanPc) => {
-    const addrKey = endpoint.ip
-      ? `${endpoint.ip}:${endpoint.port}`
-      : endpoint.url.toLowerCase();
-    if (seenEndpoints.has(addrKey)) return;
-    seenEndpoints.add(addrKey);
-    seenPcKeys.add(normalizePcKey(endpoint.pcName));
-    results.push(endpoint);
-  };
-
-  for (const pcDoc of officePcs) {
-    const resolved = resolveLanEndpointForPc(pcDoc.name, officePcs, {
-      skipCache: options?.skipCache,
-      discoveredOverride: discovered,
-    });
-    if (resolved) pushUnique(resolved);
-  }
-
-  const canPing = hasNativeLanPing();
-  for (const item of discovered) {
-    if (seenPcKeys.has(normalizePcKey(item.pcName))) continue;
-    const port = normalizeLanPort(item.port);
-    if (item.ip) {
-      if (!canPing || pingLanPc(item.ip, port)) {
-        const endpoint: DiscoveredLanPc = {
-          pcName: item.pcName,
-          ip: item.ip,
-          port,
-          url: `http://${item.ip}:${port}`,
-        };
-        setCachedLanPc(item.pcName, endpoint);
-        pushUnique(endpoint);
-      }
-    } else if (!canPing && item.url) {
-      pushUnique(item);
-    }
-  }
-
-  return results;
+  const resolved = resolveLanEndpointForPc(cleanTarget, officePcs, options);
+  return resolved ? [resolved] : [];
 }
 
 export function findMatchingLanPcs(
   targetPc: TargetPc,
   options?: { verifyPing?: boolean }
 ): DiscoveredLanPc[] {
+  const cleanTarget = typeof targetPc === 'string' ? targetPc.trim() : '';
+  if (!cleanTarget || cleanTarget.toLowerCase() === 'all pcs') return [];
+
   const discovered = discoverLanPcs();
   if (discovered.length === 0) return [];
 
-  let matched: DiscoveredLanPc[];
-  if (targetPc === 'All PCs') {
-    matched = discovered;
-  } else {
-    const normalizedTarget = normalizePcKey(targetPc);
-    matched = discovered.filter(
-      (pc) => normalizePcKey(pc.pcName) === normalizedTarget
-    );
-  }
+  const normalizedTarget = normalizePcKey(cleanTarget);
+  const matched = discovered.filter(
+    (pc) => normalizePcKey(pc.pcName) === normalizedTarget
+  );
 
   if (options?.verifyPing && matched.length > 0 && hasNativeLanPing()) {
     return matched.filter((pc) => pingLanPc(pc.ip, pc.port));

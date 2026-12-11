@@ -21,6 +21,7 @@ export interface SiteDropSaveFileResult {
   savedPath?: string;
   filePath?: string;
   path?: string;
+  fileUrl?: string;
   reason?: string;
 }
 

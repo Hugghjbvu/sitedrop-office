@@ -269,29 +269,39 @@ export function MobileMessengerView({
   const [profileOpen, setProfileOpen] = useState(false);
 
   const targetPcOptions = useMemo<TargetPc[]>(
-    () => ['All PCs', ...officePcNames],
+    () => (officePcNames.length > 0 ? [...officePcNames] : [...DEFAULT_OFFICE_PC_NAMES]),
     [officePcNames]
   );
 
   const [targetPc, setTargetPc] = useState<TargetPc>(() => {
+    const fallback = officePcNames[0] || DEFAULT_OFFICE_PC_NAMES[0];
     try {
-      return sanitizeTargetPc(localStorage.getItem(TARGET_PC_STORAGE_KEY));
+      const saved = sanitizeTargetPc(localStorage.getItem(TARGET_PC_STORAGE_KEY));
+      if (saved) return saved;
     } catch {
-      return 'All PCs';
+      // Ignore storage error
     }
+    return fallback;
   });
   const [pcMenuOpen, setPcMenuOpen] = useState(false);
   const { mounted: pcMenuMounted, closing: pcMenuClosing } = useAnimatedMount(pcMenuOpen, 155);
 
   useEffect(() => {
-    if (
-      targetPc !== 'All PCs' &&
-      officePcNames.length > 0 &&
-      !officePcNames.includes(targetPc)
-    ) {
-      setTargetPc('All PCs');
+    if (officePcNames.length === 0) return;
+    const isInvalidOrBroadcast =
+      !targetPc || targetPc.trim().toLowerCase() === 'all pcs';
+    const livePcsLoaded = officePcs.length > 0;
+    if (isInvalidOrBroadcast) {
+      setTargetPc(officePcNames[0]);
+      return;
     }
-  }, [targetPc, officePcNames]);
+    if (livePcsLoaded && !officePcNames.includes(targetPc)) {
+      const caseMatch = officePcNames.find(
+        (name) => name.trim().toLowerCase() === targetPc.trim().toLowerCase()
+      );
+      setTargetPc(caseMatch ?? officePcNames[0]);
+    }
+  }, [targetPc, officePcNames, officePcs.length]);
 
   const [taskTag, setTaskTag] = useState<TaskTag>('Print');
   const [urgent, setUrgent] = useState(false);
@@ -492,8 +502,8 @@ export function MobileMessengerView({
   const hasMatchingLanPc = useCallback(
     (pc: TargetPc): boolean => {
       if (isCellularOrOffline || discoveredLanPcs.length === 0) return false;
-      if (pc === 'All PCs') return true;
       const normalized = pc.trim().toLowerCase();
+      if (!normalized || normalized === 'all pcs') return false;
       return discoveredLanPcs.some((item) => item.pcName.trim().toLowerCase() === normalized);
     },
     [discoveredLanPcs, isCellularOrOffline]
@@ -583,7 +593,7 @@ export function MobileMessengerView({
         fileSize: local?.fileSize ?? 0,
         note: local?.note ?? '',
         taskTag: local?.taskTag ?? receipt?.taskTag ?? 'Print',
-        targetPc: local?.targetPc ?? receipt?.targetPc ?? 'All PCs',
+        targetPc: local?.targetPc || receipt?.targetPc || targetPc,
         transferMode: local?.transferMode ?? receipt?.transferMode ?? 'cloud',
         status: receipt?.status ?? 'pending',
         pcReply: receipt?.pcReply ?? '',
@@ -1057,7 +1067,7 @@ export function MobileMessengerView({
 
           const anySucceeded = lanResults.some((res) => res.status === 'fulfilled');
           if (!anySucceeded) {
-            clearCachedLanPc(sentTarget === 'All PCs' ? undefined : sentTarget);
+            clearCachedLanPc(sentTarget);
             const firstRejected = lanResults.find(
               (res): res is PromiseRejectedResult => res.status === 'rejected'
             );
@@ -1884,7 +1894,7 @@ export function MobileMessengerView({
                   <div className="bg-white border border-slate-200/90 text-slate-900 rounded-2xl rounded-bl-sm px-3 py-2.5 shadow-2xs space-y-2 min-w-0">
                     <div className="flex items-center justify-between gap-3 text-[11px]">
                       <span className="font-semibold text-orange-700">
-                        {ret.fromPc === 'All PCs' ? 'Office PC' : `${ret.fromPc} · Office`}
+                        {ret.fromPc ? `${ret.fromPc} · Office` : 'Office PC'}
                       </span>
                       <div className="inline-flex items-center gap-1.5 shrink-0">
                         <span className="text-slate-400 font-mono tabular-nums">{time.clock}</span>

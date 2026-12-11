@@ -29,14 +29,16 @@ import {
 } from 'lucide-react';
 import { copyLoadedImageToClipboard, copyTextToClipboard } from '../lib/copyImage';
 import { downloadTransferDirectly, printTransferDirectly } from '../lib/directPrint';
-import { hideMessageIdsLocally, loadHiddenMessageIds } from '../lib/localHiddenStore';
+import { loadHiddenMessageIds } from '../lib/localHiddenStore';
 import {
   downloadOfficeReturnBlob,
   downloadTransferBlob,
+  getStaffSenderThreadKey,
   parseVoiceDurationFromFileName,
   sendOfficeReturnFile,
   sendOfficeReturnTextMessage,
   sendOfficeReturnVoiceNote,
+  type ClearStaffChatScope,
 } from '../lib/officeStore';
 import {
   isUrgentTransfer,
@@ -153,13 +155,20 @@ interface DesktopMessengerViewProps {
   onOpenPreview: (transfer: FileTransfer) => void;
   onToggleStatus: (transfer: FileTransfer) => Promise<void>;
   onSendReply: (transfer: FileTransfer, replyText: string, markDone?: boolean) => Promise<void>;
+  onDeleteStaffItems: (params: {
+    transfers: readonly FileTransfer[];
+    returns: readonly OfficeReturn[];
+    clearScope?: Omit<ClearStaffChatScope, 'maybeTruncatedTransfers' | 'maybeTruncatedReturns'>;
+  }) => Promise<void>;
+  onDeletePcMessages: (params: {
+    messages: readonly PcDirectMessage[];
+    peerPc: OfficePcName;
+    isClearChat: boolean;
+  }) => Promise<void>;
 }
 
 function getSenderThreadKey(item: FileTransfer): string {
-  const cleanName = (item.senderName || '').trim().toLowerCase();
-  if (cleanName) return `${item.senderRole}:${cleanName}`;
-  if (item.senderDeviceId) return `${item.senderRole}:${item.senderDeviceId}`;
-  return `${item.senderRole}:unnamed`;
+  return getStaffSenderThreadKey(item);
 }
 
 function getPreviewSummary(item: FileTransfer): string {
@@ -231,6 +240,8 @@ export function DesktopMessengerView({
   onOpenPreview,
   onToggleStatus,
   onSendReply,
+  onDeleteStaffItems,
+  onDeletePcMessages,
 }: DesktopMessengerViewProps) {
   const receivingPc = myPc;
   const [sidebarTab, setSidebarTab] = useState<'staff' | 'office'>('staff');
@@ -242,8 +253,8 @@ export function DesktopMessengerView({
     loadPcReadTimestamps()
   );
 
-  // Per-bubble actions & local Delete state
-  const [hiddenIds, setHiddenIds] = useState<Set<string>>(() => loadHiddenMessageIds());
+  // Per-bubble actions & Delete state
+  const [hiddenIds] = useState<Set<string>>(() => loadHiddenMessageIds());
   const [deletingIds, setDeletingIds] = useState<Set<string>>(() => new Set());
   const [pcSelectorOpen, setPcSelectorOpen] = useState(false);
   const { mounted: pcSelectorMounted, closing: pcSelectorClosing } = useAnimatedMount(
@@ -291,10 +302,6 @@ export function DesktopMessengerView({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [pcSelectorOpen]);
 
-  const handleHideIdsLocally = (ids: string[]) => {
-    setHiddenIds(hideMessageIdsLocally(ids));
-  };
-
   const allPcNames = useMemo(() => officePcs.map((pc) => pc.name), [officePcs]);
   const otherOfficePcs = useMemo(
     () => getOtherOfficePcs(myPc, allPcNames),
@@ -307,11 +314,12 @@ export function DesktopMessengerView({
     return otherOfficePcs.includes(candidate) ? candidate : null;
   }, [selectedThreadKey, otherOfficePcs]);
 
-  // Filter transfers matching this Office PC (or All PCs) and not hidden locally
+  // Filter transfers strictly matching this specific Office PC and not hidden locally
   const pcTransfers = useMemo(() => {
+    const mine = receivingPc.trim().toLowerCase();
     return transfers.filter(
       (item) =>
-        (item.targetPc === receivingPc || item.targetPc === 'All PCs') &&
+        item.targetPc.trim().toLowerCase() === mine &&
         !hiddenIds.has(`tr_${item.id}`)
     );
   }, [transfers, receivingPc, hiddenIds]);
@@ -582,7 +590,7 @@ export function DesktopMessengerView({
     if (activeThread) {
       setComposerRecipient(activeThread.senderRole);
     } else {
-      setComposerRecipient('All');
+      setComposerRecipient('Office Staff');
     }
     setReplyTarget(null);
     setDeleteDialog(null);
@@ -638,7 +646,7 @@ export function DesktopMessengerView({
     // Include PC -> Mobile sent returns when viewing 'all' filter without search narrowing out returns
     if (quickFilter === 'all') {
       const matchingReturns = visibleOfficeReturns.filter((ret) => {
-        if (activeThread && ret.recipientRole !== 'All' && ret.recipientRole !== activeThread.senderRole) {
+        if (activeThread && ret.recipientRole !== activeThread.senderRole) {
           return false;
         }
         if (q) {
@@ -710,38 +718,60 @@ export function DesktopMessengerView({
         return next;
       });
       window.setTimeout(() => {
-        handleHideIdsLocally([entry.id]);
         setDeletingIds((prev) => {
           const next = new Set(prev);
           next.delete(entry.id);
           return next;
         });
-      }, 200);
+        void onDeleteStaffItems({
+          transfers: entry.kind === 'transfer' ? [entry.item] : [],
+          returns: entry.kind === 'return' ? [entry.item] : [],
+        }).catch((err) => {
+          setActionError(getFriendlyErrorMessage(err));
+        });
+      }, 190);
       return;
     }
 
-    // Clear entire active chat locally on this PC only
-    const idsToHide = [
-      ...activeChatTransfers.map((t) => `tr_${t.id}`),
-      ...activeChatReturns.map((r) => `ret_${r.id}`),
+    // Permanently clear active chat from Firestore + Supabase Cloud + local state/localStorage
+    const transfersToDelete = activeChatTransfers.slice();
+    const returnsToDelete = activeChatReturns.slice();
+    const idsToAnimate = [
+      ...transfersToDelete.map((t) => `tr_${t.id}`),
+      ...returnsToDelete.map((r) => `ret_${r.id}`),
     ];
+    const clearScope: Omit<
+      ClearStaffChatScope,
+      'maybeTruncatedTransfers' | 'maybeTruncatedReturns'
+    > = {
+      receivingPc,
+      threadKey: activeThread ? activeThread.key : 'ALL',
+      senderRole: activeThread?.senderRole,
+    };
+
     setReplyTarget(null);
     setDeleteDialog(null);
-    if (idsToHide.length === 0) return;
+    if (idsToAnimate.length === 0) return;
 
     setDeletingIds((prev) => {
       const next = new Set(prev);
-      for (const id of idsToHide) next.add(id);
+      for (const id of idsToAnimate) next.add(id);
       return next;
     });
     window.setTimeout(() => {
-      handleHideIdsLocally(idsToHide);
       setDeletingIds((prev) => {
         const next = new Set(prev);
-        for (const id of idsToHide) next.delete(id);
+        for (const id of idsToAnimate) next.delete(id);
         return next;
       });
-    }, 200);
+      void onDeleteStaffItems({
+        transfers: transfersToDelete,
+        returns: returnsToDelete,
+        clearScope,
+      }).catch((err) => {
+        setActionError(getFriendlyErrorMessage(err));
+      });
+    }, 190);
   };
 
   const handleCopyText = async (item: FileTransfer) => {
@@ -1537,7 +1567,7 @@ export function DesktopMessengerView({
           onDismissAutoSaveError={onDismissAutoSaveError}
           onOpenPreview={onOpenPreview}
           onLocalWifiMessageSent={onLocalPcWifiMessageSent}
-          onHideIdsLocally={handleHideIdsLocally}
+          onDeleteMessages={onDeletePcMessages}
         />
       ) : (
       <section className="flex-1 flex flex-col min-w-0 bg-[#F1F5F9]">
@@ -2261,7 +2291,7 @@ export function DesktopMessengerView({
                     ])
                   ).map((role) => (
                     <option key={role} value={role}>
-                      {role === 'All' ? 'All Staff' : role}
+                      {role}
                     </option>
                   ))}
                 </select>

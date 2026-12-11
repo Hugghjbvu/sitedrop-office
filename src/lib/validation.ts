@@ -164,9 +164,10 @@ export function sanitizeSenderRole(raw: unknown): string {
 }
 
 export function sanitizeRecipientRole(raw: unknown): string {
-  if (typeof raw !== 'string') return 'All';
+  if (typeof raw !== 'string') return 'Office Staff';
   const cleaned = raw.replace(/\s+/g, ' ').trim().slice(0, BLUEPRINT_LIMITS.SENDER_ROLE_MAX_LENGTH);
-  return cleaned.length > 0 ? cleaned : 'All';
+  if (!cleaned || cleaned.toLowerCase() === 'all') return 'Office Staff';
+  return cleaned;
 }
 
 export function sanitizeNote(raw: string): string {
@@ -211,11 +212,10 @@ export function sanitizeOfficePcName(raw: unknown): string {
   return cleaned;
 }
 
-export function sanitizeTargetPc(raw: unknown): TargetPc {
-  if (typeof raw !== 'string') return 'All PCs';
-  const cleaned = raw.replace(/\s+/g, ' ').trim().slice(0, BLUEPRINT_LIMITS.TARGET_PC_MAX_LENGTH);
-  if (!cleaned || cleaned.toLowerCase() === 'all pcs') return 'All PCs';
-  return cleaned;
+export function sanitizeTargetPc(raw: unknown, fallbackPc = ''): TargetPc {
+  const specific = sanitizeOfficePcName(raw);
+  if (specific) return specific;
+  return sanitizeOfficePcName(fallbackPc);
 }
 
 export function sanitizeTransferMode(raw: unknown): TransferMode {
