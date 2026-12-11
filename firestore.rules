@@ -33,11 +33,11 @@ service cloud.firestore {
     }
 
     function isValidTargetPc(name) {
-      return name is string && name.size() >= 1 && name.size() <= 30;
+      return name is string && name.size() >= 1 && name.size() <= 30 && name.trim().lower() != 'all pcs';
     }
 
     function isValidOfficePcName(name) {
-      return isValidTargetPc(name) && name != 'All PCs';
+      return isValidTargetPc(name);
     }
 
     function officeExists(officeId) {
@@ -392,8 +392,7 @@ service cloud.firestore {
       match /transfers/{transferId} {
         allow get: if isSharedOffice(officeId) && isValidId(transferId);
 
-        allow list: if isSharedOffice(officeId) &&
-          resource.data.officeId == officeId;
+        allow list: if isSharedOffice(officeId);
 
         allow create: if isSharedOffice(officeId) &&
           isValidId(transferId) &&
@@ -456,8 +455,7 @@ service cloud.firestore {
       match /sentReceipts/{transferId} {
         allow get: if isSharedOffice(officeId) && isValidId(transferId);
 
-        allow list: if isSharedOffice(officeId) &&
-          resource.data.officeId == officeId;
+        allow list: if isSharedOffice(officeId);
 
         allow create: if isSharedOffice(officeId) &&
           isValidId(transferId) &&
@@ -489,8 +487,7 @@ service cloud.firestore {
       match /officeReturns/{returnId} {
         allow get: if isSharedOffice(officeId) && isValidId(returnId);
 
-        allow list: if isSharedOffice(officeId) &&
-          resource.data.officeId == officeId;
+        allow list: if isSharedOffice(officeId);
 
         allow create: if isSharedOffice(officeId) &&
           isValidId(returnId) &&

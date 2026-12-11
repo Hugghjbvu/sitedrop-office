@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Timestamp, collection, limit, onSnapshot, query, where } from 'firebase/firestore';
+import { Timestamp, collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
 import { DesktopMessengerView } from './components/DesktopMessengerView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FilePreviewModal } from './components/FilePreviewModal';
@@ -1068,7 +1068,7 @@ function OfficeDeskWorkspace({
     const transfersPath = `offices/${SHARED_OFFICE_ID}/transfers`;
     const transfersQuery = query(
       collection(db, 'offices', SHARED_OFFICE_ID, 'transfers'),
-      where('officeId', '==', SHARED_OFFICE_ID),
+      orderBy('createdAt', 'desc'),
       limit(100)
     );
 
@@ -1548,7 +1548,7 @@ function OfficeDeskWorkspace({
             ? {
                 ...params.clearScope,
                 maybeTruncatedTransfers: cloudTransfersCountRef.current >= 100,
-                maybeTruncatedReturns: officeReturnsCountRef.current >= 25,
+                maybeTruncatedReturns: officeReturnsCountRef.current >= 50,
               }
             : undefined,
         });

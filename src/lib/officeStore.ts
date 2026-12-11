@@ -6,6 +6,7 @@ import {
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -857,7 +858,7 @@ export interface ClearStaffChatScope {
   senderRole?: SenderRole;
   /** Set true when the live transfers listener hit its limit(100) window */
   maybeTruncatedTransfers?: boolean;
-  /** Set true when the live returns listener hit its limit(25) window */
+  /** Set true when the live returns listener hit its limit(50) window */
   maybeTruncatedReturns?: boolean;
 }
 
@@ -890,7 +891,7 @@ export async function permanentlyDeleteStaffMessages(params: {
       const olderTransfersSnap = await getDocs(
         query(
           collection(db, 'offices', SHARED_OFFICE_ID, 'transfers'),
-          where('officeId', '==', SHARED_OFFICE_ID),
+          orderBy('createdAt', 'desc'),
           limit(500)
         )
       );
@@ -950,7 +951,7 @@ export async function permanentlyDeleteStaffMessages(params: {
       const allReturnsSnap = await getDocs(
         query(
           collection(db, 'offices', SHARED_OFFICE_ID, 'officeReturns'),
-          where('officeId', '==', SHARED_OFFICE_ID),
+          orderBy('createdAt', 'desc'),
           limit(200)
         )
       );
@@ -1184,8 +1185,12 @@ export async function removeTransferById(transferId: string): Promise<void> {
   }
 }
 
+const SENT_RECEIPT_PRUNE_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+
 /**
- * Subscribes a mobile device to its last 5 sent items with live Pending/Done status & PC quick replies.
+ * Subscribes a mobile device to its own sent items with live Pending/Done status & PC quick replies.
+ * Uses a single-field where('senderDeviceId', '==', ...) query (no composite index required),
+ * prioritizes newest receipts client-side, and auto-prunes delivered receipts older than 7 days once per session.
  */
 export function subscribeMySentReceipts(
   senderDeviceId: string,
@@ -1193,37 +1198,60 @@ export function subscribeMySentReceipts(
 ): () => void {
   const receiptsQuery = query(
     collection(db, 'offices', SHARED_OFFICE_ID, 'sentReceipts'),
-    where('officeId', '==', SHARED_OFFICE_ID),
-    limit(50)
+    where('senderDeviceId', '==', senderDeviceId)
   );
+
+  let hasPrunedOldReceipts = false;
 
   return onSnapshot(
     receiptsQuery,
     (snapshot) => {
-      const items: SentReceipt[] = snapshot.docs
-        .map((docSnap): SentReceipt => {
-          const data = docSnap.data();
-          const senderRole: SenderRole = sanitizeSenderRole(data.senderRole);
-          const taskTag: TaskTag =
-            data.taskTag === 'Print' || data.taskTag === 'Email' ? data.taskTag : 'Save';
-          const status: TransferStatus = data.status === 'done' ? 'done' : 'pending';
-          return {
-            id: docSnap.id,
-            officeId: String(data.officeId || SHARED_OFFICE_ID),
-            transferId: String(data.transferId || docSnap.id),
-            senderDeviceId: String(data.senderDeviceId || ''),
-            senderRole,
-            fileName: String(data.fileName || 'Item'),
-            taskTag,
-            targetPc: sanitizeTargetPc(data.targetPc),
-            transferMode: sanitizeTransferMode(data.transferMode),
-            status,
-            pcReply: String(data.pcReply || ''),
-            createdAt: data.createdAt ?? null,
-            updatedAt: data.updatedAt ?? null,
-          };
-        })
-        .filter((item) => item.senderDeviceId === senderDeviceId);
+      const staleRefs: DocumentReference[] = [];
+      const cutoffMs = Date.now() - SENT_RECEIPT_PRUNE_AGE_MS;
+
+      const items: SentReceipt[] = snapshot.docs.map((docSnap): SentReceipt => {
+        const data = docSnap.data();
+        const senderRole: SenderRole = sanitizeSenderRole(data.senderRole);
+        const taskTag: TaskTag =
+          data.taskTag === 'Print' || data.taskTag === 'Email' ? data.taskTag : 'Save';
+        const status: TransferStatus = data.status === 'done' ? 'done' : 'pending';
+        const createdAt = data.createdAt ?? null;
+
+        if (!hasPrunedOldReceipts && status === 'done' && createdAt) {
+          const createdMs = typeof createdAt.toMillis === 'function' ? createdAt.toMillis() : null;
+          if (createdMs !== null && createdMs < cutoffMs) {
+            staleRefs.push(docSnap.ref);
+          }
+        }
+
+        return {
+          id: docSnap.id,
+          officeId: String(data.officeId || SHARED_OFFICE_ID),
+          transferId: String(data.transferId || docSnap.id),
+          senderDeviceId: String(data.senderDeviceId || ''),
+          senderRole,
+          fileName: String(data.fileName || 'Item'),
+          taskTag,
+          targetPc: sanitizeTargetPc(data.targetPc),
+          transferMode: sanitizeTransferMode(data.transferMode),
+          status,
+          pcReply: String(data.pcReply || ''),
+          createdAt,
+          updatedAt: data.updatedAt ?? null,
+        };
+      });
+
+      if (!hasPrunedOldReceipts) {
+        hasPrunedOldReceipts = true;
+        if (staleRefs.length > 0) {
+          void commitChunkedFirestoreDeletes(
+            staleRefs,
+            `offices/${SHARED_OFFICE_ID}/sentReceipts`
+          ).catch(() => {
+            // Best-effort background pruning of old delivered receipts
+          });
+        }
+      }
 
       items.sort((a, b) => {
         const timeA = a.createdAt ? a.createdAt.toMillis() : Number.MAX_SAFE_INTEGER;
@@ -1232,7 +1260,7 @@ export function subscribeMySentReceipts(
         return a.id.localeCompare(b.id);
       });
 
-      onChange(items.slice(0, 35));
+      onChange(items);
     },
     () => {
       // Non-fatal: keep UI smooth if rules are still syncing
@@ -1409,8 +1437,8 @@ export function subscribeOfficeReturns(
 ): () => void {
   const returnsQuery = query(
     collection(db, 'offices', SHARED_OFFICE_ID, 'officeReturns'),
-    where('officeId', '==', SHARED_OFFICE_ID),
-    limit(25)
+    orderBy('createdAt', 'desc'),
+    limit(50)
   );
 
   return onSnapshot(

@@ -329,26 +329,40 @@ export async function deleteFilesFromSupabaseStorage(
         }
       );
       if (!res.ok) {
+        const bulkErrBody = await res.text().catch(() => '');
+        console.warn(
+          `[SiteDrop Supabase] Bulk DELETE failed (HTTP ${res.status}):`,
+          bulkErrBody || res.statusText,
+          batch
+        );
+
         // Fallback to direct single-object DELETE endpoint if bulk prefixes delete is restricted
         const concurrency = 5;
         for (let j = 0; j < batch.length; j += concurrency) {
           const slice = batch.slice(j, j + concurrency);
           await Promise.allSettled(
-            slice.map((cleanPath) => {
+            slice.map(async (cleanPath) => {
               const encoded = encodeStoragePath(cleanPath);
-              return fetch(
+              const singleRes = await fetch(
                 `${SUPABASE_URL}/storage/v1/object/${SUPABASE_STORAGE_BUCKET}/${encoded}`,
                 {
                   method: 'DELETE',
                   headers: baseHeaders,
                 }
               );
+              if (!singleRes.ok) {
+                const singleErrBody = await singleRes.text().catch(() => '');
+                console.warn(
+                  `[SiteDrop Supabase] Single DELETE failed for "${cleanPath}" (HTTP ${singleRes.status}):`,
+                  singleErrBody || singleRes.statusText
+                );
+              }
             })
           );
         }
       }
-    } catch {
-      // Best-effort storage cleanup
+    } catch (err) {
+      console.warn('[SiteDrop Supabase] Storage DELETE request threw an error:', err, batch);
     }
   }
 }

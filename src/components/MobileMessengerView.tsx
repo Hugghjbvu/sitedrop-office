@@ -157,8 +157,10 @@ function mapMobileSendError(err: unknown): string {
   return friendly;
 }
 
+const FIRST_JOINED_CLOCK_SKEW_BUFFER_MS = 60_000;
+
 function getOrInitFirstJoinedAt(): number {
-  if (typeof window === 'undefined') return Date.now();
+  if (typeof window === 'undefined') return Date.now() - FIRST_JOINED_CLOCK_SKEW_BUFFER_MS;
   try {
     const existing = localStorage.getItem(FIRST_JOINED_AT_STORAGE_KEY);
     if (existing !== null && existing.trim() !== '') {
@@ -167,11 +169,11 @@ function getOrInitFirstJoinedAt(): number {
         return parsed;
       }
     }
-    const now = Date.now();
-    localStorage.setItem(FIRST_JOINED_AT_STORAGE_KEY, String(now));
-    return now;
+    const initialCutoff = Date.now() - FIRST_JOINED_CLOCK_SKEW_BUFFER_MS;
+    localStorage.setItem(FIRST_JOINED_AT_STORAGE_KEY, String(initialCutoff));
+    return initialCutoff;
   } catch {
-    return Date.now();
+    return Date.now() - FIRST_JOINED_CLOCK_SKEW_BUFFER_MS;
   }
 }
 

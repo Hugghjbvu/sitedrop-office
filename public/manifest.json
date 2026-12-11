@@ -1,7 +1,7 @@
 {
   "id": "/sitedrop-office/",
-  "name": "Construction Office File Desk",
-  "short_name": "File Desk",
+  "name": "Site Drop",
+  "short_name": "Site Drop",
   "description": "Fast construction office file-sharing web app for mobile Staff Upload and desktop Office PC Inbox.",
   "display": "standalone",
   "display_override": ["window-controls-overlay", "standalone"],
@@ -17,10 +17,22 @@
       "purpose": "any"
     },
     {
+      "src": "/sitedrop-office/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
       "src": "/sitedrop-office/icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
+    },
+    {
+      "src": "/sitedrop-office/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ],
   "share_target": {
@@ -36,11 +48,21 @@
           "name": "files",
           "accept": [
             "image/*",
+            "video/*",
+            "audio/*",
             "application/pdf",
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             "application/vnd.ms-excel",
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            "application/msword"
+            "application/msword",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "application/vnd.ms-powerpoint",
+            "application/zip",
+            "application/x-rar-compressed",
+            "text/plain",
+            "text/csv",
+            ".dwg",
+            ".dxf"
           ]
         }
       ]

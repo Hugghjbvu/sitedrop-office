@@ -59,7 +59,7 @@ export interface SiteDropDesktopBridge {
   openAutoSaveFolder(): Promise<{ ok: boolean }>;
   showInFolder?: (filePath: string) => Promise<{ ok: boolean } | void> | { ok: boolean } | void;
   setActivePcName?: (pcName: string) => void;
-  onLanFileReceived?: (cb: (item: any) => void) => () => void;
+  onLanFileReceived?: (cb: (item: SiteDropLanFileReceivedItem) => void) => () => void;
   getLanInfo?: () => SiteDropLanInfo | Promise<SiteDropLanInfo>;
 }
 
