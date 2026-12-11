@@ -268,7 +268,7 @@ export function AvatarCropModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="sitedrop-crop-photo-title"
-      className={`fixed inset-0 z-[60] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 ${
+      className={`fixed inset-0 z-[60] bg-slate-950/80 flex items-center justify-center p-4 ${
         closing ? 'animate-backdrop-out' : 'animate-backdrop-in'
       }`}
       onClick={(e) => {

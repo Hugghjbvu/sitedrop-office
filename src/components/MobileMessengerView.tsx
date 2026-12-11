@@ -11,18 +11,13 @@ import {
 import {
   AlertTriangle,
   Check,
-  CheckCheck,
   ChevronDown,
   Cloud,
   Copy,
-  Download,
-  FolderDown,
   Loader2,
-  Mail,
   Mic,
   Monitor,
   Pencil,
-  Printer,
   Send,
   Trash2,
   Upload,
@@ -48,7 +43,6 @@ import {
 } from '../lib/networkMode';
 import {
   downloadOfficeReturnBlob,
-  parseVoiceDurationFromFileName,
   sendFileTransfer,
   sendTextMessageTransfer,
   sendVoiceNoteTransfer,
@@ -72,26 +66,23 @@ import {
   clearCachedLanPc,
   discoverLanPcs,
   extractNonLoopbackIpv4s,
+  findPassiveMatchingLanPcs,
   generateLanUploadId,
   isAndroidNativeApp,
   isTransferCanceledError,
   normalizeLanPort,
-  resolveMatchingLanPcs,
+  resolveMatchingLanPcsAsync,
   uploadFileToLanPc,
   type DiscoveredLanPc,
 } from '../lib/lanTransfer';
 import {
   extractSafeExtension,
   formatFileSize,
-  formatRelativeTime,
   generateTransferDocId,
   getFileCategory,
   getOrCreateSenderDeviceId,
   inferExtensionFromMimeType,
   inferMimeTypeFromFile,
-  isPreviewableInBrowser,
-  isTextOnlyTransfer,
-  isVoiceOnlyTransfer,
   sanitizeFileName,
   sanitizeSenderName,
   sanitizeSenderRole,
@@ -130,6 +121,11 @@ import { DeleteActionModal } from './DeleteActionModal';
 import { ErrorBanner } from './ErrorBanner';
 import { FileTypeIcon } from './FileTypeIcon';
 import {
+  MobileChatTimeline,
+  TaskMiniIcon,
+  type TimelineEntry,
+} from './MobileChatTimeline';
+import {
   VoiceHoldRecordingBar,
   VoiceLockHintBadge,
   VoiceLockedRecordingRow,
@@ -137,9 +133,7 @@ import {
 import { MobileProfileSetupScreen } from './MobileProfileSetupScreen';
 import { ProfileModal } from './ProfileModal';
 import { PWAInstallButton } from './PWAInstallButton';
-import { TransferImageThumb } from './TransferImageThumb';
 import { UserAvatar } from './UserAvatar';
-import { VoiceNotePlayer } from './VoiceNotePlayer';
 
 const TARGET_PC_STORAGE_KEY = 'sitedrop_target_pc';
 const FIRST_JOINED_AT_STORAGE_KEY = 'sitedrop_first_joined_at';
@@ -219,37 +213,6 @@ interface MobileMessengerViewProps {
   onSenderRoleChange?: (role: SenderRole) => void;
 }
 
-type TimelineEntry =
-  | {
-      kind: 'outgoing';
-      id: string;
-      createdAtMs: number;
-      fileName: string;
-      fileExt: string;
-      fileSize: number;
-      note: string;
-      taskTag: TaskTag;
-      targetPc: TargetPc;
-      transferMode: TransferMode;
-      status: 'pending' | 'done';
-      pcReply: string;
-      isTextOnly: boolean;
-      isVoiceOnly: boolean;
-      isSending?: boolean;
-      sendingPercent?: number;
-      fileUrl?: string;
-      imageThumbDataUrl?: string;
-      voiceNoteData?: string;
-      voiceNoteMimeType?: string;
-      voiceNoteDurationSec?: number;
-    }
-  | {
-      kind: 'incoming';
-      id: string;
-      createdAtMs: number;
-      item: OfficeReturn;
-    };
-
 function createSelectedFileItem(file: File): SelectedFileItem {
   const ext = file.name.split('.').pop()?.toLowerCase() || '';
   const previewUrl =
@@ -267,12 +230,6 @@ function revokePreview(item: SelectedFileItem) {
 
 function isSameFile(a: File, b: File): boolean {
   return a.name === b.name && a.size === b.size && a.lastModified === b.lastModified;
-}
-
-function TaskMiniIcon({ tag }: { tag: TaskTag }) {
-  if (tag === 'Print') return <Printer className="w-3 h-3 shrink-0" />;
-  if (tag === 'Email') return <Mail className="w-3 h-3 shrink-0" />;
-  return <FolderDown className="w-3 h-3 shrink-0" />;
 }
 
 const EMPTY_OFFICE_PCS: readonly OfficePc[] = [];
@@ -553,9 +510,7 @@ export function MobileMessengerView({
     mergedOfficePcsRef.current = mergedOfficePcs;
   }, [mergedOfficePcs]);
 
-  // Background Fast LAN PC discovery & ping on Android APK (works EVEN when internet is offline on Office Wi-Fi!):
-  // Checks cached/Firestore office_pcs LAN IPs first (verified via pingLanPc on port 4545) with UDP discoverLanPcs() fallback,
-  // so the green dot lights up immediately and full Fast LAN transfers work with zero internet.
+  // Passive Fast LAN UDP discovery (20s interval, paused when hidden, zero synchronous pingLanPc calls)
   useEffect(() => {
     if (!isAndroidNativeApp() || isCellular) {
       setLanBroadcastPcs([]);
@@ -563,7 +518,7 @@ export function MobileMessengerView({
       return;
     }
 
-    const refreshLanPcs = () => {
+    const syncPassiveLanStatus = () => {
       if (document.visibilityState === 'hidden') return;
       const broadcast = discoverLanPcs();
       setLanBroadcastPcs((prev) => {
@@ -577,24 +532,57 @@ export function MobileMessengerView({
           );
         return same ? prev : broadcast;
       });
-      setDiscoveredLanPcs(
-        resolveMatchingLanPcs(targetPc, mergedOfficePcsRef.current, {
-          discoveredOverride: broadcast,
-        })
-      );
+      const passiveMatched = findPassiveMatchingLanPcs(targetPc, broadcast);
+      setDiscoveredLanPcs((prev) => {
+        const same =
+          prev.length === passiveMatched.length &&
+          prev.every(
+            (p, idx) =>
+              p.pcName === passiveMatched[idx].pcName &&
+              p.ip === passiveMatched[idx].ip &&
+              p.port === passiveMatched[idx].port
+          );
+        return same ? prev : passiveMatched;
+      });
     };
 
-    refreshLanPcs();
-    const intervalId = window.setInterval(refreshLanPcs, 5_000);
-    document.addEventListener('visibilitychange', refreshLanPcs);
-    window.addEventListener('focus', refreshLanPcs);
+    syncPassiveLanStatus();
+    const intervalId = window.setInterval(syncPassiveLanStatus, 20_000);
+    document.addEventListener('visibilitychange', syncPassiveLanStatus);
 
     return () => {
       window.clearInterval(intervalId);
-      document.removeEventListener('visibilitychange', refreshLanPcs);
-      window.removeEventListener('focus', refreshLanPcs);
+      document.removeEventListener('visibilitychange', syncPassiveLanStatus);
     };
-  }, [isCellular, networkKind, targetPc, officePcs]);
+  }, [isCellular, networkKind, targetPc]);
+
+  // Deferred async LAN verification ONLY on PC switch / initial PC list load when UDP broadcast didn't match
+  useEffect(() => {
+    if (!isAndroidNativeApp() || isCellular) return;
+    if (document.visibilityState === 'hidden') return;
+    const passiveMatched = findPassiveMatchingLanPcs(targetPc);
+    if (passiveMatched.length > 0) return;
+
+    let cancelled = false;
+    void resolveMatchingLanPcsAsync(targetPc, mergedOfficePcsRef.current).then((verified) => {
+      if (cancelled || !isMountedRef.current || verified.length === 0) return;
+      setDiscoveredLanPcs((prev) => {
+        const same =
+          prev.length === verified.length &&
+          prev.every(
+            (p, idx) =>
+              p.pcName === verified[idx].pcName &&
+              p.ip === verified[idx].ip &&
+              p.port === verified[idx].port
+          );
+        return same ? prev : verified;
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isCellular, targetPc, officePcs]);
 
   const hasMatchingLanPc = useCallback(
     (pc: TargetPc): boolean => {
@@ -996,19 +984,16 @@ export function MobileMessengerView({
     const { signal } = abortController;
     activeTransferAbortRef.current = abortController;
 
-    const matchingLanPcs: DiscoveredLanPc[] =
-      isAndroidNativeApp() && !isCellular
-        ? resolveMatchingLanPcs(sentTarget, mergedOfficePcsRef.current)
-        : [];
-    const lanPingSucceeded = matchingLanPcs.length > 0;
+    const passiveLanMatch =
+      isAndroidNativeApp() && !isCellular ? findPassiveMatchingLanPcs(sentTarget) : [];
     const initialOptimisticMode: TransferMode =
-      lanPingSucceeded ||
+      passiveLanMatch.length > 0 ||
       preconnectorRef.current?.hasOpenChannel() ||
       (!isDirectWifiBlockedByNetwork() && matchingPeers.length > 0)
         ? 'wifi'
         : 'cloud';
 
-    // Show WhatsApp-style optimistic chat bubbles IMMEDIATELY on Send tap (zero wait)
+    // Show WhatsApp-style optimistic chat bubbles IMMEDIATELY on Send tap (<16ms paint, zero sync LAN ping)
     const optimisticItems: PendingOutgoingItem[] = queue.map((item, idx) => ({
       tempId: item.id,
       createdAtMs: baseCreatedAtMs + idx,
@@ -1094,6 +1079,19 @@ export function MobileMessengerView({
 
     try {
       if (signal.aborted) throw new TransferCanceledError();
+
+      // Deferred non-blocking LAN verification (0ms on 60s cache hit, setTimeout(..., 0) if probe needed)
+      const matchingLanPcs: DiscoveredLanPc[] =
+        isAndroidNativeApp() && !isCellular
+          ? await resolveMatchingLanPcsAsync(sentTarget, mergedOfficePcsRef.current)
+          : [];
+      if (signal.aborted) throw new TransferCanceledError();
+      const lanPingSucceeded = matchingLanPcs.length > 0;
+      if (lanPingSucceeded && initialOptimisticMode !== 'wifi') {
+        setPendingOutgoing((prev) =>
+          prev.map((p) => (queueIdSet.has(p.tempId) ? { ...p, transferMode: 'wifi' } : p))
+        );
+      }
 
       // -----------------------------------------------------------------------
       // Priority 1: Native Android Fast LAN (unlimited file sizes, direct to PC disk)
@@ -1471,7 +1469,7 @@ export function MobileMessengerView({
     }
   };
 
-  const handleDownloadReturn = async (ret: OfficeReturn) => {
+  const handleDownloadReturn = useCallback(async (ret: OfficeReturn) => {
     setErrorMsg(null);
     setDownloadingReturnId(ret.id);
     try {
@@ -1490,9 +1488,9 @@ export function MobileMessengerView({
     } finally {
       setDownloadingReturnId(null);
     }
-  };
+  }, []);
 
-  const handlePreviewReturn = async (ret: OfficeReturn) => {
+  const handlePreviewReturn = useCallback(async (ret: OfficeReturn) => {
     setErrorMsg(null);
     const isDirectImg =
       Boolean(ret.fileUrl) &&
@@ -1520,7 +1518,18 @@ export function MobileMessengerView({
     } finally {
       setDownloadingReturnId(null);
     }
-  };
+  }, []);
+
+  const handleOpenImageViewer = useCallback((name: string, url: string) => {
+    setImageViewer((prev) => {
+      if (prev?.blobUrl) URL.revokeObjectURL(prev.url);
+      return { name, url, blobUrl: false };
+    });
+  }, []);
+
+  const handleDeleteEntry = useCallback((entry: TimelineEntry) => {
+    setDeleteDialog({ mode: 'message', entry });
+  }, []);
 
   const closeViewer = () => {
     const toRevoke = imageViewer?.blobUrl ? imageViewer.url : null;
@@ -1567,27 +1576,37 @@ export function MobileMessengerView({
       });
       window.setTimeout(() => {
         if (!isMountedRef.current) return;
-        setHiddenIds(hideMessageIdsLocally([entry.id]));
+        // Optimistic instant React state update before persisting to localStorage asynchronously
+        setHiddenIds((prev) => {
+          const next = new Set(prev);
+          next.add(entry.id);
+          return next;
+        });
         if (entry.kind === 'outgoing') {
-          setLocalSentItems(removeLocalSentItems([entry.id]));
+          setLocalSentItems((prev) => prev.filter((item) => item.id !== entry.id));
         }
         setDeletingIds((prev) => {
           const next = new Set(prev);
           next.delete(entry.id);
           return next;
         });
-      }, 200);
+        window.setTimeout(() => {
+          hideMessageIdsLocally([entry.id]);
+          if (entry.kind === 'outgoing') {
+            removeLocalSentItems([entry.id]);
+          }
+        }, 0);
+      }, 160);
       return;
     }
 
-    // Clear entire chat locally on this device only
+    // Clear entire chat locally on this device only (instant React update + async storage cleanup)
     const allIds = timeline.map((e) => e.id);
-    const outgoingIds = timeline
-      .filter((e) => e.kind === 'outgoing')
-      .map((e) => e.id);
+    const outgoingIds = timeline.filter((e) => e.kind === 'outgoing').map((e) => e.id);
     setDeleteDialog(null);
     if (allIds.length === 0) return;
 
+    const outgoingIdSet = new Set(outgoingIds);
     setDeletingIds((prev) => {
       const next = new Set(prev);
       for (const id of allIds) next.add(id);
@@ -1595,16 +1614,26 @@ export function MobileMessengerView({
     });
     window.setTimeout(() => {
       if (!isMountedRef.current) return;
-      setHiddenIds(hideMessageIdsLocally(allIds));
+      setHiddenIds((prev) => {
+        const next = new Set(prev);
+        for (const id of allIds) next.add(id);
+        return next;
+      });
       if (outgoingIds.length > 0) {
-        setLocalSentItems(removeLocalSentItems(outgoingIds));
+        setLocalSentItems((prev) => prev.filter((item) => !outgoingIdSet.has(item.id)));
       }
       setDeletingIds((prev) => {
         const next = new Set(prev);
         for (const id of allIds) next.delete(id);
         return next;
       });
-    }, 200);
+      window.setTimeout(() => {
+        hideMessageIdsLocally(allIds);
+        if (outgoingIds.length > 0) {
+          removeLocalSentItems(outgoingIds);
+        }
+      }, 0);
+    }, 160);
   };
 
   const overallPercent = useMemo(() => {
@@ -1780,16 +1809,13 @@ export function MobileMessengerView({
       >
         {/* Drag-and-Drop File Overlay */}
         {isDragging && (
-          <div className="absolute inset-0 z-40 bg-slate-900/20 backdrop-blur-[2px] flex items-center justify-center p-6 pointer-events-none">
-            <div className="bg-white border-2 border-dashed border-orange-500 rounded-2xl px-8 py-6 text-center shadow-lg space-y-2">
+          <div className="absolute inset-0 z-40 bg-slate-950/35 flex items-center justify-center p-6 pointer-events-none animate-backdrop-in">
+            <div className="bg-white border-2 border-dashed border-orange-500 rounded-2xl px-8 py-6 text-center shadow-lg space-y-2 animate-dialog-in">
               <div className="w-11 h-11 rounded-2xl bg-orange-50 text-orange-600 flex items-center justify-center mx-auto">
                 <Upload className="w-5 h-5" />
               </div>
               <p className="font-display text-sm font-bold text-slate-900">
-                Drop files to send to {targetPc}
-              </p>
-              <p className="text-xs text-slate-500">
-                Photos, videos, PDF, Office docs, CAD, and archives
+                Drop files for {targetPc}
               </p>
             </div>
           </div>
@@ -1971,311 +1997,16 @@ export function MobileMessengerView({
             : 'flex-1 min-h-0 overflow-y-auto overscroll-y-contain px-3 md:px-6 py-3 md:py-4 space-y-2.5'
         }
       >
-        {timeline.length === 0 ? (
-          <div className="flex flex-col items-center justify-center text-center">
-            <div className="w-12 h-12 rounded-2xl bg-white border border-slate-200 flex items-center justify-center mb-3 shadow-xs">
-              <img src="./icon.svg" alt="" className="w-7 h-7" />
-            </div>
-            <p className="font-display text-sm font-bold text-slate-900">
-              Send to {targetPc}
-            </p>
-            <p className="text-xs text-slate-500 mt-1">
-              Photos, files, or voice notes
-            </p>
-          </div>
-        ) : (
-          timeline.map((entry) => {
-            const time = formatRelativeTime(new Date(entry.createdAtMs));
-            const isDeletingEntry = deletingIds.has(entry.id);
-
-            if (entry.kind === 'incoming') {
-              const ret = entry.item;
-              const isText = isTextOnlyTransfer(ret);
-              const isVoice = isVoiceOnlyTransfer(ret) && Boolean(ret.fileUrl);
-              const isImg =
-                !isVoice &&
-                getFileCategory(ret.fileExt) === 'Image' &&
-                ret.fileExt.toLowerCase() !== 'heic';
-              const isPdf = ret.fileExt.toLowerCase() === 'pdf';
-              const isBusy = downloadingReturnId === ret.id;
-
-              return (
-                <div
-                  key={entry.id}
-                  className={`group flex items-end gap-2 max-w-[88%] md:max-w-[460px] ${
-                    isDeletingEntry ? 'animate-msg-out' : 'animate-msg-in'
-                  }`}
-                >
-                  <UserAvatar name={ret.fromPc} role="Office" size="xs" />
-                  <div className="bg-white border border-slate-200/90 text-slate-900 rounded-2xl rounded-bl-sm px-3 py-2.5 shadow-2xs space-y-2 min-w-0">
-                    <div className="flex items-center justify-between gap-3 text-[11px]">
-                      <span className="font-semibold text-orange-700">
-                        {ret.fromPc ? `${ret.fromPc} · Office` : 'Office PC'}
-                      </span>
-                      <div className="inline-flex items-center gap-1.5 shrink-0">
-                        <span className="text-slate-400 font-mono tabular-nums">{time.clock}</span>
-                        <button
-                          type="button"
-                          onClick={() => setDeleteDialog({ mode: 'message', entry })}
-                          aria-label="Delete message"
-                          title="Delete message"
-                          className="w-6 h-6 -mr-1 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50 flex items-center justify-center opacity-70 md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100 transition-all duration-150 active:scale-95 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-
-                    {isVoice && ret.fileUrl ? (
-                      <VoiceNotePlayer
-                        audioUrl={ret.fileUrl}
-                        mimeType={ret.mimeType}
-                        durationSec={parseVoiceDurationFromFileName(ret.fileName)}
-                        variant="incoming"
-                      />
-                    ) : isText ? (
-                      <p className="text-sm text-slate-900 whitespace-pre-wrap break-words leading-snug">
-                        {ret.note || ret.fileName}
-                      </p>
-                    ) : (
-                      <>
-                        {isImg ? (
-                          <TransferImageThumb
-                            officeReturn={ret}
-                            onClick={() => void handlePreviewReturn(ret)}
-                          />
-                        ) : null}
-
-                        <div className="flex items-center gap-2.5 bg-slate-50 border border-slate-200/80 rounded-xl p-2">
-                          <FileTypeIcon ext={ret.fileExt} size="sm" />
-                          <div className="min-w-0 flex-1">
-                            <p className="text-xs font-semibold text-slate-900 truncate">
-                              {ret.fileName}
-                            </p>
-                            <p className="text-[11px] text-slate-500 font-mono tabular-nums">
-                              {getFileCategory(ret.fileExt)} · {formatFileSize(ret.fileSize)}
-                            </p>
-                          </div>
-                        </div>
-
-                        {ret.note && (
-                          <p className="text-sm text-slate-800 whitespace-pre-wrap break-words leading-snug">
-                            {ret.note}
-                          </p>
-                        )}
-
-                        <div className="flex items-center gap-1.5 pt-0.5">
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => void handleDownloadReturn(ret)}
-                            className="min-h-[36px] flex-1 px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-50"
-                          >
-                            {isBusy ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <Download className="w-3.5 h-3.5" />
-                            )}
-                            <span>Download</span>
-                          </button>
-                          {(isPdf || isImg) && isPreviewableInBrowser(ret.fileExt) && (
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => void handlePreviewReturn(ret)}
-                              className="min-h-[36px] px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-lg transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-50"
-                            >
-                              View
-                            </button>
-                          )}
-                        </div>
-                      </>
-                    )}
-                  </div>
-                </div>
-              );
-            }
-
-            // Outgoing message (Right side)
-            const isUrgentMsg = entry.note.toLowerCase().includes('urgent');
-            const isDone = entry.status === 'done';
-
-            return (
-              <div
-                key={entry.id}
-                className={`space-y-1.5 ${isDeletingEntry ? 'animate-msg-out' : 'animate-msg-in'}`}
-              >
-                <div className="group flex justify-end">
-                  <div
-                    className={`max-w-[85%] md:max-w-[460px] rounded-2xl rounded-br-sm px-3 py-2.5 shadow-2xs space-y-2 ${
-                      isUrgentMsg
-                        ? 'bg-slate-900 text-white ring-1 ring-red-500/80'
-                        : 'bg-slate-900 text-white'
-                    }`}
-                  >
-                    {/* Image thumbnail preview with subtle sending spinner */}
-                    {entry.imageThumbDataUrl && (
-                      <div className="relative">
-                        <button
-                          type="button"
-                          disabled={entry.isSending}
-                          onClick={() => {
-                            if (entry.isSending) return;
-                            setImageViewer({
-                              name: entry.fileName,
-                              url: entry.imageThumbDataUrl!,
-                            });
-                          }}
-                          className={`block w-full overflow-hidden rounded-xl bg-slate-800 ${
-                            entry.isSending ? 'cursor-default' : 'cursor-pointer'
-                          }`}
-                        >
-                          <img
-                            src={entry.imageThumbDataUrl}
-                            alt={entry.fileName}
-                            referrerPolicy="no-referrer"
-                            className={`w-full max-h-[210px] object-cover transition-opacity duration-150 ${
-                              entry.isSending ? 'opacity-80' : 'opacity-100'
-                            }`}
-                          />
-                        </button>
-                        {entry.isSending && (
-                          <div
-                            aria-label="Sending photo"
-                            className="absolute inset-0 rounded-xl bg-slate-950/30 flex items-center justify-center pointer-events-none"
-                          >
-                            <div className="w-10 h-10 rounded-full bg-slate-950/70 backdrop-blur-xs flex items-center justify-center shadow-sm">
-                              <Loader2 className="w-5 h-5 animate-spin text-white" />
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Document card for non-text, non-voice, non-image-preview files */}
-                    {!entry.isTextOnly && !entry.isVoiceOnly && !entry.imageThumbDataUrl && (
-                      <div className="flex items-center gap-2.5 bg-white/10 rounded-xl p-2">
-                        <FileTypeIcon ext={entry.fileExt} size="sm" />
-                        <div className="min-w-0 flex-1">
-                          <p className="text-xs font-semibold text-white truncate">
-                            {entry.fileName}
-                          </p>
-                          {entry.fileSize > 0 && (
-                            <p className="text-[11px] text-slate-300 font-mono tabular-nums">
-                              {getFileCategory(entry.fileExt)} · {formatFileSize(entry.fileSize)}
-                            </p>
-                          )}
-                        </div>
-                        {entry.isSending && (
-                          <div
-                            aria-label="Sending file"
-                            className="w-7 h-7 rounded-lg bg-white/10 flex items-center justify-center shrink-0"
-                          >
-                            <Loader2 className="w-3.5 h-3.5 animate-spin text-orange-300" />
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Inline voice note player */}
-                    {entry.voiceNoteData && (
-                      <VoiceNotePlayer
-                        base64Data={entry.voiceNoteData}
-                        mimeType={entry.voiceNoteMimeType}
-                        durationSec={entry.voiceNoteDurationSec}
-                        variant="outgoing"
-                      />
-                    )}
-
-                    {/* Text / Note body */}
-                    {entry.isTextOnly ? (
-                      <p className="text-sm text-white whitespace-pre-wrap break-words leading-snug">
-                        {entry.note || entry.fileName}
-                      </p>
-                    ) : entry.note ? (
-                      <p className="text-xs text-slate-200 whitespace-pre-wrap break-words leading-snug">
-                        {entry.note}
-                      </p>
-                    ) : null}
-
-                    {/* Compact WhatsApp-style footer: Task · Urgent · Transport · Time · Checkmarks */}
-                    <div className="flex items-center justify-between gap-3 pt-0.5 text-[10px] text-slate-300">
-                      <div className="flex items-center gap-1.5 min-w-0 truncate">
-                        <span className="inline-flex items-center gap-1 font-medium text-amber-300">
-                          <TaskMiniIcon tag={entry.taskTag} />
-                          <span>{entry.taskTag}</span>
-                        </span>
-                        {isUrgentMsg && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="font-bold text-red-400">Urgent</span>
-                          </>
-                        )}
-                        <span aria-hidden="true">·</span>
-                        <span className="inline-flex items-center gap-0.5 text-slate-400">
-                          {entry.transferMode === 'wifi' ? (
-                            <Wifi className="w-2.5 h-2.5 text-emerald-400" />
-                          ) : (
-                            <Cloud className="w-2.5 h-2.5 text-sky-400" />
-                          )}
-                          <span className="truncate">{entry.targetPc}</span>
-                        </span>
-                      </div>
-
-                      <div className="inline-flex items-center gap-1.5 shrink-0 font-mono tabular-nums">
-                        {entry.isSending ? (
-                          <span className="inline-flex items-center gap-1 text-orange-300 font-sans font-medium">
-                            <Loader2 className="w-3 h-3 animate-spin shrink-0" />
-                            <span>Sending</span>
-                          </span>
-                        ) : (
-                          <>
-                            <span>{time.clock}</span>
-                            {isDone ? (
-                              <CheckCheck
-                                aria-label="Done"
-                                className="w-3.5 h-3.5 text-emerald-400 shrink-0"
-                              />
-                            ) : (
-                              <Check
-                                aria-label="Pending"
-                                className="w-3.5 h-3.5 text-slate-400 shrink-0"
-                              />
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => setDeleteDialog({ mode: 'message', entry })}
-                              aria-label="Delete message"
-                              title="Delete message"
-                              className="w-6 h-6 -mr-1 rounded-md text-slate-400 hover:text-red-400 hover:bg-white/10 flex items-center justify-center opacity-75 md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100 transition-all duration-150 active:scale-95 cursor-pointer"
-                            >
-                              <Trash2 className="w-3 h-3" />
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Left-aligned Office PC Quick Reply bubble referencing this item */}
-                {entry.pcReply && (
-                  <div className="flex items-end gap-2 max-w-[85%] md:max-w-[460px]">
-                    <UserAvatar name={entry.targetPc} role="Office" size="xs" />
-                    <div className="bg-white border border-slate-200/90 text-slate-900 rounded-2xl rounded-bl-sm px-3 py-2 shadow-2xs space-y-1 min-w-0">
-                      <p className="text-[11px] text-slate-500 truncate bg-slate-50 rounded-md px-2 py-0.5">
-                        Re: {entry.fileName}
-                      </p>
-                      <p className="text-sm text-slate-900 font-medium break-words">
-                        {entry.pcReply}
-                      </p>
-                    </div>
-                  </div>
-                )}
-              </div>
-            );
-          })
-        )}
+        <MobileChatTimeline
+          timeline={timeline}
+          targetPc={targetPc}
+          deletingIds={deletingIds}
+          downloadingReturnId={downloadingReturnId}
+          onDeleteEntry={handleDeleteEntry}
+          onDownloadReturn={handleDownloadReturn}
+          onPreviewReturn={handlePreviewReturn}
+          onOpenImageViewer={handleOpenImageViewer}
+        />
         {timeline.length > 0 && <div ref={feedEndRef} />}
       </div>
 
@@ -2492,15 +2223,16 @@ export function MobileMessengerView({
 
               {hasSendablePayload && !recording ? (
                 <button
+                  key="staff-send-btn"
                   type="submit"
                   disabled={submitting}
                   aria-label="Send"
-                  className="w-12 h-12 rounded-full bg-orange-600 hover:bg-orange-700 disabled:bg-slate-300 text-white flex items-center justify-center shrink-0 transition-all duration-150 active:scale-95 cursor-pointer disabled:cursor-not-allowed shadow-xs"
+                  className="w-12 h-12 rounded-full bg-orange-600 hover:bg-orange-700 disabled:bg-slate-300 text-white flex items-center justify-center shrink-0 transition-all duration-150 active:scale-[0.97] cursor-pointer disabled:cursor-not-allowed shadow-xs"
                 >
                   {submitting ? (
                     <Loader2 className="w-[22px] h-[22px] animate-spin" />
                   ) : (
-                    <Send className="w-[22px] h-[22px]" />
+                    <Send className="w-[22px] h-[22px] animate-icon-morph" />
                   )}
                 </button>
               ) : (
@@ -2515,10 +2247,10 @@ export function MobileMessengerView({
                     className={`w-12 h-12 rounded-full flex items-center justify-center shrink-0 touch-none select-none transition-all duration-150 cursor-pointer disabled:opacity-40 shadow-xs ${
                       recording
                         ? 'bg-red-600 text-white scale-105 shadow-md'
-                        : 'bg-slate-900 hover:bg-slate-800 active:scale-95 text-white'
+                        : 'bg-slate-900 hover:bg-slate-800 active:scale-[0.97] text-white'
                     }`}
                   >
-                    <Mic className="w-[22px] h-[22px] pointer-events-none" />
+                    <Mic className="w-[22px] h-[22px] pointer-events-none animate-icon-morph" />
                   </button>
                   {recording && <VoiceLockHintBadge dragUpPx={dragUpPx} />}
                   {voiceHintText && (
@@ -2560,7 +2292,7 @@ export function MobileMessengerView({
           role="dialog"
           aria-modal="true"
           aria-label={activeImageViewer.name}
-          className={`fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex flex-col ${
+          className={`fixed inset-0 z-50 bg-slate-950/92 flex flex-col ${
             imageViewerClosing ? 'animate-backdrop-out' : 'animate-backdrop-in'
           }`}
           onClick={(e) => {

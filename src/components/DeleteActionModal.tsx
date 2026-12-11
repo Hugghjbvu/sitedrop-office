@@ -48,7 +48,7 @@ export function DeleteActionModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="sitedrop-delete-action-title"
-      className={`fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4 ${
+      className={`fixed inset-0 z-50 bg-slate-950/45 flex items-center justify-center p-4 ${
         closing ? 'animate-backdrop-out' : 'animate-backdrop-in'
       }`}
       onClick={() => {
@@ -73,7 +73,7 @@ export function DeleteActionModal({
             type="button"
             disabled={closing}
             onClick={onConfirm}
-            className="w-full h-10 px-3.5 rounded-xl bg-red-600 hover:bg-red-700 active:bg-red-800 text-white text-[13px] font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap transition-all duration-150 active:scale-95 cursor-pointer"
+            className="w-full h-10 px-3.5 rounded-xl bg-red-600 hover:bg-red-700 active:bg-red-800 text-white text-[13px] font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap transition-all duration-150 active:scale-[0.97] cursor-pointer"
           >
             <Trash2 className="w-4 h-4 shrink-0" />
             <span>{confirmLabel}</span>
@@ -83,7 +83,7 @@ export function DeleteActionModal({
             type="button"
             disabled={closing}
             onClick={onCancel}
-            className="w-full h-9 rounded-xl bg-slate-100 hover:bg-slate-200/80 active:bg-slate-200 text-slate-700 text-[13px] font-semibold transition-all duration-150 active:scale-95 cursor-pointer"
+            className="w-full h-9 rounded-xl bg-slate-100 hover:bg-slate-200/80 active:bg-slate-200 text-slate-700 text-[13px] font-semibold transition-all duration-150 active:scale-[0.97] cursor-pointer"
           >
             Cancel
           </button>

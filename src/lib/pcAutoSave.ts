@@ -111,26 +111,6 @@ export async function pickDesktopAutoSaveTarget(): Promise<DesktopAutoSaveTarget
   return null;
 }
 
-export async function toggleDesktopAutoSave(enabled: boolean): Promise<DesktopAutoSaveTarget | null> {
-  const bridge = getDesktopBridge();
-  if (!bridge) return null;
-  const res = await bridge.toggleAutoSave(enabled);
-  if (res.enabled && res.folderPath) {
-    return {
-      mode: 'desktop',
-      rootName: res.folderPath,
-      folderPath: res.folderPath,
-    };
-  }
-  return null;
-}
-
-export async function openDesktopAutoSaveFolder(): Promise<boolean> {
-  const bridge = getDesktopBridge();
-  if (!bridge) return false;
-  const res = await bridge.openAutoSaveFolder();
-  return Boolean(res?.ok);
-}
 
 /**
  * Opens the exact saved file highlighted in Windows Explorer via `showInFolder(savedPath)`

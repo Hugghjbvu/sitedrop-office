@@ -94,13 +94,6 @@ async function writePngPromiseToClipboard(pngBlobPromise: Promise<Blob>): Promis
   }
 }
 
-/**
- * Copies a full-resolution image Blob to the system clipboard as lossless PNG.
- */
-export async function copyImageBlobToClipboard(blob: Blob): Promise<void> {
-  const pngPromise = blobToLosslessPngBlob(blob);
-  await writePngPromiseToClipboard(pngPromise);
-}
 
 /**
  * Fetches an image URL (https://, blob:, or data:), converts at full resolution to lossless PNG,

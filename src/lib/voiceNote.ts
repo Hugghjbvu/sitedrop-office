@@ -84,13 +84,18 @@ export async function startVoiceNoteRecording(options: {
     throw new Error('Voice recording is not supported in this browser.');
   }
 
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: {
-      echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: true,
-    },
-  });
+  let stream: MediaStream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    });
+  } catch {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  }
 
   const chosenMime = pickSupportedAudioMime();
   const recorderOptions: MediaRecorderOptions = {
@@ -184,7 +189,16 @@ export async function startVoiceNoteRecording(options: {
       });
   };
 
-  recorder.start(250);
+  try {
+    recorder.start(250);
+  } catch {
+    try {
+      recorder.start();
+    } catch (startErr) {
+      stopTracks();
+      throw startErr;
+    }
+  }
   options.onTick(0);
 
   tickTimer = window.setInterval(() => {

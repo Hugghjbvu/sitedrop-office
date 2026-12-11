@@ -638,10 +638,6 @@ export async function permanentlyDeletePcMessages(
   }
 }
 
-export async function deletePcDirectMessage(msg: PcDirectMessage): Promise<void> {
-  await permanentlyDeletePcMessages([msg]);
-}
-
 /**
  * Zero-storage relay cleanup for received PC-to-PC Cloud messages:
  * called ONLY AFTER the recipient PC has saved the file to disk (if any) and persisted

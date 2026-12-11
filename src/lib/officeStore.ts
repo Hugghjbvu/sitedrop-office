@@ -54,7 +54,6 @@ import {
   resolveSafeMimeType,
   sanitizeFileName,
   sanitizeNote,
-  sanitizeOfficeName,
   sanitizePcReply,
   sanitizeRecipientRole,
   sanitizeSenderAvatar,
@@ -146,22 +145,6 @@ export async function ensureSharedOffice(): Promise<Office> {
   return ensureSharedOfficePromise;
 }
 
-export async function renameOffice(name: string): Promise<string> {
-  const cleanName = sanitizeOfficeName(name);
-  const path = `offices/${SHARED_OFFICE_ID}`;
-  try {
-    await updateDoc(doc(db, 'offices', SHARED_OFFICE_ID), {
-      name: cleanName,
-      updatedAt: serverTimestamp(),
-    });
-    if (cachedSharedOffice) {
-      cachedSharedOffice = { ...cachedSharedOffice, name: cleanName };
-    }
-    return cleanName;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
-}
 
 export interface CreateTransferInput {
   file: File;
@@ -789,14 +772,6 @@ export async function syncLocalWifiReceiptReply(
   return cleanReply;
 }
 
-export async function deleteSentReceiptBestEffort(transferId: string): Promise<void> {
-  if (!transferId) return;
-  try {
-    await deleteDoc(doc(db, 'offices', SHARED_OFFICE_ID, 'sentReceipts', transferId));
-  } catch {
-    // Non-fatal if receipt does not exist or was already deleted
-  }
-}
 
 const SAFE_FIRESTORE_DOC_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const FIRESTORE_DELETE_BATCH_CHUNK_SIZE = 400;
@@ -1079,9 +1054,6 @@ export async function permanentlyDeleteStaffMessages(params: {
   }
 }
 
-export async function removeTransfer(transfer: FileTransfer): Promise<void> {
-  await permanentlyDeleteStaffMessages({ transfers: [transfer], returns: [] });
-}
 
 /**
  * Zero-storage relay cleanup: called ONLY AFTER a Cloud transfer addressed to the active
@@ -1126,64 +1098,6 @@ export async function relayDeleteDeliveredTransfer(transfer: FileTransfer): Prom
   }
 }
 
-/**
- * Deletes a transfer and its Supabase Storage file + legacy chunks + sent receipt
- * using only its transferId (used when Staff deletes a sent message for everyone).
- */
-export async function removeTransferById(transferId: string): Promise<void> {
-  if (!transferId) return;
-  const transferRef = doc(db, 'offices', SHARED_OFFICE_ID, 'transfers', transferId);
-  const transferPath = `offices/${SHARED_OFFICE_ID}/transfers/${transferId}`;
-
-  let storagePath: string | undefined;
-  let chunkCount = 0;
-  let docExists = false;
-
-  try {
-    const snap = await getDoc(transferRef);
-    if (snap.exists()) {
-      docExists = true;
-      const data = snap.data();
-      storagePath = sanitizeStoragePath(data.storagePath);
-      chunkCount = typeof data.chunkCount === 'number' ? data.chunkCount : 0;
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, transferPath);
-  }
-
-  if (storagePath) {
-    await deleteFileFromSupabaseStorage(storagePath);
-  }
-
-  let chunkDocs: { ref: ReturnType<typeof doc> }[] = [];
-  if (docExists && chunkCount > 0) {
-    try {
-      const chunksQuery = query(
-        collection(db, 'offices', SHARED_OFFICE_ID, 'transfers', transferId, 'chunks'),
-        where('transferId', '==', transferId),
-        limit(30)
-      );
-      const snap = await getDocs(chunksQuery);
-      chunkDocs = snap.docs;
-    } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, `${transferPath}/chunks`);
-    }
-  }
-
-  try {
-    const batch = writeBatch(db);
-    for (const chunkDoc of chunkDocs) {
-      batch.delete(chunkDoc.ref);
-    }
-    if (docExists) {
-      batch.delete(transferRef);
-    }
-    batch.delete(doc(db, 'offices', SHARED_OFFICE_ID, 'sentReceipts', transferId));
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, transferPath);
-  }
-}
 
 const SENT_RECEIPT_PRUNE_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
@@ -1529,6 +1443,4 @@ export async function downloadOfficeReturnBlob(item: OfficeReturn): Promise<Blob
   throw new Error('File is still uploading from the office PC. Please try again in a moment.');
 }
 
-export async function deleteOfficeReturn(item: OfficeReturn): Promise<void> {
-  await permanentlyDeleteStaffMessages({ transfers: [], returns: [item] });
-}
+

@@ -224,11 +224,33 @@
 @keyframes sd-msg-out {
   from {
     opacity: 1;
-    transform: scale(1);
+    transform: scale(1) translateY(0);
   }
   to {
     opacity: 0;
-    transform: scale(0.95);
+    transform: scale(0.93) translateY(-4px);
+  }
+}
+
+@keyframes sd-attach-item-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes sd-icon-morph {
+  from {
+    opacity: 0;
+    transform: scale(0.74) rotate(-14deg);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
   }
 }
 
@@ -370,9 +392,29 @@
 }
 
 .animate-msg-out {
-  animation: sd-msg-out 200ms cubic-bezier(0.4, 0, 1, 1) both;
+  animation: sd-msg-out 160ms cubic-bezier(0.4, 0, 1, 1) both;
   will-change: transform, opacity;
   pointer-events: none;
+}
+
+.animate-attach-item-1 {
+  animation: sd-attach-item-in 180ms cubic-bezier(0.22, 1, 0.36, 1) 15ms both;
+  will-change: transform, opacity;
+}
+
+.animate-attach-item-2 {
+  animation: sd-attach-item-in 190ms cubic-bezier(0.22, 1, 0.36, 1) 40ms both;
+  will-change: transform, opacity;
+}
+
+.animate-attach-item-3 {
+  animation: sd-attach-item-in 200ms cubic-bezier(0.22, 1, 0.36, 1) 65ms both;
+  will-change: transform, opacity;
+}
+
+.animate-icon-morph {
+  animation: sd-icon-morph 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
 }
 
 .animate-pop-up {

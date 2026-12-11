@@ -292,7 +292,7 @@ export function FilePreviewModal({
       role="dialog"
       aria-modal="true"
       aria-label={`Preview ${viewTransfer.fileName}`}
-      className={`fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6 ${
+      className={`fixed inset-0 z-50 bg-slate-950/55 flex items-center justify-center p-3 sm:p-6 ${
         closing ? 'animate-backdrop-out' : 'animate-backdrop-in'
       }`}
       onClick={(e) => {

@@ -103,35 +103,58 @@ interface PendingNativeLanUpload {
   cleanup: () => void;
 }
 
+const LAN_CACHE_TTL_MS = 60_000;
+
+interface CachedLanEndpointEntry {
+  endpoint: DiscoveredLanPc;
+  verifiedAt: number;
+}
+
+interface CachedPingEntry {
+  ok: boolean;
+  checkedAt: number;
+}
+
 const activeNativeLanUploads = new Map<string, PendingNativeLanUpload>();
-const verifiedLanEndpointCache = new Map<string, DiscoveredLanPc>();
+const verifiedLanEndpointCache = new Map<string, CachedLanEndpointEntry>();
+const pingResultCache = new Map<string, CachedPingEntry>();
 let globalCallbacksRegistered = false;
 
 function normalizePcKey(pcName: string): string {
   return pcName.trim().toLowerCase();
 }
 
-export function getCachedLanPc(pcName: string): DiscoveredLanPc | null {
+function getFreshCachedLanPc(pcName: string): DiscoveredLanPc | null {
   const key = normalizePcKey(pcName);
   if (!key) return null;
-  return verifiedLanEndpointCache.get(key) ?? null;
+  const entry = verifiedLanEndpointCache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.verifiedAt > LAN_CACHE_TTL_MS) {
+    verifiedLanEndpointCache.delete(key);
+    return null;
+  }
+  return entry.endpoint;
 }
 
-export function setCachedLanPc(pcName: string, endpoint: DiscoveredLanPc): void {
+function setCachedLanPcEntry(pcName: string, endpoint: DiscoveredLanPc): void {
   const key = normalizePcKey(pcName);
   if (!key) return;
-  verifiedLanEndpointCache.set(key, endpoint);
+  verifiedLanEndpointCache.set(key, { endpoint, verifiedAt: Date.now() });
 }
 
 export function clearCachedLanPc(pcName?: string): void {
   if (!pcName) {
     verifiedLanEndpointCache.clear();
+    pingResultCache.clear();
     return;
   }
   const key = normalizePcKey(pcName);
-  if (key) {
-    verifiedLanEndpointCache.delete(key);
+  if (!key) return;
+  const prev = verifiedLanEndpointCache.get(key);
+  if (prev?.endpoint.ip) {
+    pingResultCache.delete(`${prev.endpoint.ip}:${prev.endpoint.port}`);
   }
+  verifiedLanEndpointCache.delete(key);
 }
 
 function ensureGlobalLanCallbacksRegistered(): void {
@@ -189,7 +212,7 @@ export function isAndroidNativeApp(): boolean {
   }
 }
 
-export function hasNativeLanUploader(): boolean {
+function hasNativeLanUploader(): boolean {
   if (!isAndroidNativeApp()) return false;
   try {
     return typeof window.siteDropAndroid?.uploadToLan === 'function';
@@ -198,7 +221,7 @@ export function hasNativeLanUploader(): boolean {
   }
 }
 
-export function hasNativeLanPing(): boolean {
+function hasNativeLanPing(): boolean {
   if (!isAndroidNativeApp()) return false;
   try {
     return typeof window.siteDropAndroid?.pingLanPc === 'function';
@@ -241,12 +264,7 @@ export function discoverLanPcs(): DiscoveredLanPc[] {
       const url = derivedUrl || explicitUrl;
 
       if (!pcName || !url || !isValidLanHttpUrl(url)) continue;
-      results.push({
-        pcName,
-        ip,
-        port: validPort,
-        url,
-      });
+      results.push({ pcName, ip, port: validPort, url });
     }
     return results;
   } catch {
@@ -254,13 +272,33 @@ export function discoverLanPcs(): DiscoveredLanPc[] {
   }
 }
 
-export function pingLanPc(ip: string, port: number): boolean {
-  if (!isAndroidNativeApp()) return false;
-  if (!isValidNonLoopbackIpv4(ip)) return false;
+/**
+ * Checks reachability of an Office PC over LAN with a 60-second in-memory cache
+ * so repeated lookups never stall the Android WebView main thread.
+ */
+export function pingLanPc(
+  ip: string,
+  port: number,
+  options?: { forceFresh?: boolean }
+): boolean {
+  if (!isAndroidNativeApp() || !isValidNonLoopbackIpv4(ip)) return false;
+  const cleanIp = ip.trim();
   const safePort = normalizeLanPort(port);
+  const cacheKey = `${cleanIp}:${safePort}`;
+  const now = Date.now();
+
+  if (!options?.forceFresh) {
+    const cached = pingResultCache.get(cacheKey);
+    if (cached && now - cached.checkedAt <= LAN_CACHE_TTL_MS) {
+      return cached.ok;
+    }
+  }
+
   try {
     if (typeof window.siteDropAndroid?.pingLanPc === 'function') {
-      return Boolean(window.siteDropAndroid.pingLanPc(ip.trim(), safePort));
+      const ok = Boolean(window.siteDropAndroid.pingLanPc(cleanIp, safePort));
+      pingResultCache.set(cacheKey, { ok, checkedAt: Date.now() });
+      return ok;
     }
     return false;
   } catch {
@@ -269,14 +307,32 @@ export function pingLanPc(ip: string, port: number): boolean {
 }
 
 /**
- * Resolves a verified reachable Fast LAN endpoint for a single Office PC:
- * 1. Re-verifies cached { ip, port } first via pingLanPc (instant when still alive).
- * 2. Reads lanIps / lanIp and lanPort (default 4545) from the PC's office_pcs Firestore document,
- *    testing each candidate IP via window.siteDropAndroid.pingLanPc(ip, port).
- * 3. Falls back to UDP discovery (window.siteDropAndroid.discoverLanPcs()) if Firestore IPs did not respond.
- * Caches the verified reachable { ip, port } for the selected PC.
+ * Instant, non-blocking passive LAN lookup for UI status indicators.
+ * Uses only the 60s verified cache and the in-memory UDP broadcast list — NEVER calls pingLanPc().
  */
-export function resolveLanEndpointForPc(
+export function findPassiveMatchingLanPcs(
+  targetPc: TargetPc,
+  discoveredBroadcast?: readonly DiscoveredLanPc[]
+): DiscoveredLanPc[] {
+  if (!isAndroidNativeApp()) return [];
+  const normalizedTarget = normalizePcKey(typeof targetPc === 'string' ? targetPc : '');
+  if (!normalizedTarget || normalizedTarget === 'all pcs') return [];
+
+  const cached = getFreshCachedLanPc(normalizedTarget);
+  if (cached) return [cached];
+
+  const list = discoveredBroadcast ?? discoverLanPcs();
+  const matched = list.find((item) => normalizePcKey(item.pcName) === normalizedTarget);
+  return matched ? [matched] : [];
+}
+
+/**
+ * Resolves a verified reachable Fast LAN endpoint for a specific Office PC:
+ * 1. Returns valid 60s cached endpoint immediately (0ms).
+ * 2. Matches instant UDP broadcast list before probing Firestore IPs.
+ * 3. Probes Firestore office_pcs LAN IPs using 60s-cached pingLanPc().
+ */
+function resolveLanEndpointForPc(
   pcName: string,
   officePcs: readonly OfficePc[],
   options?: {
@@ -288,66 +344,57 @@ export function resolveLanEndpointForPc(
   const normalizedTarget = normalizePcKey(pcName);
   if (!normalizedTarget || normalizedTarget === 'all pcs') return null;
 
-  // 0. Fast-path: check previously verified cached endpoint first
   if (!options?.skipCache) {
-    const cached = verifiedLanEndpointCache.get(normalizedTarget);
-    if (cached && cached.ip && cached.port > 0) {
-      if (pingLanPc(cached.ip, cached.port)) {
-        return cached;
-      }
-      verifiedLanEndpointCache.delete(normalizedTarget);
-    }
+    const cached = getFreshCachedLanPc(normalizedTarget);
+    if (cached) return cached;
   }
 
-  // 1. Primary source: Firestore office_pcs document (works even when router blocks UDP broadcast)
   const pcDoc = officePcs.find((item) => normalizePcKey(item.name) === normalizedTarget);
-  if (pcDoc) {
-    const candidateIps = extractNonLoopbackIpv4s([pcDoc.lanIp, pcDoc.lanIps]);
-    const port = normalizeLanPort(pcDoc.lanPort);
-    for (const ip of candidateIps) {
-      if (pingLanPc(ip, port)) {
-        const endpoint: DiscoveredLanPc = {
-          pcName: pcDoc.name,
-          ip,
-          port,
-          url: `http://${ip}:${port}`,
-        };
-        verifiedLanEndpointCache.set(normalizedTarget, endpoint);
-        return endpoint;
-      }
-    }
-  }
-
-  // 2. Fallback source: UDP broadcast discovery via Android native bridge
   const discovered = options?.discoveredOverride ?? discoverLanPcs();
   const canPing = hasNativeLanPing();
+
+  // Check instant UDP match first (fast path when PC is actively broadcasting on LAN)
   for (const item of discovered) {
     if (normalizePcKey(item.pcName) !== normalizedTarget) continue;
     const port = normalizeLanPort(item.port);
     if (item.ip) {
-      if (!canPing || pingLanPc(item.ip, port)) {
+      if (!canPing || pingLanPc(item.ip, port, { forceFresh: options?.skipCache })) {
         const endpoint: DiscoveredLanPc = {
           pcName: pcDoc?.name ?? item.pcName,
           ip: item.ip,
           port,
           url: `http://${item.ip}:${port}`,
         };
-        verifiedLanEndpointCache.set(normalizedTarget, endpoint);
+        setCachedLanPcEntry(normalizedTarget, endpoint);
         return endpoint;
       }
     } else if (!canPing && item.url) {
-      verifiedLanEndpointCache.set(normalizedTarget, item);
+      setCachedLanPcEntry(normalizedTarget, item);
       return item;
+    }
+  }
+
+  // Fallback to Firestore office_pcs LAN IPs (for routers that block UDP broadcast)
+  if (pcDoc && canPing) {
+    const candidateIps = extractNonLoopbackIpv4s([pcDoc.lanIp, pcDoc.lanIps]);
+    const port = normalizeLanPort(pcDoc.lanPort);
+    for (const ip of candidateIps) {
+      if (pingLanPc(ip, port, { forceFresh: options?.skipCache })) {
+        const endpoint: DiscoveredLanPc = {
+          pcName: pcDoc.name,
+          ip,
+          port,
+          url: `http://${ip}:${port}`,
+        };
+        setCachedLanPcEntry(normalizedTarget, endpoint);
+        return endpoint;
+      }
     }
   }
 
   return null;
 }
 
-/**
- * Resolves the verified reachable Fast LAN endpoint for the selected specific Office PC.
- * Checks Firestore office_pcs IPs first (verified via pingLanPc), then falls back to UDP discoverLanPcs().
- */
 export function resolveMatchingLanPcs(
   targetPc: TargetPc,
   officePcs: readonly OfficePc[],
@@ -364,25 +411,29 @@ export function resolveMatchingLanPcs(
   return resolved ? [resolved] : [];
 }
 
-export function findMatchingLanPcs(
+/**
+ * Defers LAN endpoint verification onto the next macrotask via setTimeout(..., 0)
+ * so UI taps (PC selection, Send button) paint in <16ms before any native ping runs.
+ */
+export function resolveMatchingLanPcsAsync(
   targetPc: TargetPc,
-  options?: { verifyPing?: boolean }
-): DiscoveredLanPc[] {
-  const cleanTarget = typeof targetPc === 'string' ? targetPc.trim() : '';
-  if (!cleanTarget || cleanTarget.toLowerCase() === 'all pcs') return [];
-
-  const discovered = discoverLanPcs();
-  if (discovered.length === 0) return [];
-
-  const normalizedTarget = normalizePcKey(cleanTarget);
-  const matched = discovered.filter(
-    (pc) => normalizePcKey(pc.pcName) === normalizedTarget
-  );
-
-  if (options?.verifyPing && matched.length > 0 && hasNativeLanPing()) {
-    return matched.filter((pc) => pingLanPc(pc.ip, pc.port));
+  officePcs: readonly OfficePc[],
+  options?: {
+    skipCache?: boolean;
+    discoveredOverride?: readonly DiscoveredLanPc[];
   }
-  return matched;
+): Promise<DiscoveredLanPc[]> {
+  if (!isAndroidNativeApp()) return Promise.resolve([]);
+  if (!options?.skipCache) {
+    const cleanTarget = typeof targetPc === 'string' ? targetPc.trim() : '';
+    const cached = getFreshCachedLanPc(cleanTarget);
+    if (cached) return Promise.resolve([cached]);
+  }
+  return new Promise((resolve) => {
+    window.setTimeout(() => {
+      resolve(resolveMatchingLanPcs(targetPc, officePcs, options));
+    }, 0);
+  });
 }
 
 export function cancelNativeLanUpload(uploadId: string): void {

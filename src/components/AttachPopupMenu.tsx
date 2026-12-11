@@ -98,7 +98,9 @@ export function AttachPopupMenu({
             type="button"
             role="menuitem"
             onClick={() => handleAction(onSelectCamera)}
-            className="w-full min-h-[44px] px-2.5 py-2 rounded-xl hover:bg-slate-50 active:bg-slate-100 flex items-center gap-3 text-left transition-all duration-150 active:scale-95 cursor-pointer"
+            className={`w-full min-h-[44px] px-2.5 py-2 rounded-xl hover:bg-slate-50 active:bg-slate-100 flex items-center gap-3 text-left transition-all duration-150 active:scale-[0.97] cursor-pointer ${
+              closing ? '' : 'animate-attach-item-1'
+            }`}
           >
             <span className="w-9 h-9 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
               <Camera className="w-[18px] h-[18px]" />
@@ -110,7 +112,9 @@ export function AttachPopupMenu({
             type="button"
             role="menuitem"
             onClick={() => handleAction(onSelectGallery)}
-            className="w-full min-h-[44px] px-2.5 py-2 rounded-xl hover:bg-slate-50 active:bg-slate-100 flex items-center gap-3 text-left transition-all duration-150 active:scale-95 cursor-pointer"
+            className={`w-full min-h-[44px] px-2.5 py-2 rounded-xl hover:bg-slate-50 active:bg-slate-100 flex items-center gap-3 text-left transition-all duration-150 active:scale-[0.97] cursor-pointer ${
+              closing ? '' : 'animate-attach-item-2'
+            }`}
           >
             <span className="w-9 h-9 rounded-full bg-violet-50 text-violet-600 flex items-center justify-center shrink-0">
               <ImageIcon className="w-[18px] h-[18px]" />
@@ -122,7 +126,9 @@ export function AttachPopupMenu({
             type="button"
             role="menuitem"
             onClick={() => handleAction(onSelectDocument)}
-            className="w-full min-h-[44px] px-2.5 py-2 rounded-xl hover:bg-slate-50 active:bg-slate-100 flex items-center gap-3 text-left transition-all duration-150 active:scale-95 cursor-pointer"
+            className={`w-full min-h-[44px] px-2.5 py-2 rounded-xl hover:bg-slate-50 active:bg-slate-100 flex items-center gap-3 text-left transition-all duration-150 active:scale-[0.97] cursor-pointer ${
+              closing ? '' : 'animate-attach-item-3'
+            }`}
           >
             <span className="w-9 h-9 rounded-full bg-sky-50 text-sky-600 flex items-center justify-center shrink-0">
               <FileText className="w-[18px] h-[18px]" />

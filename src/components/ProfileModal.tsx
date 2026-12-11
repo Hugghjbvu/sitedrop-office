@@ -126,7 +126,7 @@ export function ProfileModal({ open, profile, onSave, onClose }: ProfileModalPro
       role="dialog"
       aria-modal="true"
       aria-label="Profile settings"
-      className={`fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 ${
+      className={`fixed inset-0 z-50 bg-slate-950/45 flex items-end sm:items-center justify-center p-0 sm:p-4 ${
         closing ? 'animate-backdrop-out' : 'animate-backdrop-in'
       }`}
       onClick={(e) => {

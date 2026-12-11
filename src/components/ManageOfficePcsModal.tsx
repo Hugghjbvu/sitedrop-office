@@ -142,7 +142,7 @@ export function ManageOfficePcsModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="sitedrop-manage-pcs-title"
-      className={`fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4 ${
+      className={`fixed inset-0 z-50 bg-slate-950/45 flex items-center justify-center p-4 ${
         closing ? 'animate-backdrop-out' : 'animate-backdrop-in'
       }`}
       onClick={() => {
@@ -164,9 +164,6 @@ export function ManageOfficePcsModal({
             >
               Manage Office PCs
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Changes sync live to all staff devices and office PCs.
-            </p>
           </div>
           <button
             type="button"
