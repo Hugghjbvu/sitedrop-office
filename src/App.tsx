@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
+import { Timestamp, collection, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { DesktopMessengerView } from './components/DesktopMessengerView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FilePreviewModal } from './components/FilePreviewModal';
@@ -72,9 +72,15 @@ import {
 } from './lib/pcChatStore';
 import { isValidStorageFileUrl, sanitizeStoragePath } from './lib/supabaseStorage';
 import {
+  extractSafeExtension,
+  generateTransferDocId,
   isTextOnlyTransfer,
   isVoiceOnlyTransfer,
+  resolveSafeMimeType,
+  sanitizeFileName,
+  sanitizeNote,
   sanitizeSenderAvatar,
+  sanitizeSenderName,
   sanitizeSenderRole,
   sanitizeTargetPc,
   sanitizeTransferMode,
@@ -87,6 +93,7 @@ import {
   type OnlineOfficePeer,
 } from './lib/webrtcP2P';
 import {
+  BLUEPRINT_LIMITS,
   SHARED_OFFICE_ID,
   type FileTransfer,
   type OfficePc,
@@ -279,7 +286,98 @@ function OfficeDeskWorkspace({
   useEffect(() => {
     myPcRef.current = myPc;
     presenceControllerRef.current?.updateReceivingPc(myPc);
+    window.siteDropDesktop?.setActivePcName?.(myPc);
   }, [myPc]);
+
+  // Subscribe to Fast LAN files received directly by the Windows Desktop App (Electron HTTP receiver)
+  useEffect(() => {
+    const subscribeLan = window.siteDropDesktop?.onLanFileReceived;
+    if (typeof subscribeLan !== 'function') return;
+
+    const unsubscribe = subscribeLan((rawItem: any) => {
+      if (!rawItem || typeof rawItem !== 'object') return;
+      const transferId =
+        typeof rawItem.transferId === 'string' && rawItem.transferId.trim()
+          ? rawItem.transferId.trim()
+          : generateTransferDocId();
+      const cleanFileName = sanitizeFileName(
+        typeof rawItem.fileName === 'string' ? rawItem.fileName : 'Untitled file'
+      );
+      const fileExt = extractSafeExtension(cleanFileName) || 'bin';
+      const cleanMimeType =
+        typeof rawItem.mimeType === 'string' && rawItem.mimeType.trim()
+          ? rawItem.mimeType.trim().slice(0, BLUEPRINT_LIMITS.MIME_TYPE_MAX_LENGTH)
+          : resolveSafeMimeType(fileExt);
+      const parsedSize =
+        typeof rawItem.fileSize === 'number'
+          ? rawItem.fileSize
+          : typeof rawItem.fileSize === 'string'
+            ? Number(rawItem.fileSize)
+            : 0;
+      const fileSize = Number.isFinite(parsedSize) && parsedSize >= 0 ? parsedSize : 0;
+      const cleanFileUrl =
+        typeof rawItem.fileUrl === 'string' &&
+        /^(https?:\/\/|file:\/\/)/i.test(rawItem.fileUrl.trim())
+          ? rawItem.fileUrl.trim()
+          : undefined;
+      const taskTag =
+        rawItem.taskTag === 'Print' || rawItem.taskTag === 'Email' ? rawItem.taskTag : 'Save';
+      const note = sanitizeNote(typeof rawItem.note === 'string' ? rawItem.note : '');
+      const nowTs = Timestamp.now();
+
+      const transfer: FileTransfer = {
+        id: transferId,
+        officeId: SHARED_OFFICE_ID,
+        senderRole: sanitizeSenderRole(rawItem.senderRole),
+        senderName: sanitizeSenderName(
+          typeof rawItem.senderName === 'string' ? rawItem.senderName : ''
+        ),
+        fileName: cleanFileName,
+        fileExt,
+        mimeType: cleanMimeType,
+        fileSize,
+        chunkCount: 0,
+        fileUrl: cleanFileUrl,
+        taskTag,
+        note,
+        status: 'pending',
+        targetPc: sanitizeTargetPc(rawItem.targetPc ?? myPcRef.current),
+        transferMode: 'wifi',
+        pcReply: '',
+        createdAt: nowTs,
+        updatedAt: nowTs,
+      };
+
+      // Electron already streamed the file directly to Downloads\SiteDrop\<Sender - Role>\<fileName>
+      savedIdsRef.current.add(transfer.id);
+      setSavedTransferIds((prev) => {
+        if (prev.has(transfer.id)) return prev;
+        const next = new Set(prev);
+        next.add(transfer.id);
+        persistSavedIds(next);
+        return next;
+      });
+
+      setWifiTransfers((prev) => {
+        const withoutDup = prev.filter((existing) => existing.id !== transfer.id);
+        return [transfer, ...withoutDup];
+      });
+
+      if (!alertedIdsRef.current.has(transfer.id)) {
+        alertedIdsRef.current.add(transfer.id);
+        if (alertsEnabledRef.current) {
+          const isUrgent = /\burgent\b/i.test(transfer.note);
+          playNotificationChime(isUrgent);
+        }
+      }
+    });
+
+    return () => {
+      if (typeof unsubscribe === 'function') {
+        unsubscribe();
+      }
+    };
+  }, []);
 
   // Unlock Web Audio context on first interaction & keep Notification permission in sync
   useEffect(() => {
@@ -829,6 +927,12 @@ function OfficeDeskWorkspace({
         setWifiTransfers((prev) =>
           prev.map((item) => (item.id === updated.id ? updated : item))
         );
+      } else {
+        setWifiTransfers((prev) =>
+          prev.map((item) =>
+            item.id === transfer.id ? { ...item, status: nextStatus } : item
+          )
+        );
       }
       void syncLocalWifiReceiptStatus(transfer.id, nextStatus);
       return;
@@ -843,6 +947,18 @@ function OfficeDeskWorkspace({
         if (updated) {
           setWifiTransfers((prev) =>
             prev.map((item) => (item.id === updated.id ? updated : item))
+          );
+        } else {
+          setWifiTransfers((prev) =>
+            prev.map((item) =>
+              item.id === transfer.id
+                ? {
+                    ...item,
+                    pcReply: replyText,
+                    status: markDone ? 'done' : item.status,
+                  }
+                : item
+            )
           );
         }
         await syncLocalWifiReceiptReply(transfer.id, replyText, markDone);

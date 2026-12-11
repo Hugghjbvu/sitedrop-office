@@ -593,10 +593,13 @@ export async function downloadTransferBlob(
   if (transfer.transferMode === 'wifi') {
     const localBlob =
       (await getLocalWifiBlob(transfer.id)) ?? (await getLocalPcWifiBlob(transfer.id));
-    if (!localBlob) {
-      throw new Error('This Direct Wi-Fi file is no longer in local browser storage.');
+    if (localBlob) {
+      return localBlob;
     }
-    return localBlob;
+    if (transfer.fileUrl && /^https?:\/\//i.test(transfer.fileUrl)) {
+      return fetchFileBlobFromUrl(transfer.fileUrl, transfer.mimeType);
+    }
+    throw new Error('This Direct Wi-Fi file is no longer in local browser storage.');
   }
 
   // Primary path: direct binary download from Supabase Storage public URL

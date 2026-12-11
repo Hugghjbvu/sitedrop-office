@@ -22,6 +22,20 @@ export interface SiteDropSaveFileResult {
   reason?: string;
 }
 
+export interface SiteDropLanFileReceivedItem {
+  transferId?: string;
+  senderName?: string;
+  senderRole?: string;
+  fileName?: string;
+  mimeType?: string;
+  fileSize?: number;
+  taskTag?: string;
+  note?: string;
+  targetPc?: string;
+  fileUrl?: string;
+  [key: string]: unknown;
+}
+
 export interface SiteDropDesktopBridge {
   isDesktopApp: boolean;
   notify(title: string, body: string): void;
@@ -30,10 +44,18 @@ export interface SiteDropDesktopBridge {
   toggleAutoSave(enabled: boolean): Promise<SiteDropAutoSaveConfig>;
   saveFileToDisk(payload: SiteDropSaveFilePayload): Promise<SiteDropSaveFileResult>;
   openAutoSaveFolder(): Promise<{ ok: boolean }>;
+  setActivePcName?: (pcName: string) => void;
+  onLanFileReceived?: (cb: (item: any) => void) => () => void;
+}
+
+export interface SiteDropAndroidBridge {
+  isAndroidApp: () => boolean;
+  discoverLanPcs: () => string;
 }
 
 declare global {
   interface Window {
     siteDropDesktop?: SiteDropDesktopBridge;
+    siteDropAndroid?: SiteDropAndroidBridge;
   }
 }

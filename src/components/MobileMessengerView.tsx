@@ -69,15 +69,27 @@ import {
   hasSharedQueryParam,
 } from '../lib/shareTarget';
 import {
+  findMatchingLanPcs,
+  isAndroidNativeApp,
+  uploadFileToLanPc,
+  type DiscoveredLanPc,
+} from '../lib/lanTransfer';
+import {
   FILE_INPUT_ACCEPT,
   IMAGE_INPUT_ACCEPT,
+  extractSafeExtension,
   formatFileSize,
   formatRelativeTime,
+  generateTransferDocId,
   getFileCategory,
   getOrCreateSenderDeviceId,
   isPreviewableInBrowser,
   isTextOnlyTransfer,
   isVoiceOnlyTransfer,
+  resolveSafeMimeType,
+  sanitizeFileName,
+  sanitizeSenderName,
+  sanitizeSenderRole,
   sanitizeTargetPc,
   validateSelectedFile,
 } from '../lib/validation';
@@ -412,8 +424,9 @@ export function MobileMessengerView({
     const valid: File[] = [];
     const errs: string[] = [];
 
+    const allowLargeLan = isAndroidNativeApp() && !isDirectWifiBlockedByNetwork();
     for (const file of incomingFiles) {
-      const err = validateSelectedFile(file);
+      const err = validateSelectedFile(file, { allowLargeLan });
       if (err) errs.push(getFriendlyErrorMessage(err));
       else valid.push(file);
     }
@@ -722,13 +735,19 @@ export function MobileMessengerView({
     }
 
     // 3. One or more files (100% original uncompressed bytes: instant optimistic bubbles,
-    //    fast sequential Direct Wi-Fi on Office LAN, or 4x parallel queue in Cloud Mode)
+    //    LocalSend-style Fast LAN on Android APK, fast sequential Direct Wi-Fi on Office LAN,
+    //    or 4x parallel queue in Cloud Mode)
     const queue = [...selectedItems];
     const total = queue.length;
     const completedIds = new Set<string>();
     const queueIdSet = new Set(queue.map((item) => item.id));
     const baseCreatedAtMs = Date.now();
+    const matchingLanPcs: DiscoveredLanPc[] =
+      isAndroidNativeApp() && !isDirectWifiBlockedByNetwork()
+        ? findMatchingLanPcs(sentTarget)
+        : [];
     const initialOptimisticMode: TransferMode =
+      matchingLanPcs.length > 0 ||
       preconnectorRef.current?.hasOpenChannel() ||
       (!isDirectWifiBlockedByNetwork() && matchingPeers.length > 0)
         ? 'wifi'
@@ -818,6 +837,103 @@ export function MobileMessengerView({
     };
 
     try {
+      // Android APK Fast LAN path: stream raw original files straight to discovered Office PC(s)
+      // over local HTTP, bypassing the 50 MB cloud limit and WebRTC handshake.
+      // If no LAN PC responds (PC closed / outside office), silently fall back to WebRTC / Cloud.
+      if (matchingLanPcs.length > 0) {
+        let lanTransferredAny = false;
+        let lanFellBack = false;
+
+        for (let i = 0; i < queue.length; i++) {
+          const item = queue[i];
+          const transferId = generateTransferDocId();
+          const cleanFileName = sanitizeFileName(item.file.name);
+          const ext = extractSafeExtension(cleanFileName) || 'bin';
+          const mimeType = item.file.type || resolveSafeMimeType(ext);
+          const meta = {
+            senderName: sanitizeSenderName(profile.name),
+            senderRole: sanitizeSenderRole(profile.role),
+            fileName: cleanFileName,
+            mimeType,
+            taskTag: sentTag,
+            note: i === 0 ? finalNote : '',
+            targetPc: sentTarget,
+            transferId,
+          };
+
+          setBatchProgress({
+            currentIndex: i + 1,
+            total,
+            completedCount: i,
+            fileProgress: {
+              mode: 'wifi',
+              stage: 'transferring',
+              completedChunks: 0,
+              totalChunks: 1,
+              percent: 0,
+            },
+          });
+
+          const perPcPercent = new Array<number>(matchingLanPcs.length).fill(0);
+          const lanResults = await Promise.allSettled(
+            matchingLanPcs.map((pc, pcIdx) =>
+              uploadFileToLanPc(pc.url, item.file, meta, (pct) => {
+                perPcPercent[pcIdx] = pct;
+                const avgPct = Math.round(
+                  perPcPercent.reduce((acc, val) => acc + val, 0) / matchingLanPcs.length
+                );
+                setBatchProgress({
+                  currentIndex: i + 1,
+                  total,
+                  completedCount: i,
+                  fileProgress: {
+                    mode: 'wifi',
+                    stage: 'transferring',
+                    completedChunks: 0,
+                    totalChunks: 1,
+                    percent: avgPct,
+                  },
+                });
+              })
+            )
+          );
+
+          const anySucceeded = lanResults.some((res) => res.status === 'fulfilled');
+          if (!anySucceeded) {
+            if (!lanTransferredAny) {
+              // No LAN PC responded on first file -> silently fall back to WebRTC / Cloud
+              lanFellBack = true;
+              break;
+            }
+            const firstRejected = lanResults.find(
+              (res): res is PromiseRejectedResult => res.status === 'rejected'
+            );
+            throw firstRejected?.reason instanceof Error
+              ? firstRejected.reason
+              : new Error('Local Wi-Fi transfer was interrupted.');
+          }
+
+          lanTransferredAny = true;
+          finalizeSentItem(item, i, { transferId, mode: 'wifi' });
+          setBatchProgress({
+            currentIndex: Math.min(total, i + 1),
+            total,
+            completedCount: i + 1,
+            fileProgress: {
+              mode: 'wifi',
+              stage: 'transferring',
+              completedChunks: 1,
+              totalChunks: 1,
+              percent: 100,
+            },
+          });
+        }
+
+        if (!lanFellBack) {
+          return;
+        }
+      }
+
       // On Wi-Fi with online Office PCs, wait briefly for Direct Wi-Fi channel to open/reconnect
       // (e.g. right after returning from the mobile Gallery picker). Skips in 0ms on Cellular SIM or if already open.
       if (

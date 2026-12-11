@@ -142,11 +142,14 @@ export function resolveSafeMimeType(ext: string): string {
   return EXT_TO_SAFE_MIME[ext.toLowerCase()] || 'application/octet-stream';
 }
 
-export function validateSelectedFile(file: File): string | null {
+export function validateSelectedFile(
+  file: File,
+  options?: { allowLargeLan?: boolean }
+): string | null {
   if (!file || file.size < 1) {
     return 'Selected file is empty.';
   }
-  if (file.size > BLUEPRINT_LIMITS.WIFI_FILE_SIZE_MAX_BYTES) {
+  if (!options?.allowLargeLan && file.size > BLUEPRINT_LIMITS.WIFI_FILE_SIZE_MAX_BYTES) {
     return 'File is larger than 100 MB. Maximum size is 100 MB on Direct Wi-Fi (50 MB via Cloud).';
   }
   const ext = extractSafeExtension(file.name);
