@@ -1,12 +1,59 @@
-const CACHE_NAME = 'sitedrop-shell-v8';
+const CACHE_NAME = 'sitedrop-app-cache-v1';
 const SHARE_CACHE_NAME = 'sitedrop-share-target-v1';
 const APP_SHELL = ['./', './index.html', './manifest.json', './icon.svg', './icon-192.png', './icon-512.png'];
+
+function isLocalLanOrBypassHost(url) {
+  const host = (url.hostname || '').toLowerCase();
+  const port = String(url.port || '');
+
+  // Strictly bypass Fast LAN port 4545
+  if (port === '4545') return true;
+
+  // Strictly bypass loopback & private LAN IP ranges
+  if (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '::1' ||
+    host === '[::1]' ||
+    host === '0.0.0.0' ||
+    /^127\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^10\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+  ) {
+    return true;
+  }
+
+  // Strictly bypass Firebase, Firestore, Supabase, and external APIs
+  if (
+    /(firebase|firestore|firebaseio|firebaseapp|googleapis|gstatic|supabase)\./i.test(host) ||
+    host.endsWith('.supabase.co') ||
+    host.endsWith('.supabase.in')
+  ) {
+    return true;
+  }
+
+  return false;
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(APP_SHELL))
+      .then((cache) =>
+        Promise.allSettled(
+          APP_SHELL.map((asset) =>
+            fetch(asset, { cache: 'no-cache' })
+              .then((res) => {
+                if (res && res.ok) {
+                  return cache.put(asset, res);
+                }
+                return undefined;
+              })
+              .catch(() => undefined)
+          )
+        )
+      )
       .then(() => self.skipWaiting())
   );
 });
@@ -107,10 +154,18 @@ async function handleShareTarget(request) {
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;
-  const url = new URL(request.url);
+  let url;
+  try {
+    url = new URL(request.url);
+  } catch {
+    return;
+  }
 
-  // Let Firestore / Firebase / external API calls go directly to the network
-  if (url.origin !== self.location.origin) return;
+  // Strictly bypass local LAN requests (127.0.0.1, localhost, 192.168.x.x, 10.x.x.x, 172.16-31.x.x, port 4545)
+  // and all external APIs (Firebase, Firestore, Supabase, or any non-same-origin request)
+  if (isLocalLanOrBypassHost(url) || url.origin !== self.location.origin) {
+    return;
+  }
 
   // Intercept Web Share Target POST requests to /sitedrop-office/share-target
   if (
@@ -135,36 +190,52 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-first for navigations so deployments update immediately, cache fallback when offline
+  // Network-First with Cache Fallback for page navigations (index.html / app shell)
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          if (response && response.status === 200) {
-            const clone = response.clone();
-            void caches.open(CACHE_NAME).then((cache) => cache.put('./', clone));
+          if (response && response.ok && (response.type === 'basic' || response.type === 'default')) {
+            const reqClone = response.clone();
+            const rootClone = response.clone();
+            const indexClone = response.clone();
+            void caches.open(CACHE_NAME).then((cache) => {
+              void cache.put(request, reqClone);
+              void cache.put('./', rootClone);
+              void cache.put('./index.html', indexClone);
+            });
           }
           return response;
         })
-        .catch(() => caches.match('./').then((res) => res || caches.match('./index.html')))
+        .catch(async () => {
+          const cache = await caches.open(CACHE_NAME);
+          return (
+            (await cache.match(request)) ||
+            (await cache.match('./')) ||
+            (await cache.match('./index.html')) ||
+            Response.error()
+          );
+        })
     );
     return;
   }
 
-  // Stale-while-revalidate for same-origin static assets
+  // Network-First with Cache Fallback for all same-origin app assets (JS bundles, CSS, icons, manifest)
   event.respondWith(
-    caches.match(request).then((cached) => {
-      const networkFetch = fetch(request)
-        .then((response) => {
-          if (response && response.status === 200) {
-            const clone = response.clone();
-            void caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
-          }
-          return response;
-        })
-        .catch(() => cached);
-      return cached || networkFetch;
-    })
+    fetch(request)
+      .then((response) => {
+        if (response && response.ok && (response.type === 'basic' || response.type === 'default')) {
+          const clone = response.clone();
+          void caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+        }
+        return response;
+      })
+      .catch(async () => {
+        const cache = await caches.open(CACHE_NAME);
+        const cached = await cache.match(request);
+        if (cached) return cached;
+        return Response.error();
+      })
   );
 });
 
