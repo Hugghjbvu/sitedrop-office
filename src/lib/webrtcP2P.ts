@@ -45,6 +45,7 @@ import {
   sanitizeSenderRole,
   sanitizeTargetPc,
 } from './validation';
+import { TransferCanceledError } from './lanTransfer';
 
 export const PRESENCE_HEARTBEAT_MS = 15_000; // 15 seconds
 export const PRESENCE_STALE_MS = 45_000; // Online if heartbeat observed within 45s
@@ -895,13 +896,20 @@ export interface DirectWifiFilePayload {
   voiceNoteMimeType?: string;
   voiceNoteDurationSec?: number;
   onProgress?: (percent: number) => void;
+  signal?: AbortSignal;
 }
 
 export interface DirectWifiSendInput extends DirectWifiFilePayload {
   peers: OnlineOfficePeer[];
 }
 
-function waitForBufferedAmountLow(channel: RTCDataChannel): Promise<void> {
+function waitForBufferedAmountLow(
+  channel: RTCDataChannel,
+  signal?: AbortSignal
+): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(new TransferCanceledError());
+  }
   if (channel.bufferedAmount <= DC_LOW_WATERMARK) {
     return Promise.resolve();
   }
@@ -914,14 +922,20 @@ function waitForBufferedAmountLow(channel: RTCDataChannel): Promise<void> {
       cleanup();
       reject(new Error('Direct Wi-Fi channel closed during transfer.'));
     };
+    const onSignalAbort = () => {
+      cleanup();
+      reject(new TransferCanceledError());
+    };
     const cleanup = () => {
       channel.removeEventListener('bufferedamountlow', onLow);
       channel.removeEventListener('close', onAbort);
       channel.removeEventListener('error', onAbort);
+      signal?.removeEventListener('abort', onSignalAbort);
     };
     channel.addEventListener('bufferedamountlow', onLow);
     channel.addEventListener('close', onAbort);
     channel.addEventListener('error', onAbort);
+    signal?.addEventListener('abort', onSignalAbort, { once: true });
   });
 }
 
@@ -933,6 +947,9 @@ async function streamFileOverOpenChannel(
   input: DirectWifiFilePayload,
   onPeerProgress?: (percent: number) => void
 ): Promise<boolean> {
+  if (input.signal?.aborted) {
+    throw new TransferCanceledError();
+  }
   if (channel.readyState !== 'open') return false;
 
   const cleanFileName = sanitizeFileName(input.file.name);
@@ -982,11 +999,13 @@ async function streamFileOverOpenChannel(
       channel.removeEventListener('message', onMessage);
       channel.removeEventListener('close', onClose);
       channel.removeEventListener('error', onClose);
+      input.signal?.removeEventListener('abort', onClose);
     };
 
     channel.addEventListener('message', onMessage);
     channel.addEventListener('close', onClose);
     channel.addEventListener('error', onClose);
+    input.signal?.addEventListener('abort', onClose, { once: true });
   });
 
   try {
@@ -1035,16 +1054,26 @@ async function streamFileOverOpenChannel(
     let lastReportedPct = 0;
 
     while (offset < totalBytes) {
+      if (input.signal?.aborted) {
+        throw new TransferCanceledError();
+      }
       if (channel.readyState !== 'open') {
         throw new Error('Direct Wi-Fi channel closed mid-transfer.');
       }
 
       if (channel.bufferedAmount > DC_HIGH_WATERMARK) {
-        await waitForBufferedAmountLow(channel);
+        await waitForBufferedAmountLow(channel, input.signal);
+      }
+
+      if (input.signal?.aborted) {
+        throw new TransferCanceledError();
       }
 
       const end = Math.min(offset + DC_CHUNK_BYTES, totalBytes);
       const sliceBuffer = await input.file.slice(offset, end).arrayBuffer();
+      if (input.signal?.aborted) {
+        throw new TransferCanceledError();
+      }
       channel.send(sliceBuffer);
 
       offset = end;
@@ -1055,12 +1084,22 @@ async function streamFileOverOpenChannel(
       }
     }
 
+    if (input.signal?.aborted) {
+      throw new TransferCanceledError();
+    }
+
     channel.send(JSON.stringify({ type: 'eof', transferId: input.transferId }));
     const acked = await ackPromise;
+    if (input.signal?.aborted) {
+      throw new TransferCanceledError();
+    }
     if (!acked) return false;
     onPeerProgress?.(100);
     return true;
-  } catch {
+  } catch (err) {
+    if (err instanceof TransferCanceledError || input.signal?.aborted) {
+      throw new TransferCanceledError();
+    }
     return false;
   } finally {
     cleanupAckListeners();
@@ -1758,13 +1797,31 @@ export class DirectWifiPreconnector {
       input.onProgress(maxPct);
     };
 
+    if (input.signal?.aborted) {
+      throw new TransferCanceledError();
+    }
+
     const results = await Promise.all(
       openLinks.map(async (link) => {
         if (!link.channel || link.channel.readyState !== 'open') return false;
-        const ok = await streamFileOverOpenChannel(link.channel, input, (pct) => {
-          progressByPeer.set(link.sessionId, pct);
-          reportCombinedProgress();
-        });
+        let ok = false;
+        try {
+          ok = await streamFileOverOpenChannel(link.channel, input, (pct) => {
+            progressByPeer.set(link.sessionId, pct);
+            reportCombinedProgress();
+          });
+        } catch (err) {
+          // Tear down interrupted link cleanly so receiver does not get a corrupted partial file
+          link.close();
+          this.links.delete(link.sessionId);
+          this.emitStatus();
+          const peer = this.currentTargetPeers.find((p) => p.sessionId === link.sessionId);
+          if (peer) this.scheduleReconnect(peer);
+          if (err instanceof TransferCanceledError || input.signal?.aborted) {
+            throw new TransferCanceledError();
+          }
+          return false;
+        }
         if (!ok) {
           // If streaming failed on this link, tear it down and reconnect in background
           link.close();
@@ -1776,6 +1833,10 @@ export class DirectWifiPreconnector {
         return ok;
       })
     );
+
+    if (input.signal?.aborted) {
+      throw new TransferCanceledError();
+    }
 
     return results.some(Boolean);
   }

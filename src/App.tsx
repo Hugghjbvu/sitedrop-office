@@ -42,7 +42,12 @@ import {
   renameOfficePc,
   seedDefaultOfficePcsIfEmpty,
   subscribeOfficePcs,
+  updateOfficePcLanInfo,
 } from './lib/officePcsStore';
+import {
+  extractNonLoopbackIpv4s,
+  normalizeLanPort,
+} from './lib/lanTransfer';
 import {
   downloadTransferBlob,
   ensureSharedOffice,
@@ -174,6 +179,7 @@ function StaffPublicApp() {
       <MobileMessengerView
         officeReturns={visibleOfficeReturns}
         officePcNames={officePcNames}
+        officePcs={officePcs}
         onSenderRoleChange={setMobileSenderRole}
       />
     </div>
@@ -186,6 +192,7 @@ function StaffPublicApp() {
 interface OfficeDeskWorkspaceProps {
   myPc: OfficePcName;
   officePcs: OfficePc[];
+  officePcsLoaded: boolean;
   onSelectMyPc: (pc: OfficePcName) => void;
   onAddPc: (name: string) => Promise<OfficePc>;
   onRenamePc: (pc: OfficePc, nextName: string) => Promise<string>;
@@ -196,6 +203,7 @@ interface OfficeDeskWorkspaceProps {
 function OfficeDeskWorkspace({
   myPc,
   officePcs,
+  officePcsLoaded,
   onSelectMyPc,
   onAddPc,
   onRenamePc,
@@ -288,6 +296,58 @@ function OfficeDeskWorkspace({
     presenceControllerRef.current?.updateReceivingPc(myPc);
     window.siteDropDesktop?.setActivePcName?.(myPc);
   }, [myPc]);
+
+  const activePcDocId = useMemo(() => {
+    if (!officePcsLoaded) return null;
+    const normalized = myPc.trim().toLowerCase();
+    const matched = officePcs.find((pc) => pc.name.trim().toLowerCase() === normalized);
+    return matched?.id ?? null;
+  }, [officePcs, officePcsLoaded, myPc]);
+
+  // Publish this Office PC's local LAN IP(s) and port to its office_pcs Firestore doc
+  // so Android Staff devices can reach Fast LAN even on routers that block UDP broadcast.
+  useEffect(() => {
+    if (!activePcDocId) return;
+    if (typeof window === 'undefined') return;
+    const desktopBridge = window.siteDropDesktop;
+    if (!desktopBridge || typeof desktopBridge.getLanInfo !== 'function') return;
+
+    let cancelled = false;
+
+    const publishLanInfo = async () => {
+      if (cancelled) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      try {
+        const info = await Promise.resolve(desktopBridge.getLanInfo?.());
+        if (cancelled || !info || typeof info !== 'object') return;
+        const lanIps = extractNonLoopbackIpv4s([info.ip, info.lanIp, info.ips]);
+        if (lanIps.length === 0) return;
+        const lanPort = normalizeLanPort(info.port);
+        await updateOfficePcLanInfo(activePcDocId, {
+          lanIp: lanIps[0],
+          lanIps,
+          lanPort,
+        });
+      } catch (err) {
+        console.warn('[SiteDrop Desktop LAN] Failed to read or publish LAN info:', err);
+      }
+    };
+
+    void publishLanInfo();
+    const intervalId = window.setInterval(() => {
+      void publishLanInfo();
+    }, 60_000);
+    const handleOnline = () => {
+      void publishLanInfo();
+    };
+    window.addEventListener('online', handleOnline);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [activePcDocId, myPc]);
 
   // Subscribe to Fast LAN files received directly by the Windows Desktop App (Electron HTTP receiver)
   useEffect(() => {
@@ -1104,6 +1164,7 @@ function OfficeAuthenticatedApp() {
     <OfficeDeskWorkspace
       myPc={myPc}
       officePcs={effectiveOfficePcs}
+      officePcsLoaded={officePcsLoaded && officePcs.length > 0}
       onSelectMyPc={handleSelectPc}
       onAddPc={handleAddPc}
       onRenamePc={handleRenamePc}

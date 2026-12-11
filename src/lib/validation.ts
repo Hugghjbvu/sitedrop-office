@@ -136,8 +136,7 @@ export const EXT_TO_SAFE_MIME: Record<string, string> = {
 
 export const DOCUMENT_INPUT_ACCEPT = '*/*';
 
-export const IMAGE_INPUT_ACCEPT =
-  'image/*,video/*,.jpg,.jpeg,.png,.webp,.gif,.heic,.mp4,.mov,.mkv,.avi,.webm,.3gp';
+export const IMAGE_INPUT_ACCEPT = 'image/*,video/*';
 
 export const FILE_INPUT_ACCEPT = '*/*';
 
@@ -246,16 +245,13 @@ export function validateSelectedFile(
     return 'Selected file is empty.';
   }
 
-  // Android APK on Office Wi-Fi: allow ANY file type and size up to 10 GB over Fast LAN
+  // Android APK on Office Wi-Fi: allow ANY file type and UNLIMITED file size (1 GB - 10 GB+) over Fast LAN
   if (options?.allowLargeLan) {
-    if (file.size > BLUEPRINT_LIMITS.LAN_FILE_SIZE_MAX_BYTES) {
-      return 'File exceeds the 10 GB local Wi-Fi transfer limit.';
-    }
     return null;
   }
 
   if (file.size > BLUEPRINT_LIMITS.WIFI_FILE_SIZE_MAX_BYTES) {
-    return 'Files over 50 MB require Office Wi-Fi with the PC app open.';
+    return 'Files over 250 MB require the SiteDrop Windows app open on the same Office Wi-Fi.';
   }
 
   const mime = (file.type || '').toLowerCase();

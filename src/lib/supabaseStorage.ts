@@ -4,6 +4,8 @@
  * with real-time XMLHttpRequest upload progress and supports clean deletion.
  */
 
+import { TransferCanceledError } from './lanTransfer';
+
 const DEFAULT_SUPABASE_URL = 'https://xgnlaagceqliflzvhhge.supabase.co';
 const DEFAULT_SUPABASE_PUBLISHABLE_KEY =
   'sb_publishable_aCwjqCEv6DHOw-xll5ttqg_nL3bNX8q';
@@ -114,8 +116,13 @@ export function uploadFileToSupabaseStorage(
   file: File,
   storagePath: string,
   mimeType: string,
-  onProgress?: (percent: number) => void
+  onProgress?: (percent: number) => void,
+  signal?: AbortSignal
 ): Promise<SupabaseUploadResult> {
+  if (signal?.aborted) {
+    return Promise.reject(new TransferCanceledError());
+  }
+
   const encodedPath = encodeStoragePath(storagePath);
   const endpoint = `${SUPABASE_URL}/storage/v1/object/${SUPABASE_STORAGE_BUCKET}/${encodedPath}`;
   const contentType = mimeType || file.type || 'application/octet-stream';
@@ -131,6 +138,14 @@ export function uploadFileToSupabaseStorage(
     xhr.setRequestHeader('x-upsert', 'true');
     xhr.setRequestHeader('cache-control', '3600');
 
+    const onAbort = () => {
+      xhr.abort();
+    };
+    const cleanup = () => {
+      signal?.removeEventListener('abort', onAbort);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+
     xhr.upload.onprogress = (event) => {
       if (!event.lengthComputable || event.total <= 0) return;
       const pct = Math.max(1, Math.min(99, Math.round((event.loaded / event.total) * 100)));
@@ -138,6 +153,7 @@ export function uploadFileToSupabaseStorage(
     };
 
     xhr.onload = () => {
+      cleanup();
       if (xhr.status >= 200 && xhr.status < 300) {
         onProgress?.(100);
         resolve({
@@ -150,11 +166,13 @@ export function uploadFileToSupabaseStorage(
     };
 
     xhr.onerror = () => {
+      cleanup();
       reject(new Error('Network error while uploading file to Cloud storage.'));
     };
 
     xhr.onabort = () => {
-      reject(new Error('File upload was cancelled.'));
+      cleanup();
+      reject(new TransferCanceledError());
     };
 
     xhr.send(file);

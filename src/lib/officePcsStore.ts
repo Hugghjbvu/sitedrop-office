@@ -19,6 +19,11 @@ import {
   type OfficePc,
 } from '../types';
 import { db, handleFirestoreError, OperationType } from './firebase';
+import {
+  DEFAULT_LAN_PORT,
+  extractNonLoopbackIpv4s,
+  normalizeLanPort,
+} from './lanTransfer';
 import { sanitizeOfficePcName } from './validation';
 
 const OFFICE_PCS_COLLECTION = 'office_pcs';
@@ -76,11 +81,21 @@ export function subscribeOfficePcs(
         const data = docSnap.data();
         const cleanName = sanitizeOfficePcName(data.name);
         if (!cleanName) continue;
+        const lanIps = extractNonLoopbackIpv4s([data.lanIp, data.lanIps]);
+        const lanIp = lanIps[0] ?? '';
+        const lanPort =
+          typeof data.lanPort === 'number' && Number.isFinite(data.lanPort)
+            ? normalizeLanPort(data.lanPort)
+            : DEFAULT_LAN_PORT;
         list.push({
           id: docSnap.id,
           officeId: typeof data.officeId === 'string' ? data.officeId : SHARED_OFFICE_ID,
           name: cleanName,
           order: typeof data.order === 'number' && Number.isFinite(data.order) ? data.order : 999,
+          lanIp: lanIp || undefined,
+          lanIps: lanIps.length > 0 ? lanIps : undefined,
+          lanPort,
+          lanUpdatedAt: data.lanUpdatedAt ?? null,
           createdAt: data.createdAt ?? null,
           updatedAt: data.updatedAt ?? null,
         });
@@ -213,6 +228,35 @@ export async function renameOfficePc(
   }
 
   return cleanName;
+}
+
+export async function updateOfficePcLanInfo(
+  pcId: string,
+  lanInfo: { lanIp: string; lanIps: string[]; lanPort: number }
+): Promise<void> {
+  if (!pcId) return;
+  const sanitizedIps = extractNonLoopbackIpv4s([lanInfo.lanIp, lanInfo.lanIps]);
+  if (sanitizedIps.length === 0) return;
+
+  const primaryIp = sanitizedIps[0];
+  const safePort = normalizeLanPort(lanInfo.lanPort);
+  const path = `${OFFICE_PCS_COLLECTION}/${pcId}`;
+
+  try {
+    await updateDoc(doc(db, OFFICE_PCS_COLLECTION, pcId), {
+      lanIp: primaryIp,
+      lanIps: sanitizedIps,
+      lanPort: safePort,
+      lanUpdatedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    try {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    } catch (wrapped) {
+      console.warn('[SiteDrop LAN] Could not publish PC LAN IP to Firestore:', wrapped);
+    }
+  }
 }
 
 export async function deleteOfficePc(pcId: string): Promise<void> {

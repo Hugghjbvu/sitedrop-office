@@ -66,6 +66,7 @@ import {
   findOnlineTargetPeers,
   type OnlineOfficePeer,
 } from './webrtcP2P';
+import { TransferCanceledError } from './lanTransfer';
 
 let cachedSharedOffice: Office | null = null;
 let ensureSharedOfficePromise: Promise<Office> | null = null;
@@ -168,6 +169,7 @@ export interface CreateTransferInput {
   voiceNote?: VoiceNoteAttachment | null;
   knownPeers?: OnlineOfficePeer[];
   preconnector?: DirectWifiPreconnector | null;
+  signal?: AbortSignal;
 }
 
 export interface CreateTextMessageInput {
@@ -314,6 +316,9 @@ async function sendTransferCore(
   receiptDisplayLabel: string,
   onProgress?: (progress: UploadProgress) => void
 ): Promise<SendTransferResult> {
+  if (input.signal?.aborted) {
+    throw new TransferCanceledError();
+  }
   if (kind === 'file') {
     const validationError = validateSelectedFile(input.file);
     if (validationError) {
@@ -390,6 +395,7 @@ async function sendTransferCore(
               voiceNoteData: voiceData,
               voiceNoteMimeType: voiceMime,
               voiceNoteDurationSec: voiceDurationSec,
+              signal: input.signal,
               onProgress: (percent) => {
                 onProgress?.({
                   mode: 'wifi',
@@ -402,6 +408,10 @@ async function sendTransferCore(
             },
             { retryIfFailed: needsRetryForLargeFile }
           );
+
+          if (input.signal?.aborted) {
+            throw new TransferCanceledError();
+          }
 
           if (deliveredViaWifi) {
             void writeSentReceiptBestEffort({
@@ -447,6 +457,7 @@ async function sendTransferCore(
             voiceNoteData: voiceData,
             voiceNoteMimeType: voiceMime,
             voiceNoteDurationSec: voiceDurationSec,
+            signal: input.signal,
             onProgress: (percent) => {
               onProgress?.({
                 mode: 'wifi',
@@ -457,6 +468,9 @@ async function sendTransferCore(
               });
             },
           });
+          if (input.signal?.aborted) {
+            throw new TransferCanceledError();
+          }
           if (delivered) {
             void writeSentReceiptBestEffort({
               transferId,
@@ -476,6 +490,10 @@ async function sendTransferCore(
     }
   }
 
+  if (input.signal?.aborted) {
+    throw new TransferCanceledError();
+  }
+
   // 2. Cloud Mode: Direct binary upload to Supabase Storage (max 50 MB, ZERO compression, NO Base64/chunking)
   const cloudSizeError = validateCloudFileSize(input.file);
   if (cloudSizeError) {
@@ -483,6 +501,9 @@ async function sendTransferCore(
   }
 
   await ensureSharedOffice();
+  if (input.signal?.aborted) {
+    throw new TransferCanceledError();
+  }
 
   onProgress?.({
     mode: 'cloud',
@@ -509,8 +530,13 @@ async function sendTransferCore(
           totalChunks: 1,
           percent: Math.min(96, Math.max(2, Math.round(percent * 0.96))),
         });
-      }
+      },
+      input.signal
     );
+    if (input.signal?.aborted) {
+      void deleteFileFromSupabaseStorage(uploaded.storagePath);
+      throw new TransferCanceledError();
+    }
     uploadedFileUrl = uploaded.fileUrl;
     uploadedStoragePath = uploaded.storagePath;
   }

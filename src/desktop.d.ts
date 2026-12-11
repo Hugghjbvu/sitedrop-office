@@ -36,6 +36,14 @@ export interface SiteDropLanFileReceivedItem {
   [key: string]: unknown;
 }
 
+export interface SiteDropLanInfo {
+  ip?: string;
+  lanIp?: string;
+  ips?: string[];
+  port?: number;
+  [key: string]: unknown;
+}
+
 export interface SiteDropDesktopBridge {
   isDesktopApp: boolean;
   notify(title: string, body: string): void;
@@ -46,16 +54,38 @@ export interface SiteDropDesktopBridge {
   openAutoSaveFolder(): Promise<{ ok: boolean }>;
   setActivePcName?: (pcName: string) => void;
   onLanFileReceived?: (cb: (item: any) => void) => () => void;
+  getLanInfo?: () => SiteDropLanInfo | Promise<SiteDropLanInfo>;
 }
 
 export interface SiteDropAndroidBridge {
   isAndroidApp: () => boolean;
   discoverLanPcs: () => string;
+  pingLanPc?: (ip: string, port: number) => boolean;
+  uploadToLan?: (
+    uploadUrl: string,
+    fileName: string,
+    fileSize: number,
+    mimeType: string,
+    headersJson: string,
+    uploadId: string
+  ) => boolean;
+  cancelLanUpload?: (uploadId: string) => void;
 }
 
 declare global {
   interface Window {
     siteDropDesktop?: SiteDropDesktopBridge;
     siteDropAndroid?: SiteDropAndroidBridge;
+    __siteDropLanProgress?: (
+      uploadId: string,
+      percent: number,
+      uploadedBytes: number
+    ) => void;
+    __siteDropLanComplete?: (
+      uploadId: string,
+      ok: boolean,
+      statusCode: number,
+      bodyOrError: string
+    ) => void;
   }
 }

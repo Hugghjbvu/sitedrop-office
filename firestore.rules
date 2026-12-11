@@ -70,11 +70,19 @@ service cloud.firestore {
 
     function isValidOfficePc(data) {
       return data.keys().hasAll(['officeId', 'name', 'order', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['officeId', 'name', 'order', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'officeId', 'name', 'order',
+          'lanIp', 'lanIps', 'lanPort', 'lanUpdatedAt',
+          'createdAt', 'updatedAt'
+        ]) &&
         isValidId(data.officeId) &&
         isSharedOffice(data.officeId) &&
         isValidOfficePcName(data.name) &&
         data.order is number && data.order >= 0 && data.order <= 9999 &&
+        (!('lanIp' in data) || (data.lanIp is string && data.lanIp.size() >= 0 && data.lanIp.size() <= 45 && data.lanIp.matches('^$|^([0-9]{1,3}\\.){3}[0-9]{1,3}$'))) &&
+        (!('lanIps' in data) || (data.lanIps is list && data.lanIps.size() <= 12 && (data.lanIps.size() == 0 || (data.lanIps[0] is string && data.lanIps[0].size() >= 7 && data.lanIps[0].size() <= 45 && data.lanIps[0].matches('^([0-9]{1,3}\\.){3}[0-9]{1,3}$'))))) &&
+        (!('lanPort' in data) || (data.lanPort is number && data.lanPort >= 1 && data.lanPort <= 65535)) &&
+        (!('lanUpdatedAt' in data) || data.lanUpdatedAt is timestamp) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -294,9 +302,20 @@ service cloud.firestore {
         isValidId(pcId) &&
         isValidOfficePc(incoming()) &&
         incoming().officeId == existing().officeId &&
+        incoming().order == existing().order &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']);
+        (
+          // Action 1: Rename Office PC
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']) ||
+          // Action 2: Publish or refresh Fast LAN IP info from SiteDrop Desktop
+          (
+            incoming().name == existing().name &&
+            'lanUpdatedAt' in incoming() &&
+            incoming().lanUpdatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['lanIp', 'lanIps', 'lanPort', 'lanUpdatedAt', 'updatedAt'])
+          )
+        );
 
       allow delete: if isSignedIn() &&
         isValidId(pcId);

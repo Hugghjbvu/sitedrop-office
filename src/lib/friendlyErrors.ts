@@ -151,12 +151,12 @@ export function getFriendlyErrorMessage(error: unknown): string {
     return 'Microphone access is blocked. Please allow permission in settings.';
   }
 
-  // 5. File size > 50 MB / Payload too large
+  // 5. File size > 250 MB / 50 MB / Payload too large
+  if (combined.includes('250 mb') || combined.includes('sitedrop windows app')) {
+    return 'Files over 250 MB require the SiteDrop Windows app open on the same Office Wi-Fi.';
+  }
   if (combined.includes('require office wi-fi with the pc app open')) {
     return 'Files over 50 MB require Office Wi-Fi with the PC app open.';
-  }
-  if (combined.includes('10 gb')) {
-    return 'File exceeds the 10 GB local Wi-Fi transfer limit.';
   }
   if (
     combined.includes('payload too large') ||

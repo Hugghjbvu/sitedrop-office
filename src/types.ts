@@ -39,6 +39,10 @@ export interface OfficePc {
   officeId: string;
   name: string;
   order: number;
+  lanIp?: string;
+  lanIps?: string[];
+  lanPort?: number;
+  lanUpdatedAt?: Timestamp | null;
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
 }
@@ -170,8 +174,8 @@ export const BLUEPRINT_LIMITS = {
   MIME_TYPE_MAX_LENGTH: 120,
   FILE_SIZE_MAX_BYTES: 52428800, // 50 MB (Cloud Supabase Storage)
   CLOUD_FILE_SIZE_MAX_BYTES: 52428800, // 50 MB (Cloud Supabase Storage)
-  WIFI_FILE_SIZE_MAX_BYTES: 104857600, // 100 MB (Direct Wi-Fi WebRTC P2P)
-  LAN_FILE_SIZE_MAX_BYTES: 10737418240, // 10 GB (Android APK <-> Windows Desktop Fast LAN)
+  WIFI_FILE_SIZE_MAX_BYTES: 262144000, // 250 MB (Direct Wi-Fi WebRTC P2P)
+  LAN_FILE_SIZE_MAX_BYTES: 10737418240, // 10 GB+ (Android APK <-> Windows Desktop Fast LAN)
   FILE_URL_MAX_LENGTH: 2048,
   STORAGE_PATH_MAX_LENGTH: 512,
   MAX_CHUNK_COUNT: 25,
