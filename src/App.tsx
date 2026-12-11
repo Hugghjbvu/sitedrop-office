@@ -79,9 +79,10 @@ import { isValidStorageFileUrl, sanitizeStoragePath } from './lib/supabaseStorag
 import {
   extractSafeExtension,
   generateTransferDocId,
+  inferExtensionFromMimeType,
+  inferMimeTypeFromFile,
   isTextOnlyTransfer,
   isVoiceOnlyTransfer,
-  resolveSafeMimeType,
   sanitizeFileName,
   sanitizeNote,
   sanitizeSenderAvatar,
@@ -354,61 +355,143 @@ function OfficeDeskWorkspace({
     const subscribeLan = window.siteDropDesktop?.onLanFileReceived;
     if (typeof subscribeLan !== 'function') return;
 
+    const safeDecodeUriValue = (raw: unknown): string => {
+      if (typeof raw !== 'string') return '';
+      let current = raw.trim();
+      if (!current) return '';
+      for (let pass = 0; pass < 2; pass++) {
+        if (!current.includes('%')) break;
+        try {
+          const decoded = decodeURIComponent(current);
+          if (decoded === current) break;
+          current = decoded;
+        } catch {
+          break;
+        }
+      }
+      return current.trim();
+    };
+
+    const pickFirstString = (...values: unknown[]): string => {
+      for (const val of values) {
+        if (typeof val === 'string' && val.trim().length > 0) {
+          return val;
+        }
+      }
+      return '';
+    };
+
     const unsubscribe = subscribeLan((rawItem: any) => {
       if (!rawItem || typeof rawItem !== 'object') return;
-      const transferId =
-        typeof rawItem.transferId === 'string' && rawItem.transferId.trim()
-          ? rawItem.transferId.trim()
-          : generateTransferDocId();
-      const cleanFileName = sanitizeFileName(
-        typeof rawItem.fileName === 'string' ? rawItem.fileName : 'Untitled file'
+      const rawTransferId = safeDecodeUriValue(
+        pickFirstString(rawItem.transferId, rawItem.messageId, rawItem.id)
       );
-      const fileExt = extractSafeExtension(cleanFileName) || 'bin';
-      const cleanMimeType =
-        typeof rawItem.mimeType === 'string' && rawItem.mimeType.trim()
-          ? rawItem.mimeType.trim().slice(0, BLUEPRINT_LIMITS.MIME_TYPE_MAX_LENGTH)
-          : resolveSafeMimeType(fileExt);
+      const transferId = rawTransferId || generateTransferDocId();
+
+      const decodedFileName = safeDecodeUriValue(
+        pickFirstString(rawItem.fileName, rawItem.filename, rawItem.name)
+      );
+      const baseFileName = sanitizeFileName(decodedFileName || 'Untitled file');
+      const decodedMimeType = safeDecodeUriValue(
+        pickFirstString(rawItem.mimeType, rawItem.fileType, rawItem.contentType)
+      );
+
+      let fileExt = extractSafeExtension(baseFileName);
+      const cleanMimeType = inferMimeTypeFromFile(baseFileName, decodedMimeType);
+      if (!fileExt || fileExt === 'bin') {
+        const extFromMime = inferExtensionFromMimeType(cleanMimeType);
+        if (extFromMime) {
+          fileExt = extFromMime;
+        }
+      }
+      const cleanFileName =
+        !extractSafeExtension(baseFileName) && fileExt && fileExt !== 'bin'
+          ? `${baseFileName}.${fileExt}`
+          : baseFileName;
+      const finalFileExt = fileExt || 'bin';
+
+      const rawSizeValue = rawItem.fileSize ?? rawItem.size;
       const parsedSize =
-        typeof rawItem.fileSize === 'number'
-          ? rawItem.fileSize
-          : typeof rawItem.fileSize === 'string'
-            ? Number(rawItem.fileSize)
+        typeof rawSizeValue === 'number'
+          ? rawSizeValue
+          : typeof rawSizeValue === 'string'
+            ? Number(rawSizeValue)
             : 0;
       const fileSize = Number.isFinite(parsedSize) && parsedSize >= 0 ? parsedSize : 0;
+
       const cleanFileUrl =
         typeof rawItem.fileUrl === 'string' &&
         /^(https?:\/\/|file:\/\/)/i.test(rawItem.fileUrl.trim())
           ? rawItem.fileUrl.trim()
           : undefined;
+
+      const decodedAction = safeDecodeUriValue(
+        pickFirstString(rawItem.taskTag, rawItem.action)
+      ).toLowerCase();
       const taskTag =
-        rawItem.taskTag === 'Print' || rawItem.taskTag === 'Email' ? rawItem.taskTag : 'Save';
-      const note = sanitizeNote(typeof rawItem.note === 'string' ? rawItem.note : '');
+        decodedAction === 'print'
+          ? 'Print'
+          : decodedAction === 'email'
+            ? 'Email'
+            : 'Save';
+
+      const decodedNote = safeDecodeUriValue(rawItem.note);
+      const isUrgentFlag =
+        rawItem.urgent === true ||
+        (typeof rawItem.urgent === 'string' && rawItem.urgent.trim().toLowerCase() === 'true');
+      const noteWithUrgent = isUrgentFlag
+        ? decodedNote
+          ? /\burgent\b/i.test(decodedNote)
+            ? decodedNote
+            : `URGENT · ${decodedNote}`
+          : 'URGENT'
+        : decodedNote;
+      const note = sanitizeNote(noteWithUrgent);
+
+      const decodedSenderName = safeDecodeUriValue(
+        pickFirstString(rawItem.senderName, rawItem.staffName)
+      );
+      const decodedSenderRole = safeDecodeUriValue(
+        pickFirstString(rawItem.senderRole, rawItem.staffRole)
+      );
+      const decodedTargetPc = safeDecodeUriValue(
+        pickFirstString(rawItem.targetPc, rawItem.pcName)
+      );
+
+      const cleanSavedPath =
+        typeof rawItem.savedPath === 'string' && rawItem.savedPath.trim()
+          ? rawItem.savedPath.trim()
+          : undefined;
+
       const nowTs = Timestamp.now();
 
+      // Store ONLY lightweight metadata — file is already saved once on disk at savedPath by Desktop app.
+      // Never fetch(), buffer into Blob/ArrayBuffer/IndexedDB/Cache, or re-save via Auto-Save.
       const transfer: FileTransfer = {
         id: transferId,
         officeId: SHARED_OFFICE_ID,
-        senderRole: sanitizeSenderRole(rawItem.senderRole),
-        senderName: sanitizeSenderName(
-          typeof rawItem.senderName === 'string' ? rawItem.senderName : ''
-        ),
+        senderRole: sanitizeSenderRole(decodedSenderRole || 'Office Staff'),
+        senderName: sanitizeSenderName(decodedSenderName),
         fileName: cleanFileName,
-        fileExt,
+        fileExt: finalFileExt,
         mimeType: cleanMimeType,
         fileSize,
         chunkCount: 0,
         fileUrl: cleanFileUrl,
+        savedPath: cleanSavedPath,
+        isLanDirect: true,
         taskTag,
         note,
         status: 'pending',
-        targetPc: sanitizeTargetPc(rawItem.targetPc ?? myPcRef.current),
+        targetPc: sanitizeTargetPc(decodedTargetPc || myPcRef.current),
         transferMode: 'wifi',
         pcReply: '',
         createdAt: nowTs,
         updatedAt: nowTs,
       };
 
-      // Electron already streamed the file directly to Downloads\SiteDrop\<Sender - Role>\<fileName>
+      // Already saved once on disk by SiteDrop Desktop -> mark as Saved and block auto-save permanently
+      autoSaveBaselineIdsRef.current.add(transfer.id);
       savedIdsRef.current.add(transfer.id);
       setSavedTransferIds((prev) => {
         if (prev.has(transfer.id)) return prev;
@@ -426,8 +509,7 @@ function OfficeDeskWorkspace({
       if (!alertedIdsRef.current.has(transfer.id)) {
         alertedIdsRef.current.add(transfer.id);
         if (alertsEnabledRef.current) {
-          const isUrgent = /\burgent\b/i.test(transfer.note);
-          playNotificationChime(isUrgent);
+          notifyIncomingTransfer(transfer);
         }
       }
     });
@@ -481,6 +563,8 @@ function OfficeDeskWorkspace({
 
   // Auto-save Staff incoming file into SiteDrop/<Name> - <Department>/
   const autoSaveTransferIfEligible = useCallback(async (transfer: FileTransfer) => {
+    // Strict Single-Copy Rule: Fast LAN files are ALREADY saved once on disk at transfer.savedPath
+    if (transfer.isLanDirect || transfer.savedPath) return;
     const target = autoSaveTargetRef.current;
     if (!target) return;
     if (isTextOnlyTransfer(transfer) || isVoiceOnlyTransfer(transfer)) return;

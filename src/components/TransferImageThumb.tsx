@@ -34,23 +34,39 @@ interface TransferImageThumbProps {
   onClick?: () => void;
 }
 
+const LARGE_MEDIA_SKIP_PRELOAD_BYTES = 20 * 1024 * 1024; // 20 MB
+
 export function TransferImageThumb({
   transfer,
   officeReturn,
   onClick,
 }: TransferImageThumbProps) {
+  const isLanDirect = Boolean(transfer?.isLanDirect || transfer?.savedPath);
+  const fileSize = transfer?.fileSize ?? officeReturn?.fileSize ?? 0;
+  const skipPreloadLargeFile = fileSize > LARGE_MEDIA_SKIP_PRELOAD_BYTES;
   const directUrl = transfer?.fileUrl || officeReturn?.fileUrl || null;
   const itemKey = transfer ? `t_${transfer.id}` : officeReturn ? `r_${officeReturn.id}` : '';
   const fileName = transfer?.fileName ?? officeReturn?.fileName ?? 'Image';
-  const [url, setUrl] = useState<string | null>(
-    () => directUrl ?? (itemKey ? thumbCache.get(itemKey) ?? null : null)
+  const [url, setUrl] = useState<string | null>(() =>
+    skipPreloadLargeFile
+      ? null
+      : directUrl ?? (itemKey ? thumbCache.get(itemKey) ?? null : null)
   );
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     setFailed(false);
+    if (skipPreloadLargeFile) {
+      setUrl(null);
+      return;
+    }
     if (directUrl) {
       setUrl(directUrl);
+      return;
+    }
+    // Strict Single-Copy Rule: never fetch() or read Fast LAN bytes into Blob/RAM
+    if (isLanDirect) {
+      setFailed(true);
       return;
     }
     if (!itemKey) return;
@@ -76,10 +92,30 @@ export function TransferImageThumb({
     return () => {
       cancelled = true;
     };
-  }, [directUrl, itemKey, transfer, officeReturn]);
+  }, [directUrl, isLanDirect, itemKey, skipPreloadLargeFile, transfer, officeReturn]);
 
-  if (failed) {
-    return null;
+  if (failed || skipPreloadLargeFile) {
+    const ext = transfer?.fileExt ?? officeReturn?.fileExt ?? 'jpg';
+    const size = transfer?.fileSize ?? officeReturn?.fileSize ?? 0;
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        title={`Open ${fileName}`}
+        className="w-full flex items-center gap-2.5 bg-slate-50/90 hover:bg-slate-100/90 border border-slate-200/70 rounded-xl p-2.5 text-left transition-colors cursor-pointer"
+      >
+        <div className="w-9 h-9 rounded-lg bg-emerald-50 border border-emerald-200/80 text-emerald-700 flex items-center justify-center shrink-0">
+          <ImageIcon className="w-4 h-4" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <p className="text-[13px] font-semibold text-slate-900 truncate">{fileName}</p>
+          <p className="text-[11px] text-slate-500 font-mono tabular-nums">
+            Image ({ext.toUpperCase()})
+            {size > 0 ? ` · ${size < 1024 * 1024 ? `${(size / 1024).toFixed(1)} KB` : `${(size / (1024 * 1024)).toFixed(1)} MB`}` : ''}
+          </p>
+        </div>
+      </button>
+    );
   }
 
   if (!url) {

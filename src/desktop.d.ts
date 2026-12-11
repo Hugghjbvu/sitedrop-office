@@ -33,6 +33,7 @@ export interface SiteDropLanFileReceivedItem {
   note?: string;
   targetPc?: string;
   fileUrl?: string;
+  savedPath?: string;
   [key: string]: unknown;
 }
 

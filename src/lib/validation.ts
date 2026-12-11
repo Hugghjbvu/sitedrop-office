@@ -228,6 +228,50 @@ export function sanitizeFileName(raw: string): string {
   return safe.slice(0, BLUEPRINT_LIMITS.FILE_NAME_MAX_LENGTH);
 }
 
+export const MIME_TO_SAFE_EXT: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'image/heic': 'heic',
+  'image/heif': 'heif',
+  'image/bmp': 'bmp',
+  'image/svg+xml': 'svg',
+  'image/tiff': 'tiff',
+  'video/mp4': 'mp4',
+  'video/quicktime': 'mov',
+  'video/x-matroska': 'mkv',
+  'video/x-msvideo': 'avi',
+  'video/webm': 'webm',
+  'video/3gpp': '3gp',
+  'video/x-m4v': 'm4v',
+  'video/x-ms-wmv': 'wmv',
+  'video/x-flv': 'flv',
+  'video/mpeg': 'mpeg',
+  'application/pdf': 'pdf',
+  'text/plain': 'txt',
+  'text/csv': 'csv',
+  'application/msword': 'doc',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+  'application/vnd.ms-excel': 'xls',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+  'application/vnd.ms-powerpoint': 'ppt',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
+  'application/zip': 'zip',
+  'application/x-zip-compressed': 'zip',
+  'application/vnd.rar': 'rar',
+  'application/x-rar-compressed': 'rar',
+  'application/x-7z-compressed': '7z',
+  'audio/mpeg': 'mp3',
+  'audio/wav': 'wav',
+  'audio/mp4': 'm4a',
+  'audio/ogg': 'ogg',
+  'audio/aac': 'aac',
+  'audio/flac': 'flac',
+  'audio/webm': 'webm',
+};
+
 export function extractSafeExtension(fileName: string): string {
   const rawExt = fileName.includes('.') ? fileName.split('.').pop() || '' : '';
   return rawExt.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, BLUEPRINT_LIMITS.FILE_EXT_MAX_LENGTH);
@@ -235,6 +279,39 @@ export function extractSafeExtension(fileName: string): string {
 
 export function resolveSafeMimeType(ext: string): string {
   return EXT_TO_SAFE_MIME[ext.toLowerCase()] || 'application/octet-stream';
+}
+
+export function inferExtensionFromMimeType(mimeType?: string): string {
+  if (!mimeType) return '';
+  const base = mimeType.split(';')[0].trim().toLowerCase();
+  if (!base || base === 'application/octet-stream' || base === 'binary/octet-stream') return '';
+  if (MIME_TO_SAFE_EXT[base]) return MIME_TO_SAFE_EXT[base];
+  const slashIdx = base.indexOf('/');
+  if (slashIdx > 0) {
+    const sub = base.slice(slashIdx + 1).replace(/^x-/, '').replace(/[^a-z0-9]/g, '');
+    if (sub && EXT_TO_SAFE_MIME[sub]) return sub;
+  }
+  return '';
+}
+
+export function inferMimeTypeFromFile(fileName: string, rawMimeType?: string): string {
+  const cleanedMime = (rawMimeType || '').split(';')[0].trim().toLowerCase();
+  const ext = extractSafeExtension(fileName);
+  const extMime = ext ? EXT_TO_SAFE_MIME[ext] : undefined;
+
+  if (
+    cleanedMime &&
+    cleanedMime.includes('/') &&
+    cleanedMime !== 'application/octet-stream' &&
+    cleanedMime !== 'binary/octet-stream' &&
+    cleanedMime !== 'application/unknown'
+  ) {
+    return cleanedMime.slice(0, BLUEPRINT_LIMITS.MIME_TYPE_MAX_LENGTH);
+  }
+  if (extMime) {
+    return extMime;
+  }
+  return 'application/octet-stream';
 }
 
 export function validateSelectedFile(
@@ -310,20 +387,29 @@ export function getFileCategory(
   | 'Text'
   | 'Voice'
   | 'File' {
-  const lower = ext.toLowerCase();
-  const mime = (mimeType || '').toLowerCase();
-  if (mime.startsWith('video/')) return 'Video';
-  if (
-    ['mp4', 'mov', 'mkv', 'avi', '3gp', 'm4v', 'wmv', 'flv', 'mpeg', 'mpg'].includes(lower)
-  ) {
-    return 'Video';
+  const lower = (ext || '').toLowerCase();
+  const mime = (mimeType || '').split(';')[0].trim().toLowerCase();
+
+  // Check explicit MIME type first so files always classify accurately
+  if (mime.startsWith('image/') && !mime.includes('dwg') && !mime.includes('dxf')) {
+    return 'Image';
   }
-  if (lower === 'txt') return 'Text';
-  if (['webm', 'm4a', 'ogg', 'mp3', 'wav', 'aac', 'flac'].includes(lower)) return 'Voice';
-  if (lower === 'pdf') return 'PDF';
+  if (mime.startsWith('video/')) return 'Video';
+  if (mime.startsWith('audio/')) return 'Voice';
+  if (mime === 'application/pdf') return 'PDF';
+
+  // Extension-based classification
   if (['jpg', 'jpeg', 'png', 'webp', 'gif', 'heic', 'heif', 'bmp', 'svg', 'tif', 'tiff'].includes(lower)) {
     return 'Image';
   }
+  if (
+    ['mp4', 'mov', 'mkv', 'avi', 'webm', '3gp', 'm4v', 'wmv', 'flv', 'mpeg', 'mpg'].includes(lower)
+  ) {
+    return 'Video';
+  }
+  if (lower === 'pdf') return 'PDF';
+  if (lower === 'txt') return 'Text';
+  if (['m4a', 'ogg', 'mp3', 'wav', 'aac', 'flac'].includes(lower)) return 'Voice';
   if (['xls', 'xlsx', 'csv', 'ods'].includes(lower)) return 'Excel';
   if (['ppt', 'pptx', 'odp'].includes(lower)) return 'PowerPoint';
   if (['doc', 'docx', 'rtf', 'odt'].includes(lower)) return 'Word';
@@ -342,22 +428,36 @@ export function isTextOnlyTransfer(transfer: { fileExt: string; mimeType?: strin
   return transfer.fileExt.toLowerCase() === 'txt' || transfer.mimeType === 'text/plain';
 }
 
-export function isVoiceOnlyTransfer(transfer: { fileExt: string; mimeType?: string }): boolean {
-  const mime = (transfer.mimeType || '').toLowerCase();
-  if (mime.startsWith('video/')) return false;
-  const ext = transfer.fileExt.toLowerCase();
-  return ['webm', 'm4a', 'ogg'].includes(ext) || mime.startsWith('audio/');
+export function isVoiceOnlyTransfer(transfer: {
+  fileExt: string;
+  mimeType?: string;
+  fileName?: string;
+  voiceNoteData?: string;
+}): boolean {
+  const mime = (transfer.mimeType || '').split(';')[0].trim().toLowerCase();
+  if (mime.startsWith('video/') || mime.startsWith('image/')) return false;
+  if (mime.startsWith('audio/')) return true;
+  const ext = (transfer.fileExt || '').toLowerCase();
+  if (ext === 'webm') {
+    if (transfer.voiceNoteData) return true;
+    const lowerName = (transfer.fileName || '').toLowerCase();
+    return (
+      lowerName.startsWith('voice') ||
+      lowerName.includes('voice-note') ||
+      lowerName.includes('voice_note')
+    );
+  }
+  return ['m4a', 'ogg'].includes(ext);
 }
 
-export function isPreviewableInBrowser(ext: string): boolean {
-  const category = getFileCategory(ext);
+export function isPreviewableInBrowser(ext: string, mimeType?: string): boolean {
+  const category = getFileCategory(ext, mimeType);
+  return category === 'PDF' || category === 'Image' || category === 'Video';
+}
+
+export function isDirectlyPrintable(ext: string, mimeType?: string): boolean {
+  const category = getFileCategory(ext, mimeType);
   return category === 'PDF' || category === 'Image';
-}
-
-export function isDirectlyPrintable(ext: string): boolean {
-  const lower = ext.toLowerCase();
-  const category = getFileCategory(lower);
-  return category === 'PDF' || (category === 'Image' && lower !== 'heic');
 }
 
 export function formatRelativeTime(date: Date | null): { clock: string; relative: string } {

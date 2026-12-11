@@ -7,16 +7,25 @@ import { getFileCategory } from './validation';
  * using a hidden iframe and blob URL (no manual download required).
  */
 export async function printTransferDirectly(transfer: FileTransfer): Promise<void> {
-  const category = getFileCategory(transfer.fileExt);
+  const category = getFileCategory(transfer.fileExt, transfer.mimeType);
   const isPdf = category === 'PDF';
-  const isImage = category === 'Image' && transfer.fileExt.toLowerCase() !== 'heic';
+  const isImage = category === 'Image';
 
   if (!isPdf && !isImage) {
     throw new Error('Direct print is supported for PDF and image files.');
   }
 
-  const blob = await downloadTransferBlob(transfer);
-  const objectUrl = URL.createObjectURL(blob);
+  const isLanSingleCopy = Boolean(transfer.isLanDirect || transfer.savedPath);
+  let objectUrl: string;
+  let shouldRevokeUrl = false;
+
+  if (isLanSingleCopy && transfer.fileUrl) {
+    objectUrl = transfer.fileUrl;
+  } else {
+    const blob = await downloadTransferBlob(transfer);
+    objectUrl = URL.createObjectURL(blob);
+    shouldRevokeUrl = true;
+  }
 
   const iframe = document.createElement('iframe');
   iframe.style.position = 'fixed';
@@ -36,7 +45,9 @@ export async function printTransferDirectly(transfer: FileTransfer): Promise<voi
     if (iframe.parentNode) {
       iframe.parentNode.removeChild(iframe);
     }
-    URL.revokeObjectURL(objectUrl);
+    if (shouldRevokeUrl) {
+      URL.revokeObjectURL(objectUrl);
+    }
   };
 
   // Fallback cleanup after 2 minutes so the print preview dialog never loses its blob URL
@@ -139,6 +150,19 @@ export async function printTransferDirectly(transfer: FileTransfer): Promise<voi
  * Triggers a direct browser file download for Excel/Word/non-printable files.
  */
 export async function downloadTransferDirectly(transfer: FileTransfer): Promise<void> {
+  // Strict Single-Copy Rule: never fetch() Fast LAN files into a Blob/ArrayBuffer
+  if (transfer.isLanDirect || transfer.savedPath) {
+    if (!transfer.fileUrl) return;
+    const link = document.createElement('a');
+    link.href = transfer.fileUrl;
+    link.download = transfer.fileName;
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    return;
+  }
+
   const blob = await downloadTransferBlob(transfer);
   const objectUrl = URL.createObjectURL(blob);
   try {

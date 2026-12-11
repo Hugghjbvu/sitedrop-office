@@ -1,4 +1,5 @@
 import type { OfficePc, TargetPc, TaskTag } from '../types';
+import { inferMimeTypeFromFile } from './validation';
 
 export const DEFAULT_LAN_PORT = 4545;
 export const MAX_LAN_IPS = 12;
@@ -15,6 +16,7 @@ export interface LanUploadMeta {
   senderRole: string;
   fileName: string;
   mimeType: string;
+  fileSize?: number;
   taskTag: TaskTag;
   urgent?: boolean;
   note: string;
@@ -451,21 +453,65 @@ export function generateLanUploadId(): string {
   return `lan_${Date.now().toString(36)}_${hex}`;
 }
 
-function buildLanUploadHeadersJson(meta: LanUploadMeta): string {
+function buildLanUploadHeadersJson(
+  meta: LanUploadMeta,
+  realFileName: string,
+  realMimeType: string,
+  fileSize: number
+): string {
+  const encodedFileName = encodeURIComponent(realFileName);
+  const encodedSenderName = encodeURIComponent(meta.senderName);
+  const encodedSenderRole = encodeURIComponent(meta.senderRole);
+  const encodedAction = encodeURIComponent(meta.taskTag);
+  const encodedTargetPc = encodeURIComponent(meta.targetPc);
+  const encodedMessageId = encodeURIComponent(meta.transferId);
+  const encodedNote = encodeURIComponent(meta.note);
+  const urgentValue = meta.urgent ? 'true' : 'false';
+
   const headers: Record<string, string> = {
-    'X-File-Name': encodeURIComponent(meta.fileName),
-    'X-Sender-Name': encodeURIComponent(meta.senderName),
-    'X-Sender-Role': encodeURIComponent(meta.senderRole),
-    'X-Action': encodeURIComponent(meta.taskTag),
-    'X-Task-Tag': encodeURIComponent(meta.taskTag),
-    'X-Urgent': meta.urgent ? 'true' : 'false',
-    'X-Message-Id': encodeURIComponent(meta.transferId),
-    'X-Transfer-Id': encodeURIComponent(meta.transferId),
-    'X-Note': encodeURIComponent(meta.note),
-    'X-Target-Pc': encodeURIComponent(meta.targetPc),
-    'X-Mime-Type': meta.mimeType || 'application/octet-stream',
+    'X-File-Name': encodedFileName,
+    'X-Filename': encodedFileName,
+    'X-Mime-Type': realMimeType,
+    'X-File-Type': realMimeType,
+    'X-Sender-Name': encodedSenderName,
+    'X-Staff-Name': encodedSenderName,
+    'X-Sender-Role': encodedSenderRole,
+    'X-Staff-Role': encodedSenderRole,
+    'X-Action': encodedAction,
+    'X-Task-Tag': encodedAction,
+    'X-Urgent': urgentValue,
+    'X-Pc-Name': encodedTargetPc,
+    'X-Target-Pc': encodedTargetPc,
+    'X-Message-Id': encodedMessageId,
+    'X-Transfer-Id': encodedMessageId,
+    'X-File-Size': String(fileSize),
+    'X-Note': encodedNote,
   };
   return JSON.stringify(headers);
+}
+
+function buildLanUploadQueryString(
+  meta: LanUploadMeta,
+  realFileName: string,
+  realMimeType: string,
+  fileSize: number
+): string {
+  const parts = [
+    `fileName=${encodeURIComponent(realFileName)}`,
+    `filename=${encodeURIComponent(realFileName)}`,
+    `mimeType=${encodeURIComponent(realMimeType)}`,
+    `senderName=${encodeURIComponent(meta.senderName)}`,
+    `senderRole=${encodeURIComponent(meta.senderRole)}`,
+    `action=${encodeURIComponent(meta.taskTag)}`,
+    `urgent=${meta.urgent ? 'true' : 'false'}`,
+    `pcName=${encodeURIComponent(meta.targetPc)}`,
+    `targetPc=${encodeURIComponent(meta.targetPc)}`,
+    `messageId=${encodeURIComponent(meta.transferId)}`,
+    `transferId=${encodeURIComponent(meta.transferId)}`,
+    `fileSize=${encodeURIComponent(String(fileSize))}`,
+    `note=${encodeURIComponent(meta.note)}`,
+  ];
+  return parts.join('&');
 }
 
 export interface UploadFileToLanOptions {
@@ -501,13 +547,20 @@ export function uploadFileToLanPc(
     return Promise.reject(new Error('Invalid LAN PC address.'));
   }
 
+  const realFileName = meta.fileName.trim() || file.name.trim() || 'file';
+  const realMimeType = inferMimeTypeFromFile(realFileName, meta.mimeType || file.type);
+  const realFileSize =
+    typeof meta.fileSize === 'number' && Number.isFinite(meta.fileSize) && meta.fileSize >= 0
+      ? meta.fileSize
+      : file.size;
+  const queryString = buildLanUploadQueryString(meta, realFileName, realMimeType, realFileSize);
+  const uploadUrl = `${baseUrl}/upload?${queryString}`;
+
   // Primary path: Native Android disk-to-socket streaming (unlimited file sizes, zero RAM buffering)
   if (hasNativeLanUploader()) {
     ensureGlobalLanCallbacksRegistered();
     const uploadId = options?.uploadId || generateLanUploadId();
-    const uploadUrl = `${baseUrl}/upload`;
-    const headersJson = buildLanUploadHeadersJson(meta);
-    const nativeMimeType = file.type || meta.mimeType || 'application/octet-stream';
+    const headersJson = buildLanUploadHeadersJson(meta, realFileName, realMimeType, realFileSize);
 
     return new Promise<void>((resolve, reject) => {
       const onAbort = () => {
@@ -532,9 +585,9 @@ export function uploadFileToLanPc(
         started = Boolean(
           window.siteDropAndroid?.uploadToLan?.(
             uploadUrl,
-            file.name,
-            file.size,
-            nativeMimeType,
+            file.name || realFileName,
+            realFileSize,
+            realMimeType,
             headersJson,
             uploadId
           )
@@ -560,25 +613,12 @@ export function uploadFileToLanPc(
 
   // Legacy fallback for older Android APK wrappers without uploadToLan
   return new Promise<void>((resolve, reject) => {
-    const params = new URLSearchParams({
-      senderName: meta.senderName,
-      senderRole: meta.senderRole,
-      fileName: meta.fileName,
-      mimeType: meta.mimeType || 'application/octet-stream',
-      taskTag: meta.taskTag,
-      urgent: meta.urgent ? 'true' : 'false',
-      note: meta.note,
-      targetPc: meta.targetPc,
-      transferId: meta.transferId,
-    });
-
-    const endpoint = `${baseUrl}/upload?${params.toString()}`;
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', endpoint, true);
+    xhr.open('POST', uploadUrl, true);
     xhr.timeout = 0;
 
     try {
-      xhr.setRequestHeader('Content-Type', meta.mimeType || 'application/octet-stream');
+      xhr.setRequestHeader('Content-Type', realMimeType);
     } catch {
       // Some WebViews restrict Content-Type override
     }

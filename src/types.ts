@@ -67,6 +67,8 @@ export interface FileTransfer {
   chunkCount: number;
   fileUrl?: string;
   storagePath?: string;
+  savedPath?: string;
+  isLanDirect?: boolean;
   taskTag: TaskTag;
   note: string;
   status: TransferStatus;

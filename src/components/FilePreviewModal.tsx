@@ -74,6 +74,30 @@ export function FilePreviewModal({
       return;
     }
 
+    const previewCategory = getFileCategory(transfer.fileExt, transfer.mimeType);
+    const directUrl = transfer.fileUrl?.trim() || '';
+    const isLanSingleCopy = Boolean(transfer.isLanDirect || transfer.savedPath);
+    const canStreamDirectVideo =
+      previewCategory === 'Video' && /^(https?:\/\/|file:\/\/)/i.test(directUrl);
+    const isLocalFileUrl = /^file:\/\//i.test(directUrl);
+
+    // Strict Single-Copy Rule: never fetch() or buffer Fast LAN files (or large videos) into RAM/Blob/Cache.
+    // Open and stream directly from data.fileUrl only when clicked.
+    if (isLanSingleCopy || canStreamDirectVideo || isLocalFileUrl) {
+      setObjectUrl(directUrl || null);
+      setLoading(false);
+      setErrorMsg(
+        !directUrl && isLanSingleCopy
+          ? 'This file is already saved on your PC.'
+          : null
+      );
+      setZoomed(false);
+      setCopied(false);
+      setCopyingImage(false);
+      setCopiedImage(false);
+      return;
+    }
+
     let cancelled = false;
     let activeUrl: string | null = null;
 
@@ -123,9 +147,10 @@ export function FilePreviewModal({
   if (!transfer) return null;
 
   const isText = isTextOnlyTransfer(transfer);
-  const category = getFileCategory(transfer.fileExt);
+  const category = getFileCategory(transfer.fileExt, transfer.mimeType);
   const isPdf = !isText && category === 'PDF';
-  const isImage = !isText && category === 'Image' && transfer.fileExt !== 'heic';
+  const isImage = !isText && category === 'Image';
+  const isVideo = !isText && category === 'Video';
   const isDone = transfer.status === 'done';
   const time = formatRelativeTime(
     transfer.createdAt ? transfer.createdAt.toDate() : null
@@ -496,6 +521,16 @@ export function FilePreviewModal({
                     ? 'max-w-none rounded-lg border border-slate-200 bg-white'
                     : 'max-w-full max-h-[64vh] object-contain rounded-lg border border-slate-200 bg-white'
                 }
+              />
+            </div>
+          ) : isVideo && objectUrl ? (
+            <div className="w-full h-full min-h-[380px] flex flex-col items-center justify-center p-4 sm:p-6">
+              <video
+                src={objectUrl}
+                controls
+                playsInline
+                preload="none"
+                className="w-full max-w-4xl max-h-[68vh] rounded-xl bg-black shadow-md"
               />
             </div>
           ) : (

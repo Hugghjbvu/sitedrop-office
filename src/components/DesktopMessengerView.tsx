@@ -1542,11 +1542,8 @@ export function DesktopMessengerView({
                 const ret = entry.item;
                 const isText = isTextOnlyTransfer(ret);
                 const isVoice = isVoiceOnlyTransfer(ret) && Boolean(ret.fileUrl);
-                const isReturnImage =
-                  !isText &&
-                  !isVoice &&
-                  getFileCategory(ret.fileExt) === 'Image' &&
-                  ret.fileExt.toLowerCase() !== 'heic';
+                const retCategory = getFileCategory(ret.fileExt, ret.mimeType);
+                const isReturnImage = !isText && !isVoice && retCategory === 'Image';
                 const isDeleting = busyId === ret.id;
                 const isCopyingRetImg = copyingImageId === ret.id;
                 const isCopiedRetImg = copiedId === ret.id;
@@ -1574,7 +1571,7 @@ export function DesktopMessengerView({
                                 {ret.fileName}
                               </p>
                               <p className="text-[11px] text-slate-300 font-mono tabular-nums">
-                                {getFileCategory(ret.fileExt)} · {formatFileSize(ret.fileSize)}
+                                {retCategory} · {formatFileSize(ret.fileSize)}
                               </p>
                             </div>
                           </div>
@@ -1646,12 +1643,11 @@ export function DesktopMessengerView({
               const isUrgentPending = !isDone && isUrgent;
               const isText = isTextOnlyTransfer(item);
               const isVoiceOnly = isVoiceOnlyTransfer(item);
-              const isImage =
-                !isText &&
-                !isVoiceOnly &&
-                getFileCategory(item.fileExt) === 'Image' &&
-                item.fileExt.toLowerCase() !== 'heic';
-              const canDirectPrint = !isText && !isVoiceOnly && isDirectlyPrintable(item.fileExt);
+              const fileCategory = getFileCategory(item.fileExt, item.mimeType);
+              const isImage = !isText && !isVoiceOnly && fileCategory === 'Image';
+              const isVideo = !isText && !isVoiceOnly && fileCategory === 'Video';
+              const canDirectPrint =
+                !isText && !isVoiceOnly && isDirectlyPrintable(item.fileExt, item.mimeType);
               const isBusy = busyId === item.id;
               const isPrinting = printingId === item.id;
               const isDownloading = downloadingId === item.id;
@@ -1729,8 +1725,49 @@ export function DesktopMessengerView({
                         />
                       )}
 
-                      {/* Compact Document Card (for PDF, Excel, Word, PPTX, etc. — never duplicated for images) */}
-                      {!isText && !isVoiceOnly && !isImage && (
+                      {/* Video Card / Preview (zero browser cache preloading for videos and >20 MB files) */}
+                      {isVideo && (
+                        <div className="overflow-hidden rounded-xl border border-slate-200/80 bg-slate-50/90">
+                          {item.fileUrl &&
+                            !item.isLanDirect &&
+                            !item.savedPath &&
+                            item.fileSize <= 20 * 1024 * 1024 && (
+                              <video
+                                src={item.fileUrl}
+                                controls
+                                playsInline
+                                preload="none"
+                                className="w-full max-h-[240px] bg-slate-950 block"
+                              />
+                            )}
+                          <button
+                            type="button"
+                            onClick={() => onOpenPreview(item)}
+                            title={`Play ${item.fileName}`}
+                            className="w-full flex items-center gap-2.5 hover:bg-slate-100/90 p-2.5 text-left transition-colors cursor-pointer"
+                          >
+                            <FileTypeIcon ext={item.fileExt} size="sm" />
+                            <div className="min-w-0 flex-1">
+                              <p
+                                className={`text-[13px] font-semibold truncate ${
+                                  isDone ? 'text-slate-500 line-through' : 'text-slate-900'
+                                }`}
+                              >
+                                {item.fileName}
+                              </p>
+                              <p className="text-[11px] text-slate-500 font-mono tabular-nums">
+                                Video · {formatFileSize(item.fileSize)}
+                              </p>
+                            </div>
+                            <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white text-[11px] font-semibold shrink-0">
+                              Play
+                            </span>
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Compact Document Card (for PDF, Excel, Word, PPTX, etc. — never duplicated for images/videos) */}
+                      {!isText && !isVoiceOnly && !isImage && !isVideo && (
                         <button
                           type="button"
                           onClick={() => onOpenPreview(item)}
@@ -1747,7 +1784,7 @@ export function DesktopMessengerView({
                               {item.fileName}
                             </p>
                             <p className="text-[11px] text-slate-500 font-mono tabular-nums">
-                              {getFileCategory(item.fileExt)} · {formatFileSize(item.fileSize)}
+                              {fileCategory} · {formatFileSize(item.fileSize)}
                             </p>
                           </div>
                         </button>

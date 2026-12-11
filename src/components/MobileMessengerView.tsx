@@ -85,10 +85,11 @@ import {
   generateTransferDocId,
   getFileCategory,
   getOrCreateSenderDeviceId,
+  inferExtensionFromMimeType,
+  inferMimeTypeFromFile,
   isPreviewableInBrowser,
   isTextOnlyTransfer,
   isVoiceOnlyTransfer,
-  resolveSafeMimeType,
   sanitizeFileName,
   sanitizeSenderName,
   sanitizeSenderRole,
@@ -138,6 +139,25 @@ import { UserAvatar } from './UserAvatar';
 import { VoiceNotePlayer } from './VoiceNotePlayer';
 
 const TARGET_PC_STORAGE_KEY = 'sitedrop_target_pc';
+const FIRST_JOINED_AT_STORAGE_KEY = 'sitedrop_first_joined_at';
+
+function getOrInitFirstJoinedAt(): number {
+  if (typeof window === 'undefined') return Date.now();
+  try {
+    const existing = localStorage.getItem(FIRST_JOINED_AT_STORAGE_KEY);
+    if (existing !== null && existing.trim() !== '') {
+      const parsed = Number(existing);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        return parsed;
+      }
+    }
+    const now = Date.now();
+    localStorage.setItem(FIRST_JOINED_AT_STORAGE_KEY, String(now));
+    return now;
+  } catch {
+    return Date.now();
+  }
+}
 
 interface SelectedFileItem {
   id: string;
@@ -245,6 +265,7 @@ export function MobileMessengerView({
   officePcs = EMPTY_OFFICE_PCS,
   onSenderRoleChange,
 }: MobileMessengerViewProps) {
+  const [firstJoinedAt] = useState<number>(() => getOrInitFirstJoinedAt());
   const [profile, setProfile] = useState<UserProfile>(() => loadUserProfile());
   const [needsSetup, setNeedsSetup] = useState<boolean>(() => !hasCompletedProfileSetup());
   const [profileOpen, setProfileOpen] = useState(false);
@@ -586,6 +607,13 @@ export function MobileMessengerView({
     for (const ret of officeReturns) {
       const retKey = `ret_${ret.id}`;
       if (hiddenIds.has(retKey)) continue;
+      // Hide old broadcast ("To All") messages sent before this fresh install first opened
+      if ((ret.recipientRole || '').trim().toLowerCase() === 'all') {
+        const retCreatedMs = ret.createdAt ? ret.createdAt.toMillis() : null;
+        if (retCreatedMs !== null && retCreatedMs < firstJoinedAt) {
+          continue;
+        }
+      }
       entries.push({
         kind: 'incoming',
         id: retKey,
@@ -596,7 +624,15 @@ export function MobileMessengerView({
 
     entries.sort((a, b) => a.createdAtMs - b.createdAtMs);
     return entries;
-  }, [localSentItems, pendingOutgoing, sessionPreviewUrls, sentReceipts, officeReturns, hiddenIds]);
+  }, [
+    localSentItems,
+    pendingOutgoing,
+    sessionPreviewUrls,
+    sentReceipts,
+    officeReturns,
+    hiddenIds,
+    firstJoinedAt,
+  ]);
 
   // Auto-scroll ONLY the inner chat container to the bottom when new messages or PC replies arrive
   const latestReplySignature = useMemo(
@@ -933,14 +969,18 @@ export function MobileMessengerView({
           if (signal.aborted) throw new TransferCanceledError();
           const item = queue[i];
           const transferId = generateTransferDocId();
-          const cleanFileName = sanitizeFileName(item.file.name);
-          const ext = extractSafeExtension(cleanFileName) || 'bin';
-          const mimeType = item.file.type || resolveSafeMimeType(ext);
+          const baseFileName = sanitizeFileName(item.file.name);
+          const extFromName = extractSafeExtension(baseFileName);
+          const inferredMimeType = inferMimeTypeFromFile(baseFileName, item.file.type);
+          const extFromMime = !extFromName ? inferExtensionFromMimeType(inferredMimeType) : '';
+          const realFileName =
+            !extFromName && extFromMime ? `${baseFileName}.${extFromMime}` : baseFileName;
           const meta = {
             senderName: sanitizeSenderName(profile.name),
             senderRole: sanitizeSenderRole(profile.role),
-            fileName: cleanFileName,
-            mimeType,
+            fileName: realFileName,
+            mimeType: inferredMimeType,
+            fileSize: item.file.size,
             taskTag: sentTag,
             urgent: sentUrgent,
             note: i === 0 ? finalNote : '',
