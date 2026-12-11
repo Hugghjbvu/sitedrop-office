@@ -68,6 +68,7 @@ export interface FileTransfer {
   fileUrl?: string;
   storagePath?: string;
   savedPath?: string;
+  savedLocally?: boolean;
   isLanDirect?: boolean;
   taskTag: TaskTag;
   note: string;

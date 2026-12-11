@@ -479,6 +479,7 @@ function OfficeDeskWorkspace({
         chunkCount: 0,
         fileUrl: cleanFileUrl,
         savedPath: cleanSavedPath,
+        savedLocally: true,
         isLanDirect: true,
         taskTag,
         note,
@@ -1162,6 +1163,16 @@ function OfficeDeskWorkspace({
 
       <FilePreviewModal
         transfer={resolvedPreviewTransfer}
+        savedLocally={
+          resolvedPreviewTransfer
+            ? Boolean(
+                resolvedPreviewTransfer.savedLocally ||
+                  resolvedPreviewTransfer.isLanDirect ||
+                  resolvedPreviewTransfer.savedPath ||
+                  savedTransferIds.has(resolvedPreviewTransfer.id)
+              )
+            : false
+        }
         onClose={() => setPreviewItem(null)}
         onToggleStatus={handleToggleStatus}
       />

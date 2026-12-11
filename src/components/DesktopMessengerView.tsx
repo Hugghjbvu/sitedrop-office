@@ -9,6 +9,7 @@ import {
   Download,
   FolderCheck,
   FolderDown,
+  FolderOpen,
   Inbox,
   Loader2,
   LogOut,
@@ -798,6 +799,15 @@ export function DesktopMessengerView({
       setActionError(getFriendlyErrorMessage(err));
     } finally {
       setDownloadingId((cur) => (cur === item.id ? null : cur));
+    }
+  };
+
+  const handleOpenAutoSaveFolder = async () => {
+    setActionError(null);
+    try {
+      await window.siteDropDesktop?.openAutoSaveFolder?.();
+    } catch (err) {
+      setActionError(getFriendlyErrorMessage(err));
     }
   };
 
@@ -1646,6 +1656,21 @@ export function DesktopMessengerView({
               const fileCategory = getFileCategory(item.fileExt, item.mimeType);
               const isImage = !isText && !isVoiceOnly && fileCategory === 'Image';
               const isVideo = !isText && !isVoiceOnly && fileCategory === 'Video';
+              const isBrowserPlayableVideo =
+                isVideo &&
+                (['mp4', 'webm'].includes(item.fileExt.toLowerCase()) ||
+                  ['video/mp4', 'video/webm'].includes(
+                    (item.mimeType || '').split(';')[0].trim().toLowerCase()
+                  ));
+              const hasDesktopBridge =
+                typeof window !== 'undefined' && Boolean(window.siteDropDesktop);
+              const savedLocally = Boolean(
+                item.savedLocally ||
+                  item.isLanDirect ||
+                  item.savedPath ||
+                  savedTransferIds.has(item.id)
+              );
+              const showOpenFolder = hasDesktopBridge && savedLocally;
               const canDirectPrint =
                 !isText && !isVoiceOnly && isDirectlyPrintable(item.fileExt, item.mimeType);
               const isBusy = busyId === item.id;
@@ -1725,12 +1750,14 @@ export function DesktopMessengerView({
                         />
                       )}
 
-                      {/* Video Card / Preview (zero browser cache preloading for videos and >20 MB files) */}
+                      {/* Video Card / Preview (zero browser cache preloading; never navigates to raw LAN URL) */}
                       {isVideo && (
                         <div className="overflow-hidden rounded-xl border border-slate-200/80 bg-slate-50/90">
                           {item.fileUrl &&
                             !item.isLanDirect &&
                             !item.savedPath &&
+                            !savedLocally &&
+                            isBrowserPlayableVideo &&
                             item.fileSize <= 20 * 1024 * 1024 && (
                               <video
                                 src={item.fileUrl}
@@ -1742,8 +1769,18 @@ export function DesktopMessengerView({
                             )}
                           <button
                             type="button"
-                            onClick={() => onOpenPreview(item)}
-                            title={`Play ${item.fileName}`}
+                            onClick={() => {
+                              if (showOpenFolder && !isBrowserPlayableVideo) {
+                                void handleOpenAutoSaveFolder();
+                              } else {
+                                onOpenPreview(item);
+                              }
+                            }}
+                            title={
+                              showOpenFolder && !isBrowserPlayableVideo
+                                ? `Open folder for ${item.fileName}`
+                                : `Play ${item.fileName}`
+                            }
                             className="w-full flex items-center gap-2.5 hover:bg-slate-100/90 p-2.5 text-left transition-colors cursor-pointer"
                           >
                             <FileTypeIcon ext={item.fileExt} size="sm" />
@@ -1759,9 +1796,16 @@ export function DesktopMessengerView({
                                 Video · {formatFileSize(item.fileSize)}
                               </p>
                             </div>
-                            <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white text-[11px] font-semibold shrink-0">
-                              Play
-                            </span>
+                            {showOpenFolder && !isBrowserPlayableVideo ? (
+                              <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white text-[11px] font-semibold inline-flex items-center gap-1 shrink-0">
+                                <FolderOpen className="w-3 h-3 shrink-0" />
+                                <span>Open Folder</span>
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white text-[11px] font-semibold shrink-0">
+                                Play
+                              </span>
+                            )}
                           </button>
                         </div>
                       )}
@@ -1855,20 +1899,33 @@ export function DesktopMessengerView({
                                 )}
                                 <span>{isPrinting ? 'Printing...' : 'Print'}</span>
                               </button>
-                              <button
-                                type="button"
-                                disabled={isDownloading}
-                                onClick={() => void handleDirectDownload(item)}
-                                aria-label={`Download ${item.fileName}`}
-                                title="Download"
-                                className="h-7 w-7 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
-                              >
-                                {isDownloading ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                ) : (
-                                  <Download className="w-3.5 h-3.5" />
-                                )}
-                              </button>
+                              {showOpenFolder ? (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleOpenAutoSaveFolder()}
+                                  aria-label={`Open folder for ${item.fileName}`}
+                                  title="Open saved folder"
+                                  className="h-7 px-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-slate-900 text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                                >
+                                  <FolderOpen className="w-3.5 h-3.5 shrink-0" />
+                                  <span>Open Folder</span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={isDownloading}
+                                  onClick={() => void handleDirectDownload(item)}
+                                  aria-label={`Download ${item.fileName}`}
+                                  title="Download"
+                                  className="h-7 w-7 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
+                                >
+                                  {isDownloading ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <Download className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 disabled={isImage && copyingImageId === item.id}
@@ -1907,19 +1964,30 @@ export function DesktopMessengerView({
                             </>
                           ) : !isVoiceOnly ? (
                             <>
-                              <button
-                                type="button"
-                                disabled={isDownloading}
-                                onClick={() => void handleDirectDownload(item)}
-                                className="h-7 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                              >
-                                {isDownloading ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                ) : (
-                                  <Download className="w-3.5 h-3.5" />
-                                )}
-                                <span>{isDownloading ? 'Saving...' : 'Download'}</span>
-                              </button>
+                              {showOpenFolder ? (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleOpenAutoSaveFolder()}
+                                  className="h-7 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                                >
+                                  <FolderOpen className="w-3.5 h-3.5 shrink-0" />
+                                  <span>Open Folder</span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={isDownloading}
+                                  onClick={() => void handleDirectDownload(item)}
+                                  className="h-7 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                                >
+                                  {isDownloading ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <Download className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>{isDownloading ? 'Saving...' : 'Download'}</span>
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() =>

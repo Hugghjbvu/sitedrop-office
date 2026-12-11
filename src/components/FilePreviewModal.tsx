@@ -6,6 +6,7 @@ import {
   Clock,
   Copy,
   Download,
+  FolderOpen,
   Loader2,
   Printer,
   X,
@@ -26,12 +27,14 @@ import { FileTypeIcon } from './FileTypeIcon';
 
 interface FilePreviewModalProps {
   transfer: FileTransfer | null;
+  savedLocally?: boolean;
   onClose: () => void;
   onToggleStatus: (transfer: FileTransfer) => Promise<void>;
 }
 
 export function FilePreviewModal({
   transfer,
+  savedLocally = false,
   onClose,
   onToggleStatus,
 }: FilePreviewModalProps) {
@@ -151,7 +154,23 @@ export function FilePreviewModal({
   const isPdf = !isText && category === 'PDF';
   const isImage = !isText && category === 'Image';
   const isVideo = !isText && category === 'Video';
+  const isPlayableVideo =
+    isVideo &&
+    (['mp4', 'webm'].includes(transfer.fileExt.toLowerCase()) ||
+      ['video/mp4', 'video/webm'].includes(
+        (transfer.mimeType || '').split(';')[0].trim().toLowerCase()
+      ));
+  const hasDesktopBridge =
+    typeof window !== 'undefined' && Boolean(window.siteDropDesktop);
+  const isSavedLocally = Boolean(
+    savedLocally || transfer.savedLocally || transfer.isLanDirect || transfer.savedPath
+  );
+  const showOpenFolder = hasDesktopBridge && isSavedLocally;
   const isDone = transfer.status === 'done';
+
+  const handleOpenFolder = () => {
+    void window.siteDropDesktop?.openAutoSaveFolder?.();
+  };
   const time = formatRelativeTime(
     transfer.createdAt ? transfer.createdAt.toDate() : null
   );
@@ -409,16 +428,26 @@ export function FilePreviewModal({
               </button>
             )}
 
-            {!isText && objectUrl && (
-              <a
-                href={objectUrl}
-                download={transfer.fileName}
-                className="min-h-[40px] px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-              >
-                <Download className="w-4 h-4 shrink-0" />
-                <span>Download</span>
-              </a>
-            )}
+            {!isText &&
+              (showOpenFolder ? (
+                <button
+                  type="button"
+                  onClick={handleOpenFolder}
+                  className="min-h-[40px] px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <FolderOpen className="w-4 h-4 shrink-0" />
+                  <span>Open Folder</span>
+                </button>
+              ) : objectUrl ? (
+                <a
+                  href={objectUrl}
+                  download={transfer.fileName}
+                  className="min-h-[40px] px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  <Download className="w-4 h-4 shrink-0" />
+                  <span>Download</span>
+                </a>
+              ) : null)}
 
             <button
               type="button"
@@ -523,7 +552,7 @@ export function FilePreviewModal({
                 }
               />
             </div>
-          ) : isVideo && objectUrl ? (
+          ) : isPlayableVideo && objectUrl ? (
             <div className="w-full h-full min-h-[380px] flex flex-col items-center justify-center p-4 sm:p-6">
               <video
                 src={objectUrl}
@@ -542,26 +571,45 @@ export function FilePreviewModal({
                 {transfer.fileName}
               </h3>
               <p className="text-xs text-slate-500 mt-1.5 font-mono tabular-nums">
-                {category} document · {formatFileSize(transfer.fileSize)}
+                {category} · {formatFileSize(transfer.fileSize)}
               </p>
-              <p className="text-sm text-slate-600 mt-4 leading-relaxed">
-                Download this {category} file to open or print it directly in{' '}
-                {category === 'Excel'
-                  ? 'Microsoft Excel'
-                  : category === 'Word'
-                    ? 'Microsoft Word'
-                    : 'your desktop viewer'}
-                .
-              </p>
-              {objectUrl && (
-                <a
-                  href={objectUrl}
-                  download={transfer.fileName}
-                  className="mt-5 w-full min-h-[46px] px-5 py-2.5 bg-amber-600 hover:bg-amber-700 text-white text-sm font-semibold rounded-lg transition-colors inline-flex items-center justify-center gap-2"
-                >
-                  <Download className="w-4 h-4 shrink-0" />
-                  <span>Download {category} File</span>
-                </a>
+              {showOpenFolder ? (
+                <>
+                  <p className="text-sm text-slate-600 mt-4 leading-relaxed">
+                    This {category} file is already saved on your PC. Open the folder to view or
+                    play it directly in your desktop app.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleOpenFolder}
+                    className="mt-5 w-full min-h-[46px] px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold rounded-lg transition-colors inline-flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <FolderOpen className="w-4 h-4 shrink-0" />
+                    <span>Open Folder</span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <p className="text-sm text-slate-600 mt-4 leading-relaxed">
+                    Download this {category} file to open or print it directly in{' '}
+                    {category === 'Excel'
+                      ? 'Microsoft Excel'
+                      : category === 'Word'
+                        ? 'Microsoft Word'
+                        : 'your desktop viewer'}
+                    .
+                  </p>
+                  {objectUrl && (
+                    <a
+                      href={objectUrl}
+                      download={transfer.fileName}
+                      className="mt-5 w-full min-h-[46px] px-5 py-2.5 bg-amber-600 hover:bg-amber-700 text-white text-sm font-semibold rounded-lg transition-colors inline-flex items-center justify-center gap-2"
+                    >
+                      <Download className="w-4 h-4 shrink-0" />
+                      <span>Download {category} File</span>
+                    </a>
+                  )}
+                </>
               )}
             </div>
           )}

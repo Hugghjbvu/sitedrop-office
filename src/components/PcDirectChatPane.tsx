@@ -11,6 +11,7 @@ import {
   Copy,
   Download,
   FolderCheck,
+  FolderOpen,
   Loader2,
   Mic,
   Monitor,
@@ -542,22 +543,38 @@ export function PcDirectChatPane({
                           </button>
                         )}
 
-                        {!isText && !isVoice && (
-                          <button
-                            type="button"
-                            disabled={isDownloading}
-                            onClick={() => void handleDownload(msg)}
-                            title="Download original file"
-                            aria-label="Download file"
-                            className="w-7 h-7 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
-                          >
-                            {isDownloading ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <Download className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                        )}
+                        {!isText &&
+                          !isVoice &&
+                          (!isMine &&
+                          isAutoSaved &&
+                          typeof window !== 'undefined' &&
+                          Boolean(window.siteDropDesktop) ? (
+                            <button
+                              type="button"
+                              onClick={() => void window.siteDropDesktop?.openAutoSaveFolder?.()}
+                              title="Open saved folder"
+                              aria-label="Open saved folder"
+                              className="h-7 px-2 rounded-lg bg-slate-200/70 hover:bg-slate-200 text-slate-700 hover:text-slate-900 text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                            >
+                              <FolderOpen className="w-3.5 h-3.5 shrink-0" />
+                              <span>Open Folder</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isDownloading}
+                              onClick={() => void handleDownload(msg)}
+                              title="Download original file"
+                              aria-label="Download file"
+                              className="w-7 h-7 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              {isDownloading ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Download className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          ))}
 
                         {!isText && !isVoice && (
                           <button
