@@ -51,7 +51,7 @@
 }
 
 /* ========================================================================= */
-/* GPU-Accelerated Smooth UI Animations (transform & opacity only)           */
+/* GPU-Accelerated 60fps Enter & Exit Animations (transform & opacity only)  */
 /* ========================================================================= */
 @keyframes sd-backdrop-in {
   from {
@@ -62,10 +62,41 @@
   }
 }
 
+@keyframes sd-backdrop-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes sd-dialog-in {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes sd-dialog-out {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+}
+
 @keyframes sd-modal-in {
   from {
     opacity: 0;
-    transform: scale(0.95) translateY(6px);
+    transform: scale(0.94) translateY(8px);
   }
   to {
     opacity: 1;
@@ -73,25 +104,98 @@
   }
 }
 
-@keyframes sd-sheet-in {
+@keyframes sd-modal-out {
+  from {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.94) translateY(8px);
+  }
+}
+
+@keyframes sd-lightbox-in {
   from {
     opacity: 0;
-    transform: translateY(18px);
+    transform: scale(0.92);
   }
   to {
     opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes sd-lightbox-out {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+}
+
+@keyframes sd-sheet-in {
+  from {
+    transform: translateY(100%);
+  }
+  to {
     transform: translateY(0);
+  }
+}
+
+@keyframes sd-sheet-out {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(100%);
+  }
+}
+
+@keyframes sd-attach-in {
+  from {
+    opacity: 0;
+    transform: scale(0.88) translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes sd-attach-out {
+  from {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.88) translateY(10px);
   }
 }
 
 @keyframes sd-dropdown-in {
   from {
     opacity: 0;
-    transform: translateY(-6px) scale(0.97);
+    transform: translateY(-8px) scale(0.96);
   }
   to {
     opacity: 1;
     transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes sd-dropdown-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.96);
   }
 }
 
@@ -109,7 +213,7 @@
 @keyframes sd-msg-in {
   from {
     opacity: 0;
-    transform: translateY(8px) scale(0.985);
+    transform: translateY(12px) scale(0.97);
   }
   to {
     opacity: 1;
@@ -117,10 +221,21 @@
   }
 }
 
+@keyframes sd-msg-out {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+}
+
 @keyframes sd-pop-up {
   from {
     opacity: 0;
-    transform: translateY(10px) scale(0.9);
+    transform: translateY(10px) scale(0.88);
   }
   to {
     opacity: 1;
@@ -140,46 +255,134 @@
 }
 
 .animate-backdrop-in {
-  animation: sd-backdrop-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: sd-backdrop-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: opacity;
+}
+
+.animate-backdrop-out {
+  animation: sd-backdrop-out 160ms ease-out both;
+  will-change: opacity;
+  pointer-events: none;
+}
+
+.animate-dialog-in {
+  animation: sd-dialog-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.animate-dialog-out {
+  animation: sd-dialog-out 150ms cubic-bezier(0.4, 0, 1, 1) both;
+  will-change: transform, opacity;
+  pointer-events: none;
 }
 
 .animate-modal-in {
-  animation: sd-modal-in 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: sd-modal-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
   will-change: transform, opacity;
 }
 
-.animate-sheet-in {
-  animation: sd-sheet-in 230ms cubic-bezier(0.16, 1, 0.3, 1) both;
+.animate-modal-out {
+  animation: sd-modal-out 170ms cubic-bezier(0.4, 0, 1, 1) both;
   will-change: transform, opacity;
+  pointer-events: none;
+}
+
+.animate-lightbox-in {
+  animation: sd-lightbox-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.animate-lightbox-out {
+  animation: sd-lightbox-out 180ms cubic-bezier(0.4, 0, 1, 1) both;
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
+.animate-sheet-in {
+  animation: sd-sheet-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform;
+}
+
+.animate-sheet-out {
+  animation: sd-sheet-out 220ms cubic-bezier(0.4, 0, 1, 1) both;
+  will-change: transform;
+  pointer-events: none;
 }
 
 @media (min-width: 640px) {
   .animate-sheet-in {
-    animation: sd-modal-in 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    animation: sd-modal-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    will-change: transform, opacity;
+  }
+
+  .animate-sheet-out {
+    animation: sd-modal-out 170ms cubic-bezier(0.4, 0, 1, 1) both;
+    will-change: transform, opacity;
   }
 }
 
+.animate-attach-in {
+  animation: sd-attach-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  transform-origin: bottom left;
+  will-change: transform, opacity;
+}
+
+.animate-attach-out {
+  animation: sd-attach-out 150ms cubic-bezier(0.4, 0, 1, 1) both;
+  transform-origin: bottom left;
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
 .animate-dropdown-in {
-  animation: sd-dropdown-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: sd-dropdown-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
   transform-origin: top right;
   will-change: transform, opacity;
 }
 
+.animate-dropdown-out {
+  animation: sd-dropdown-out 150ms cubic-bezier(0.4, 0, 1, 1) both;
+  transform-origin: top right;
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
+.animate-dropdown-left-in {
+  animation: sd-dropdown-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  transform-origin: top left;
+  will-change: transform, opacity;
+}
+
+.animate-dropdown-left-out {
+  animation: sd-dropdown-out 150ms cubic-bezier(0.4, 0, 1, 1) both;
+  transform-origin: top left;
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
 .animate-tab-fade {
-  animation: sd-tab-fade 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: sd-tab-fade 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .animate-msg-in {
-  animation: sd-msg-in 210ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: sd-msg-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.animate-msg-out {
+  animation: sd-msg-out 200ms cubic-bezier(0.4, 0, 1, 1) both;
+  will-change: transform, opacity;
+  pointer-events: none;
 }
 
 .animate-pop-up {
-  animation: sd-pop-up 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: sd-pop-up 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  transform-origin: bottom center;
   will-change: transform, opacity;
 }
 
 .animate-drawer-right {
-  animation: sd-drawer-right 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: sd-drawer-right 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
   will-change: transform, opacity;
 }
 

@@ -26,7 +26,6 @@ import {
   updateLocalWifiStatus,
 } from './lib/localWifiStore';
 import type { User } from 'firebase/auth';
-import { Loader2 } from 'lucide-react';
 import {
   clearOfficePcIdentity,
   isOfficeHashRoute,
@@ -1281,18 +1280,33 @@ function SiteDropRouter() {
     });
   }, []);
 
+  // Fade out the frame-0 branded splash smoothly (300ms ease-out) once auth hydrates and the view paints
+  useEffect(() => {
+    if (!authReady || typeof document === 'undefined') return;
+    const splash = document.getElementById('sitedrop-splash');
+    if (!splash) return;
+
+    let raf2 = 0;
+    let removeTimer = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        splash.classList.add('sd-splash-hidden');
+        removeTimer = window.setTimeout(() => {
+          splash.remove();
+        }, 340);
+      });
+    });
+
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+      if (removeTimer) window.clearTimeout(removeTimer);
+    };
+  }, [authReady]);
+
   if (!authReady) {
-    if (isOfficeRoute) {
-      return (
-        <div className="min-h-[100dvh] w-full bg-[#F1F5F9] flex items-center justify-center p-4">
-          <div className="flex items-center gap-2.5 text-sm font-medium text-slate-500">
-            <Loader2 className="w-4 h-4 animate-spin text-slate-600" />
-            <span>Checking office session...</span>
-          </div>
-        </div>
-      );
-    }
-    return <div className="h-[100dvh] w-full bg-[#e6ecf2]" />;
+    // Branded splash overlay (#sitedrop-splash) stays cleanly on top until authReady is true
+    return <div className="h-[100dvh] w-full bg-[#f8fafc]" />;
   }
 
   // Signed-in Office PCs open directly into the Office Dashboard even on root "/" (installed PWA launch)

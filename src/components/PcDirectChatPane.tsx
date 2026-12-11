@@ -104,6 +104,7 @@ export function PcDirectChatPane({
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [copyingImageId, setCopyingImageId] = useState<string | null>(null);
+  const [deletingIds, setDeletingIds] = useState<Set<string>>(() => new Set());
   const [deleteDialog, setDeleteDialog] = useState<
     | { mode: 'message'; msg: PcDirectMessage }
     | { mode: 'chat' }
@@ -338,14 +339,41 @@ export function PcDirectChatPane({
     if (!deleteDialog) return;
     setActionError(null);
     if (deleteDialog.mode === 'message') {
-      onHideIdsLocally([`pc_${deleteDialog.msg.id}`]);
+      const targetId = deleteDialog.msg.id;
       setDeleteDialog(null);
+      setDeletingIds((prev) => {
+        const next = new Set(prev);
+        next.add(targetId);
+        return next;
+      });
+      window.setTimeout(() => {
+        onHideIdsLocally([`pc_${targetId}`]);
+        setDeletingIds((prev) => {
+          const next = new Set(prev);
+          next.delete(targetId);
+          return next;
+        });
+      }, 200);
       return;
     }
-    if (messages.length > 0) {
-      onHideIdsLocally(messages.map((m) => `pc_${m.id}`));
-    }
+
+    const msgIds = messages.map((m) => m.id);
     setDeleteDialog(null);
+    if (msgIds.length === 0) return;
+
+    setDeletingIds((prev) => {
+      const next = new Set(prev);
+      for (const id of msgIds) next.add(id);
+      return next;
+    });
+    window.setTimeout(() => {
+      onHideIdsLocally(msgIds.map((id) => `pc_${id}`));
+      setDeletingIds((prev) => {
+        const next = new Set(prev);
+        for (const id of msgIds) next.delete(id);
+        return next;
+      });
+    }, 200);
   };
 
 
@@ -381,7 +409,7 @@ export function PcDirectChatPane({
               onClick={() => setDeleteDialog({ mode: 'chat' })}
               aria-label="Clear or delete chat"
               title={`Clear or delete chat (${messages.length} ${messages.length === 1 ? 'item' : 'items'})`}
-              className="w-8 h-8 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 flex items-center justify-center transition-colors cursor-pointer"
+              className="w-8 h-8 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 flex items-center justify-center transition-all duration-150 active:scale-95 cursor-pointer"
             >
               <Trash2 className="w-4 h-4" />
             </button>
@@ -429,11 +457,14 @@ export function PcDirectChatPane({
             const isAutoSaved = savedIds.has(msg.id);
             const isPrinting = printingId === msg.id;
             const isDownloading = downloadingId === msg.id;
+            const isDeletingMsg = deletingIds.has(msg.id);
 
             return (
               <div
                 key={msg.id}
-                className={`group flex animate-msg-in ${isMine ? 'justify-end' : 'justify-start'}`}
+                className={`group flex ${isDeletingMsg ? 'animate-msg-out' : 'animate-msg-in'} ${
+                  isMine ? 'justify-end' : 'justify-start'
+                }`}
               >
                 <div
                   className={`max-w-[420px] rounded-2xl shadow-2xs overflow-hidden ${
@@ -517,7 +548,7 @@ export function PcDirectChatPane({
                             onClick={() => void handleCopyText(msg)}
                             title="Copy text"
                             aria-label="Copy text"
-                            className="w-7 h-7 rounded-lg text-slate-400 hover:text-slate-800 hover:bg-slate-200/60 opacity-0 group-hover:opacity-100 focus:opacity-100 flex items-center justify-center transition-all cursor-pointer"
+                            className="w-7 h-7 rounded-lg text-slate-400 hover:text-slate-800 hover:bg-slate-200/60 opacity-0 group-hover:opacity-100 focus:opacity-100 flex items-center justify-center transition-all duration-150 active:scale-95 cursor-pointer"
                           >
                             {copiedId === msg.id ? (
                               <Check className="w-3.5 h-3.5 text-emerald-600" />
@@ -532,7 +563,7 @@ export function PcDirectChatPane({
                             type="button"
                             disabled={isPrinting}
                             onClick={() => void handlePrint(msg)}
-                            className="h-7 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
+                            className="h-7 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-50"
                           >
                             {isPrinting ? (
                               <Loader2 className="w-3 h-3 animate-spin" />
@@ -554,7 +585,7 @@ export function PcDirectChatPane({
                               onClick={() => void window.siteDropDesktop?.openAutoSaveFolder?.()}
                               title="Open saved folder"
                               aria-label="Open saved folder"
-                              className="h-7 px-2 rounded-lg bg-slate-200/70 hover:bg-slate-200 text-slate-700 hover:text-slate-900 text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                              className="h-7 px-2 rounded-lg bg-slate-200/70 hover:bg-slate-200 text-slate-700 hover:text-slate-900 text-[11px] font-semibold inline-flex items-center gap-1 transition-all duration-150 active:scale-95 cursor-pointer"
                             >
                               <FolderOpen className="w-3.5 h-3.5 shrink-0" />
                               <span>Open Folder</span>
@@ -566,7 +597,7 @@ export function PcDirectChatPane({
                               onClick={() => void handleDownload(msg)}
                               title="Download original file"
                               aria-label="Download file"
-                              className="w-7 h-7 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
+                              className="w-7 h-7 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 flex items-center justify-center transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-50"
                             >
                               {isDownloading ? (
                                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -612,7 +643,7 @@ export function PcDirectChatPane({
                           onClick={() => setDeleteDialog({ mode: 'message', msg })}
                           title="Delete message"
                           aria-label="Delete message"
-                          className="w-7 h-7 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 opacity-0 group-hover:opacity-100 focus:opacity-100 flex items-center justify-center transition-all cursor-pointer"
+                          className="w-7 h-7 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 opacity-0 group-hover:opacity-100 focus:opacity-100 flex items-center justify-center transition-all duration-150 active:scale-95 cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>

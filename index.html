@@ -33,8 +33,90 @@
       href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap"
       rel="stylesheet"
     />
+    <style>
+      #sitedrop-splash {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: #f8fafc;
+        opacity: 1;
+        transform: scale(1);
+        transition: opacity 300ms ease-out, transform 300ms ease-out;
+        will-change: opacity, transform;
+      }
+      #sitedrop-splash.sd-splash-hidden {
+        opacity: 0;
+        transform: scale(1.02);
+        pointer-events: none;
+      }
+      .sd-splash-inner {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 14px;
+      }
+      .sd-splash-icon {
+        width: 64px;
+        height: 64px;
+        border-radius: 18px;
+        box-shadow: 0 12px 28px -8px rgba(15, 23, 42, 0.24);
+      }
+      .sd-splash-title {
+        font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+        font-size: 20px;
+        font-weight: 700;
+        letter-spacing: -0.025em;
+        color: #0f172a;
+        line-height: 1.1;
+      }
+      .sd-splash-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 9999px;
+        background: #ea580c;
+        animation: sd-splash-pulse 1.15s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+      }
+      @keyframes sd-splash-pulse {
+        0%, 100% {
+          opacity: 0.35;
+          transform: scale(0.85);
+        }
+        50% {
+          opacity: 1;
+          transform: scale(1.15);
+        }
+      }
+    </style>
   </head>
   <body class="bg-white text-slate-900 antialiased selection:bg-amber-200 selection:text-slate-900">
+    <!-- Branded Initial Splash Overlay (renders on frame 0 before JS hydrates, fades out smoothly once ready) -->
+    <div id="sitedrop-splash" aria-hidden="true">
+      <div class="sd-splash-inner">
+        <div class="sd-splash-icon">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="64" height="64" fill="none">
+            <defs>
+              <linearGradient id="sd-splash-tile" x1="64" y1="32" x2="448" y2="480" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#1E293B" />
+                <stop offset="100%" stop-color="#0F172A" />
+              </linearGradient>
+              <linearGradient id="sd-splash-accent" x1="256" y1="104" x2="256" y2="312" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#FB923C" />
+                <stop offset="100%" stop-color="#EA580C" />
+              </linearGradient>
+            </defs>
+            <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#sd-splash-tile)" />
+            <rect x="22" y="22" width="468" height="468" rx="106" stroke="#FFFFFF" stroke-opacity="0.1" stroke-width="12" />
+            <path d="M256 108L142 222C136 228 140 240 150 240H216V300C216 308.837 223.163 316 232 316H280C288.837 316 296 308.837 296 300V240H362C372 240 376 228 370 222L256 108Z" fill="url(#sd-splash-accent)" />
+            <rect x="128" y="348" width="256" height="48" rx="24" fill="#FFFFFF" />
+          </svg>
+        </div>
+        <div class="sd-splash-title">Site Drop</div>
+        <div class="sd-splash-dot"></div>
+      </div>
+    </div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

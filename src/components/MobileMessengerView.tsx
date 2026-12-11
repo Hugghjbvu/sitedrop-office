@@ -29,6 +29,7 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
+import { useAnimatedMount, useAnimatedValue } from '../hooks/useAnimatedMount';
 import {
   copyImageUrlToClipboard,
   copyLoadedImageToClipboard,
@@ -283,6 +284,7 @@ export function MobileMessengerView({
     }
   });
   const [pcMenuOpen, setPcMenuOpen] = useState(false);
+  const { mounted: pcMenuMounted, closing: pcMenuClosing } = useAnimatedMount(pcMenuOpen, 155);
 
   useEffect(() => {
     if (
@@ -321,6 +323,7 @@ export function MobileMessengerView({
   const [sessionPreviewUrls, setSessionPreviewUrls] = useState<Record<string, string>>({});
   const [sentReceipts, setSentReceipts] = useState<SentReceipt[]>([]);
   const [hiddenIds, setHiddenIds] = useState<Set<string>>(() => loadHiddenMessageIds());
+  const [deletingIds, setDeletingIds] = useState<Set<string>>(() => new Set());
   const [deleteDialog, setDeleteDialog] = useState<
     | { mode: 'message'; entry: TimelineEntry }
     | { mode: 'chat' }
@@ -333,6 +336,10 @@ export function MobileMessengerView({
   const [viewerCopiedImage, setViewerCopiedImage] = useState(false);
   const [imageViewer, setImageViewer] = useState<{ name: string; url: string; blobUrl?: boolean } | null>(
     null
+  );
+  const { renderedValue: activeImageViewer, closing: imageViewerClosing } = useAnimatedValue(
+    imageViewer,
+    185
   );
   const [isDragging, setIsDragging] = useState(false);
 
@@ -1381,10 +1388,13 @@ export function MobileMessengerView({
   };
 
   const closeViewer = () => {
-    if (imageViewer?.blobUrl) URL.revokeObjectURL(imageViewer.url);
+    const toRevoke = imageViewer?.blobUrl ? imageViewer.url : null;
     setImageViewer(null);
     setViewerCopyingImage(false);
     setViewerCopiedImage(false);
+    if (toRevoke) {
+      window.setTimeout(() => URL.revokeObjectURL(toRevoke), 240);
+    }
   };
 
   useEffect(() => {
@@ -1476,11 +1486,24 @@ export function MobileMessengerView({
 
     if (deleteDialog.mode === 'message') {
       const entry = deleteDialog.entry;
-      setHiddenIds(hideMessageIdsLocally([entry.id]));
-      if (entry.kind === 'outgoing') {
-        setLocalSentItems(removeLocalSentItems([entry.id]));
-      }
       setDeleteDialog(null);
+      setDeletingIds((prev) => {
+        const next = new Set(prev);
+        next.add(entry.id);
+        return next;
+      });
+      window.setTimeout(() => {
+        if (!isMountedRef.current) return;
+        setHiddenIds(hideMessageIdsLocally([entry.id]));
+        if (entry.kind === 'outgoing') {
+          setLocalSentItems(removeLocalSentItems([entry.id]));
+        }
+        setDeletingIds((prev) => {
+          const next = new Set(prev);
+          next.delete(entry.id);
+          return next;
+        });
+      }, 200);
       return;
     }
 
@@ -1489,13 +1512,26 @@ export function MobileMessengerView({
     const outgoingIds = timeline
       .filter((e) => e.kind === 'outgoing')
       .map((e) => e.id);
-    if (allIds.length > 0) {
-      setHiddenIds(hideMessageIdsLocally(allIds));
-    }
-    if (outgoingIds.length > 0) {
-      setLocalSentItems(removeLocalSentItems(outgoingIds));
-    }
     setDeleteDialog(null);
+    if (allIds.length === 0) return;
+
+    setDeletingIds((prev) => {
+      const next = new Set(prev);
+      for (const id of allIds) next.add(id);
+      return next;
+    });
+    window.setTimeout(() => {
+      if (!isMountedRef.current) return;
+      setHiddenIds(hideMessageIdsLocally(allIds));
+      if (outgoingIds.length > 0) {
+        setLocalSentItems(removeLocalSentItems(outgoingIds));
+      }
+      setDeletingIds((prev) => {
+        const next = new Set(prev);
+        for (const id of allIds) next.delete(id);
+        return next;
+      });
+    }, 200);
   };
 
   const overallPercent = useMemo(() => {
@@ -1602,7 +1638,7 @@ export function MobileMessengerView({
               type="button"
               onClick={() => setProfileOpen(true)}
               aria-label="Edit profile"
-              className="h-8 px-2.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 shrink-0 transition-colors cursor-pointer"
+              className="h-8 px-2.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 shrink-0 transition-all duration-150 active:scale-95 cursor-pointer"
             >
               <Pencil className="w-3 h-3 shrink-0" />
               <span>Edit</span>
@@ -1627,7 +1663,7 @@ export function MobileMessengerView({
                   key={pc}
                   type="button"
                   onClick={() => setTargetPc(pc)}
-                  className={`w-full px-4 py-2.5 flex items-center gap-3 text-left transition-colors cursor-pointer ${
+                  className={`w-full px-4 py-2.5 flex items-center gap-3 text-left transition-all duration-150 active:scale-[0.98] cursor-pointer ${
                     active ? 'bg-slate-100/90' : 'hover:bg-slate-50'
                   }`}
                 >
@@ -1713,7 +1749,7 @@ export function MobileMessengerView({
               onClick={() => setDeleteDialog({ mode: 'chat' })}
               aria-label="Clear or delete chat"
               title="Clear or delete chat"
-              className="w-8 h-8 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+              className="w-8 h-8 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 flex items-center justify-center transition-all duration-150 active:scale-95 cursor-pointer shrink-0"
             >
               <Trash2 className="w-4 h-4" />
             </button>
@@ -1727,7 +1763,7 @@ export function MobileMessengerView({
           type="button"
           onClick={() => setProfileOpen(true)}
           aria-label="Edit profile"
-          className="min-w-0 flex-1 h-[48px] -ml-1 pl-1 pr-2 rounded-xl hover:bg-slate-50 active:bg-slate-100 transition-colors flex items-center gap-3 cursor-pointer text-left"
+          className="min-w-0 flex-1 h-[48px] -ml-1 pl-1 pr-2 rounded-xl hover:bg-slate-50 active:bg-slate-100 transition-all duration-150 active:scale-[0.98] flex items-center gap-3 cursor-pointer text-left"
         >
           <UserAvatar
             name={profile.name}
@@ -1753,7 +1789,7 @@ export function MobileMessengerView({
                 isDirectWifiConnected ? 'Direct Wi-Fi' : 'Cloud'
               })`}
               title={isDirectWifiConnected ? 'Direct Wi-Fi Connected' : 'Cloud Mode'}
-              className="h-9 px-3 rounded-full bg-slate-100 hover:bg-slate-200/80 active:bg-slate-200 border border-slate-200/90 transition-all duration-150 active:scale-95 inline-flex items-center gap-1.5 cursor-pointer"
+              className="relative z-40 h-9 px-3 rounded-full bg-slate-100 hover:bg-slate-200/80 active:bg-slate-200 border border-slate-200/90 transition-all duration-150 active:scale-95 inline-flex items-center gap-1.5 cursor-pointer"
             >
               <span
                 aria-hidden="true"
@@ -1765,57 +1801,68 @@ export function MobileMessengerView({
                 {targetPc}
               </span>
               <ChevronDown
-                className={`w-3.5 h-3.5 text-slate-500 shrink-0 transition-transform duration-150 ${
+                className={`w-3.5 h-3.5 text-slate-500 shrink-0 transition-transform duration-200 ${
                   pcMenuOpen ? 'rotate-180' : ''
                 }`}
               />
             </button>
 
-            {pcMenuOpen && (
-              <div
-                role="menu"
-                className="absolute right-0 top-full mt-1.5 w-52 bg-white border border-slate-200 rounded-xl shadow-lg py-1 z-40 animate-dropdown-in"
-              >
-                <div className="px-3 py-1.5 border-b border-slate-100 flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold text-slate-400">Send To PC</span>
-                  <span
-                    className={`inline-flex items-center gap-1 text-[11px] font-semibold ${
-                      isDirectWifiConnected ? 'text-emerald-600' : 'text-sky-600'
-                    }`}
-                  >
+            {pcMenuMounted && (
+              <>
+                <div
+                  aria-hidden="true"
+                  onClick={() => setPcMenuOpen(false)}
+                  className={`fixed inset-0 z-30 bg-slate-950/10 ${
+                    pcMenuClosing ? 'animate-backdrop-out' : 'animate-backdrop-in'
+                  }`}
+                />
+                <div
+                  role="menu"
+                  className={`absolute right-0 top-full mt-1.5 w-52 bg-white border border-slate-200 rounded-xl shadow-xl py-1 z-40 origin-top-right ${
+                    pcMenuClosing ? 'animate-dropdown-out' : 'animate-dropdown-in'
+                  }`}
+                >
+                  <div className="px-3 py-1.5 border-b border-slate-100 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-slate-400">Send To PC</span>
                     <span
-                      aria-hidden="true"
-                      className={`w-1.5 h-1.5 rounded-full ${
-                        isDirectWifiConnected ? 'bg-emerald-500' : 'bg-sky-500'
-                      }`}
-                    />
-                    {isDirectWifiConnected ? 'Direct Wi-Fi' : 'Cloud'}
-                  </span>
-                </div>
-                {targetPcOptions.map((pc) => {
-                  const active = targetPc === pc;
-                  return (
-                    <button
-                      key={pc}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={active}
-                      onClick={() => {
-                        setTargetPc(pc);
-                        setPcMenuOpen(false);
-                      }}
-                      className={`w-full px-3 py-2.5 text-left text-sm flex items-center justify-between cursor-pointer transition-colors ${
-                        active
-                          ? 'bg-slate-900 text-white font-semibold'
-                          : 'text-slate-800 hover:bg-slate-50 font-medium'
+                      className={`inline-flex items-center gap-1 text-[11px] font-semibold ${
+                        isDirectWifiConnected ? 'text-emerald-600' : 'text-sky-600'
                       }`}
                     >
-                      <span>{pc}</span>
-                      {active && <Check className="w-4 h-4 shrink-0" />}
-                    </button>
-                  );
-                })}
-              </div>
+                      <span
+                        aria-hidden="true"
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          isDirectWifiConnected ? 'bg-emerald-500' : 'bg-sky-500'
+                        }`}
+                      />
+                      {isDirectWifiConnected ? 'Direct Wi-Fi' : 'Cloud'}
+                    </span>
+                  </div>
+                  {targetPcOptions.map((pc) => {
+                    const active = targetPc === pc;
+                    return (
+                      <button
+                        key={pc}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={active}
+                        onClick={() => {
+                          setTargetPc(pc);
+                          setPcMenuOpen(false);
+                        }}
+                        className={`w-full px-3 py-2.5 text-left text-sm flex items-center justify-between cursor-pointer transition-all duration-150 active:scale-95 ${
+                          active
+                            ? 'bg-slate-900 text-white font-semibold'
+                            : 'text-slate-800 hover:bg-slate-50 font-medium'
+                        }`}
+                      >
+                        <span>{pc}</span>
+                        {active && <Check className="w-4 h-4 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
             )}
           </div>
 
@@ -1825,7 +1872,7 @@ export function MobileMessengerView({
               onClick={() => setDeleteDialog({ mode: 'chat' })}
               aria-label="Clear or delete chat"
               title="Clear or delete chat"
-              className="w-9 h-9 rounded-full text-slate-500 hover:text-red-600 hover:bg-red-50 active:bg-red-100 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+              className="w-9 h-9 rounded-full text-slate-500 hover:text-red-600 hover:bg-red-50 active:bg-red-100 flex items-center justify-center transition-all duration-150 active:scale-95 cursor-pointer shrink-0"
             >
               <Trash2 className="w-4 h-4" />
             </button>
@@ -1865,6 +1912,7 @@ export function MobileMessengerView({
         ) : (
           timeline.map((entry) => {
             const time = formatRelativeTime(new Date(entry.createdAtMs));
+            const isDeletingEntry = deletingIds.has(entry.id);
 
             if (entry.kind === 'incoming') {
               const ret = entry.item;
@@ -1880,7 +1928,9 @@ export function MobileMessengerView({
               return (
                 <div
                   key={entry.id}
-                  className="group flex items-end gap-2 max-w-[88%] md:max-w-[460px] animate-msg-in"
+                  className={`group flex items-end gap-2 max-w-[88%] md:max-w-[460px] ${
+                    isDeletingEntry ? 'animate-msg-out' : 'animate-msg-in'
+                  }`}
                 >
                   <UserAvatar name={ret.fromPc} role="Office" size="xs" />
                   <div className="bg-white border border-slate-200/90 text-slate-900 rounded-2xl rounded-bl-sm px-3 py-2.5 shadow-2xs space-y-2 min-w-0">
@@ -1895,7 +1945,7 @@ export function MobileMessengerView({
                           onClick={() => setDeleteDialog({ mode: 'message', entry })}
                           aria-label="Delete message"
                           title="Delete message"
-                          className="w-6 h-6 -mr-1 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50 flex items-center justify-center opacity-70 md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
+                          className="w-6 h-6 -mr-1 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50 flex items-center justify-center opacity-70 md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100 transition-all duration-150 active:scale-95 cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -1945,7 +1995,7 @@ export function MobileMessengerView({
                             type="button"
                             disabled={isBusy}
                             onClick={() => void handleDownloadReturn(ret)}
-                            className="min-h-[36px] flex-1 px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                            className="min-h-[36px] flex-1 px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-50"
                           >
                             {isBusy ? (
                               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1984,7 +2034,7 @@ export function MobileMessengerView({
                               type="button"
                               disabled={isBusy}
                               onClick={() => void handlePreviewReturn(ret)}
-                              className="min-h-[36px] px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-lg cursor-pointer disabled:opacity-50"
+                              className="min-h-[36px] px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-lg transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-50"
                             >
                               View
                             </button>
@@ -2002,7 +2052,10 @@ export function MobileMessengerView({
             const isDone = entry.status === 'done';
 
             return (
-              <div key={entry.id} className="space-y-1.5 animate-msg-in">
+              <div
+                key={entry.id}
+                className={`space-y-1.5 ${isDeletingEntry ? 'animate-msg-out' : 'animate-msg-in'}`}
+              >
                 <div className="group flex justify-end">
                   <div
                     className={`max-w-[85%] md:max-w-[460px] rounded-2xl rounded-br-sm px-3 py-2.5 shadow-2xs space-y-2 ${
@@ -2210,7 +2263,7 @@ export function MobileMessengerView({
                               onClick={() => setDeleteDialog({ mode: 'message', entry })}
                               aria-label="Delete message"
                               title="Delete message"
-                              className="w-6 h-6 -mr-1 rounded-md text-slate-400 hover:text-red-400 hover:bg-white/10 flex items-center justify-center opacity-75 md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
+                              className="w-6 h-6 -mr-1 rounded-md text-slate-400 hover:text-red-400 hover:bg-white/10 flex items-center justify-center opacity-75 md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100 transition-all duration-150 active:scale-95 cursor-pointer"
                             >
                               <Trash2 className="w-3 h-3" />
                             </button>
@@ -2293,7 +2346,7 @@ export function MobileMessengerView({
                   type="button"
                   onClick={handleCancelTransfer}
                   aria-label="Cancel upload"
-                  className="px-2 py-0.5 rounded-md bg-white hover:bg-red-50 active:bg-red-100 border border-slate-200 hover:border-red-200 font-sans text-[11px] font-semibold text-slate-700 hover:text-red-600 transition-colors cursor-pointer"
+                  className="px-2 py-0.5 rounded-md bg-white hover:bg-red-50 active:bg-red-100 border border-slate-200 hover:border-red-200 font-sans text-[11px] font-semibold text-slate-700 hover:text-red-600 transition-all duration-150 active:scale-95 cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -2315,7 +2368,7 @@ export function MobileMessengerView({
               return (
                 <div
                   key={item.id}
-                  className="relative shrink-0 rounded-xl border border-slate-200 bg-slate-50 p-1.5 flex items-center gap-2 max-w-[190px]"
+                  className="relative shrink-0 rounded-xl border border-slate-200 bg-slate-50 p-1.5 flex items-center gap-2 max-w-[190px] animate-msg-in"
                 >
                   {item.previewUrl ? (
                     <img
@@ -2339,7 +2392,7 @@ export function MobileMessengerView({
                     disabled={submitting}
                     onClick={() => removeFileById(item.id)}
                     aria-label={`Remove ${item.file.name}`}
-                    className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-slate-900 text-white flex items-center justify-center shadow-xs cursor-pointer disabled:opacity-40"
+                    className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-slate-900 text-white flex items-center justify-center shadow-xs transition-transform duration-150 active:scale-90 cursor-pointer disabled:opacity-40"
                   >
                     <X className="w-3 h-3" />
                   </button>
@@ -2518,23 +2571,25 @@ export function MobileMessengerView({
       />
 
       {/* Fullscreen Media Viewer for tapped incoming/sent images & PDFs */}
-      {imageViewer && (
+      {activeImageViewer && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label={imageViewer.name}
-          className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-xs flex flex-col animate-backdrop-in"
+          aria-label={activeImageViewer.name}
+          className={`fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex flex-col ${
+            imageViewerClosing ? 'animate-backdrop-out' : 'animate-backdrop-in'
+          }`}
           onClick={(e) => {
-            if (e.target === e.currentTarget) closeViewer();
+            if (e.target === e.currentTarget && !imageViewerClosing) closeViewer();
           }}
         >
           <div className="h-14 px-4 flex items-center justify-between gap-2 text-white border-b border-white/10 shrink-0">
-            <p className="text-sm font-semibold truncate">{imageViewer.name}</p>
+            <p className="text-sm font-semibold truncate">{activeImageViewer.name}</p>
             <div className="flex items-center gap-2 shrink-0">
-              {!imageViewer.name.toLowerCase().endsWith('.pdf') && (
+              {!activeImageViewer.name.toLowerCase().endsWith('.pdf') && (
                 <button
                   type="button"
-                  disabled={viewerCopyingImage}
+                  disabled={viewerCopyingImage || imageViewerClosing}
                   onClick={() => void handleCopyViewerImage()}
                   className={`h-9 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-60 ${
                     viewerCopiedImage
@@ -2562,18 +2617,27 @@ export function MobileMessengerView({
               </button>
             </div>
           </div>
-          <div className="flex-1 overflow-auto flex items-center justify-center p-3">
-            {imageViewer.name.toLowerCase().endsWith('.pdf') ? (
+          <div
+            className="flex-1 overflow-auto flex items-center justify-center p-3"
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !imageViewerClosing) closeViewer();
+            }}
+          >
+            {activeImageViewer.name.toLowerCase().endsWith('.pdf') ? (
               <iframe
-                src={imageViewer.url}
-                title={imageViewer.name}
-                className="w-full h-full bg-white rounded-xl border-0 animate-modal-in"
+                src={activeImageViewer.url}
+                title={activeImageViewer.name}
+                className={`w-full h-full bg-white rounded-xl border-0 ${
+                  imageViewerClosing ? 'animate-lightbox-out' : 'animate-lightbox-in'
+                }`}
               />
             ) : (
               <img
-                src={imageViewer.url}
-                alt={imageViewer.name}
-                className="max-w-full max-h-full object-contain rounded-xl animate-modal-in"
+                src={activeImageViewer.url}
+                alt={activeImageViewer.name}
+                className={`max-w-full max-h-full object-contain rounded-xl ${
+                  imageViewerClosing ? 'animate-lightbox-out' : 'animate-lightbox-in'
+                }`}
               />
             )}
           </div>

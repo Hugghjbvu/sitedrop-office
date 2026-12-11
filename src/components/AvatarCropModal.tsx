@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent, type WheelEvent } from 'react';
 import { Loader2, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { useAnimatedValue } from '../hooks/useAnimatedMount';
 import { sanitizeSenderAvatar } from '../lib/validation';
 import { BLUEPRINT_LIMITS } from '../types';
 
@@ -26,6 +27,10 @@ export function AvatarCropModal({
   onCancel,
   onSave,
 }: AvatarCropModalProps) {
+  const { renderedValue: activeSrc, closing } = useAnimatedValue(
+    open && imageSrc ? imageSrc : null,
+    180
+  );
   const [imgEl, setImgEl] = useState<HTMLImageElement | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -150,7 +155,7 @@ export function AvatarCropModal({
     ctx.restore();
   }, [open, imgEl, zoom, offset, computeMetrics]);
 
-  if (!open || !imageSrc) return null;
+  if (!activeSrc) return null;
 
   const handleZoomChange = (nextZoomRaw: number) => {
     const nextZoom = clamp(nextZoomRaw, MIN_ZOOM, MAX_ZOOM);
@@ -263,12 +268,18 @@ export function AvatarCropModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="sitedrop-crop-photo-title"
-      className="fixed inset-0 z-[60] bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4 animate-backdrop-in"
+      className={`fixed inset-0 z-[60] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 ${
+        closing ? 'animate-backdrop-out' : 'animate-backdrop-in'
+      }`}
       onClick={(e) => {
-        if (e.target === e.currentTarget && !saving) onCancel();
+        if (e.target === e.currentTarget && !saving && !closing) onCancel();
       }}
     >
-      <div className="w-full max-w-[360px] bg-slate-900 text-white border border-white/10 rounded-2xl shadow-2xl overflow-hidden flex flex-col animate-modal-in">
+      <div
+        className={`w-full max-w-[360px] bg-slate-900 text-white border border-white/10 rounded-2xl shadow-2xl overflow-hidden flex flex-col ${
+          closing ? 'animate-modal-out' : 'animate-modal-in'
+        }`}
+      >
         {/* Header */}
         <div className="px-4 py-3.5 border-b border-white/10 flex items-center justify-between gap-2">
           <h2

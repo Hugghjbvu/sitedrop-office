@@ -22,6 +22,7 @@ import {
   getFileCategory,
   isTextOnlyTransfer,
 } from '../lib/validation';
+import { useAnimatedValue } from '../hooks/useAnimatedMount';
 import type { FileTransfer } from '../types';
 import { FileTypeIcon } from './FileTypeIcon';
 
@@ -38,6 +39,7 @@ export function FilePreviewModal({
   onClose,
   onToggleStatus,
 }: FilePreviewModalProps) {
+  const { renderedValue: activeTransfer, closing } = useAnimatedValue(transfer, 190);
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadingLabel, setLoadingLabel] = useState('Loading document...');
@@ -58,7 +60,7 @@ export function FilePreviewModal({
   }, []);
 
   useEffect(() => {
-    if (!transfer) {
+    if (!activeTransfer) {
       setObjectUrl(null);
       setErrorMsg(null);
       setZoomed(false);
@@ -67,7 +69,7 @@ export function FilePreviewModal({
       return;
     }
 
-    if (isTextOnlyTransfer(transfer)) {
+    if (isTextOnlyTransfer(activeTransfer)) {
       setObjectUrl(null);
       setLoading(false);
       setErrorMsg(null);
@@ -77,9 +79,9 @@ export function FilePreviewModal({
       return;
     }
 
-    const previewCategory = getFileCategory(transfer.fileExt, transfer.mimeType);
-    const directUrl = transfer.fileUrl?.trim() || '';
-    const isLanSingleCopy = Boolean(transfer.isLanDirect || transfer.savedPath);
+    const previewCategory = getFileCategory(activeTransfer.fileExt, activeTransfer.mimeType);
+    const directUrl = activeTransfer.fileUrl?.trim() || '';
+    const isLanSingleCopy = Boolean(activeTransfer.isLanDirect || activeTransfer.savedPath);
     const canStreamDirectVideo =
       previewCategory === 'Video' && /^(https?:\/\/|file:\/\/)/i.test(directUrl);
     const isLocalFileUrl = /^file:\/\//i.test(directUrl);
@@ -106,7 +108,7 @@ export function FilePreviewModal({
 
     setLoading(true);
     setLoadingLabel(
-      transfer.transferMode === 'wifi'
+      activeTransfer.transferMode === 'wifi'
         ? 'Opening Direct Wi-Fi file...'
         : 'Loading document from Cloud...'
     );
@@ -116,7 +118,7 @@ export function FilePreviewModal({
     setCopyingImage(false);
     setCopiedImage(false);
 
-    downloadTransferBlob(transfer, (statusMsg) => {
+    downloadTransferBlob(activeTransfer, (statusMsg) => {
       if (!cancelled) setLoadingLabel(statusMsg);
     })
       .then((blob) => {
@@ -136,7 +138,7 @@ export function FilePreviewModal({
       cancelled = true;
       if (activeUrl) URL.revokeObjectURL(activeUrl);
     };
-  }, [transfer]);
+  }, [activeTransfer]);
 
   useEffect(() => {
     if (!transfer) return;
@@ -147,36 +149,37 @@ export function FilePreviewModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [transfer, onClose]);
 
-  if (!transfer) return null;
+  if (!activeTransfer) return null;
+  const viewTransfer = activeTransfer;
 
-  const isText = isTextOnlyTransfer(transfer);
-  const category = getFileCategory(transfer.fileExt, transfer.mimeType);
+  const isText = isTextOnlyTransfer(viewTransfer);
+  const category = getFileCategory(viewTransfer.fileExt, viewTransfer.mimeType);
   const isPdf = !isText && category === 'PDF';
   const isImage = !isText && category === 'Image';
   const isVideo = !isText && category === 'Video';
   const isPlayableVideo =
     isVideo &&
-    (['mp4', 'webm'].includes(transfer.fileExt.toLowerCase()) ||
+    (['mp4', 'webm'].includes(viewTransfer.fileExt.toLowerCase()) ||
       ['video/mp4', 'video/webm'].includes(
-        (transfer.mimeType || '').split(';')[0].trim().toLowerCase()
+        (viewTransfer.mimeType || '').split(';')[0].trim().toLowerCase()
       ));
   const hasDesktopBridge =
     typeof window !== 'undefined' && Boolean(window.siteDropDesktop);
   const isSavedLocally = Boolean(
-    savedLocally || transfer.savedLocally || transfer.isLanDirect || transfer.savedPath
+    savedLocally || viewTransfer.savedLocally || viewTransfer.isLanDirect || viewTransfer.savedPath
   );
   const showOpenFolder = hasDesktopBridge && isSavedLocally;
-  const isDone = transfer.status === 'done';
+  const isDone = viewTransfer.status === 'done';
 
   const handleOpenFolder = () => {
     void window.siteDropDesktop?.openAutoSaveFolder?.();
   };
   const time = formatRelativeTime(
-    transfer.createdAt ? transfer.createdAt.toDate() : null
+    viewTransfer.createdAt ? viewTransfer.createdAt.toDate() : null
   );
 
   const handleCopyMessage = async () => {
-    const text = transfer.note.trim() || transfer.fileName;
+    const text = viewTransfer.note.trim() || viewTransfer.fileName;
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(text);
@@ -213,7 +216,8 @@ export function FilePreviewModal({
   };
 
   const handleCopyFileLink = async () => {
-    const payload = transfer.fileUrl?.trim() || transfer.note.trim() || transfer.fileName.trim();
+    const payload =
+      viewTransfer.fileUrl?.trim() || viewTransfer.note.trim() || viewTransfer.fileName.trim();
     if (!payload) return;
     try {
       await copyTextToClipboard(payload);
@@ -257,7 +261,7 @@ export function FilePreviewModal({
 
         const imgEl = frameDoc.createElement('img');
         imgEl.src = objectUrl;
-        imgEl.alt = transfer.fileName;
+        imgEl.alt = viewTransfer.fileName;
         imgEl.onload = () => {
           printFrame.contentWindow?.focus();
           printFrame.contentWindow?.print();
@@ -276,7 +280,7 @@ export function FilePreviewModal({
   const handleToggle = async () => {
     setToggling(true);
     try {
-      await onToggleStatus(transfer);
+      await onToggleStatus(viewTransfer);
     } finally {
       setToggling(false);
     }
@@ -286,53 +290,59 @@ export function FilePreviewModal({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={`Preview ${transfer.fileName}`}
-      className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 animate-backdrop-in"
+      aria-label={`Preview ${viewTransfer.fileName}`}
+      className={`fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6 ${
+        closing ? 'animate-backdrop-out' : 'animate-backdrop-in'
+      }`}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget && !closing) onClose();
       }}
     >
-      <div className="w-full max-w-5xl max-h-[92vh] bg-white border border-slate-200 rounded-2xl overflow-hidden flex flex-col shadow-2xl animate-modal-in">
+      <div
+        className={`w-full max-w-5xl max-h-[92vh] bg-white border border-slate-200 rounded-2xl overflow-hidden flex flex-col shadow-2xl ${
+          closing ? 'animate-lightbox-out' : 'animate-lightbox-in'
+        }`}
+      >
         {/* Header Bar */}
         <div className="px-4 sm:px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 bg-white">
           <div className="flex items-center gap-3 min-w-0 flex-1">
-            <FileTypeIcon ext={isText ? 'txt' : transfer.fileExt} size="sm" />
+            <FileTypeIcon ext={isText ? 'txt' : viewTransfer.fileExt} size="sm" />
             <div className="min-w-0">
               <h2 className="font-display text-base font-semibold text-slate-900 truncate">
-                {isText ? 'Quick Message' : transfer.fileName}
+                {isText ? 'Quick Message' : viewTransfer.fileName}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5 truncate">
-                {transfer.senderRole === 'Office PC' ? (
+                {viewTransfer.senderRole === 'Office PC' ? (
                   <>
                     <span className="font-semibold text-slate-700">
-                      {transfer.senderName || 'Office PC'}
+                      {viewTransfer.senderName || 'Office PC'}
                     </span>{' '}
-                    · Office PC · To: {transfer.targetPc} ·{' '}
-                    {transfer.transferMode === 'wifi' ? 'Direct Wi-Fi' : 'Cloud'} ·{' '}
+                    · Office PC · To: {viewTransfer.targetPc} ·{' '}
+                    {viewTransfer.transferMode === 'wifi' ? 'Direct Wi-Fi' : 'Cloud'} ·{' '}
                   </>
                 ) : (
                   <>
-                    <span className="font-semibold text-slate-700">{transfer.senderRole}</span>
-                    {transfer.senderName ? ` (${transfer.senderName})` : ''} · To:{' '}
-                    {transfer.targetPc} ·{' '}
-                    {transfer.transferMode === 'wifi' ? 'Direct Wi-Fi' : 'Cloud'} ·{' '}
-                    {transfer.taskTag} ·{' '}
+                    <span className="font-semibold text-slate-700">{viewTransfer.senderRole}</span>
+                    {viewTransfer.senderName ? ` (${viewTransfer.senderName})` : ''} · To:{' '}
+                    {viewTransfer.targetPc} ·{' '}
+                    {viewTransfer.transferMode === 'wifi' ? 'Direct Wi-Fi' : 'Cloud'} ·{' '}
+                    {viewTransfer.taskTag} ·{' '}
                   </>
                 )}
                 <span className="font-mono tabular-nums">
-                  {isText ? 'Text' : formatFileSize(transfer.fileSize)} · {time.clock}
+                  {isText ? 'Text' : formatFileSize(viewTransfer.fileSize)} · {time.clock}
                 </span>
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {transfer.senderRole !== 'Office PC' && (
+            {viewTransfer.senderRole !== 'Office PC' && (
               <button
                 type="button"
                 disabled={toggling}
                 onClick={() => void handleToggle()}
-                className={`min-h-[40px] px-3.5 py-2 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
+                className={`min-h-[40px] px-3.5 py-2 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-all duration-150 active:scale-95 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
                   isDone
                     ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100/70'
                     : 'bg-white border-amber-300 text-amber-800 hover:bg-amber-50'
@@ -356,7 +366,7 @@ export function FilePreviewModal({
               <button
                 type="button"
                 onClick={() => void handleCopyMessage()}
-                className={`min-h-[40px] px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`min-h-[40px] px-3.5 py-2 text-xs font-semibold rounded-lg transition-all duration-150 active:scale-95 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                   copied
                     ? 'bg-emerald-600 text-white'
                     : 'bg-slate-900 hover:bg-slate-800 text-white'
@@ -421,7 +431,7 @@ export function FilePreviewModal({
               <button
                 type="button"
                 onClick={handlePrint}
-                className="min-h-[40px] px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                className="min-h-[40px] px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold rounded-lg transition-all duration-150 active:scale-95 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Printer className="w-4 h-4 shrink-0" />
                 <span>Print</span>
@@ -433,7 +443,7 @@ export function FilePreviewModal({
                 <button
                   type="button"
                   onClick={handleOpenFolder}
-                  className="min-h-[40px] px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="min-h-[40px] px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg transition-all duration-150 active:scale-95 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <FolderOpen className="w-4 h-4 shrink-0" />
                   <span>Open Folder</span>
@@ -441,8 +451,8 @@ export function FilePreviewModal({
               ) : objectUrl ? (
                 <a
                   href={objectUrl}
-                  download={transfer.fileName}
-                  className="min-h-[40px] px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  download={viewTransfer.fileName}
+                  className="min-h-[40px] px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg transition-all duration-150 active:scale-95 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
                 >
                   <Download className="w-4 h-4 shrink-0" />
                   <span>Download</span>
@@ -453,7 +463,7 @@ export function FilePreviewModal({
               type="button"
               onClick={onClose}
               aria-label="Close preview"
-              className="min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer shrink-0"
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-all duration-150 active:scale-95 cursor-pointer shrink-0"
             >
               <X className="w-5 h-5" />
             </button>
@@ -461,10 +471,10 @@ export function FilePreviewModal({
         </div>
 
         {/* Instruction Note Strip (for file transfers with a note) */}
-        {!isText && transfer.note && (
+        {!isText && viewTransfer.note && (
           <div className="px-4 sm:px-6 py-2.5 bg-amber-50/70 border-b border-amber-200/70 text-sm text-amber-950 flex items-center gap-2">
             <span className="font-semibold shrink-0">Note:</span>
-            <span>{transfer.note}</span>
+            <span>{viewTransfer.note}</span>
           </div>
         )}
 
@@ -479,12 +489,12 @@ export function FilePreviewModal({
                 <span className="text-xs text-slate-500">Quick Message</span>
               </div>
               <p className="text-base text-slate-900 whitespace-pre-wrap break-words select-all leading-relaxed bg-slate-50 border border-slate-200 rounded-lg p-4">
-                {transfer.note || transfer.fileName}
+                {viewTransfer.note || viewTransfer.fileName}
               </p>
               <button
                 type="button"
                 onClick={() => void handleCopyMessage()}
-                className={`w-full min-h-[44px] px-4 py-2 text-sm font-semibold rounded-lg transition-colors inline-flex items-center justify-center gap-2 cursor-pointer ${
+                className={`w-full min-h-[44px] px-4 py-2 text-sm font-semibold rounded-lg transition-all duration-150 active:scale-95 inline-flex items-center justify-center gap-2 cursor-pointer ${
                   copied
                     ? 'bg-emerald-600 text-white'
                     : 'bg-slate-900 hover:bg-slate-800 text-white'
@@ -520,7 +530,7 @@ export function FilePreviewModal({
             <iframe
               ref={pdfIframeRef}
               src={objectUrl}
-              title={transfer.fileName}
+              title={viewTransfer.fileName}
               className="w-full h-[70vh] border-0 bg-white"
             />
           ) : isImage && objectUrl ? (
@@ -528,7 +538,7 @@ export function FilePreviewModal({
               <button
                 type="button"
                 onClick={() => setZoomed((z) => !z)}
-                className="mb-3 min-h-[36px] px-3 py-1.5 bg-white border border-slate-200 text-xs font-semibold text-slate-700 hover:text-slate-900 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                className="mb-3 min-h-[36px] px-3 py-1.5 bg-white border border-slate-200 text-xs font-semibold text-slate-700 hover:text-slate-900 rounded-lg inline-flex items-center gap-1.5 transition-all duration-150 active:scale-95 cursor-pointer"
               >
                 {zoomed ? (
                   <>
@@ -544,7 +554,7 @@ export function FilePreviewModal({
               </button>
               <img
                 src={objectUrl}
-                alt={transfer.fileName}
+                alt={viewTransfer.fileName}
                 className={
                   zoomed
                     ? 'max-w-none rounded-lg border border-slate-200 bg-white'
@@ -565,13 +575,13 @@ export function FilePreviewModal({
           ) : (
             <div className="max-w-md mx-auto bg-white border border-slate-200 rounded-xl p-8 text-center m-6">
               <div className="flex justify-center mb-4">
-                <FileTypeIcon ext={transfer.fileExt} size="md" />
+                <FileTypeIcon ext={viewTransfer.fileExt} size="md" />
               </div>
               <h3 className="font-display text-base font-semibold text-slate-900 break-all">
-                {transfer.fileName}
+                {viewTransfer.fileName}
               </h3>
               <p className="text-xs text-slate-500 mt-1.5 font-mono tabular-nums">
-                {category} · {formatFileSize(transfer.fileSize)}
+                {category} · {formatFileSize(viewTransfer.fileSize)}
               </p>
               {showOpenFolder ? (
                 <>
@@ -582,7 +592,7 @@ export function FilePreviewModal({
                   <button
                     type="button"
                     onClick={handleOpenFolder}
-                    className="mt-5 w-full min-h-[46px] px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold rounded-lg transition-colors inline-flex items-center justify-center gap-2 cursor-pointer"
+                    className="mt-5 w-full min-h-[46px] px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold rounded-lg transition-all duration-150 active:scale-95 inline-flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <FolderOpen className="w-4 h-4 shrink-0" />
                     <span>Open Folder</span>
@@ -602,8 +612,8 @@ export function FilePreviewModal({
                   {objectUrl && (
                     <a
                       href={objectUrl}
-                      download={transfer.fileName}
-                      className="mt-5 w-full min-h-[46px] px-5 py-2.5 bg-amber-600 hover:bg-amber-700 text-white text-sm font-semibold rounded-lg transition-colors inline-flex items-center justify-center gap-2"
+                      download={viewTransfer.fileName}
+                      className="mt-5 w-full min-h-[46px] px-5 py-2.5 bg-amber-600 hover:bg-amber-700 text-white text-sm font-semibold rounded-lg transition-all duration-150 active:scale-95 inline-flex items-center justify-center gap-2"
                     >
                       <Download className="w-4 h-4 shrink-0" />
                       <span>Download {category} File</span>

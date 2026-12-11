@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Camera, FileText, Image as ImageIcon, Paperclip } from 'lucide-react';
+import { useAnimatedMount } from '../hooks/useAnimatedMount';
 
 interface AttachPopupMenuProps {
   disabled?: boolean;
@@ -10,8 +11,8 @@ interface AttachPopupMenuProps {
 }
 
 /**
- * Unified WhatsApp-style Attach button with floating popup menu above the composer
- * offering Camera, Gallery, and Document actions.
+ * Unified WhatsApp-style Attach button with spring-animated floating popup menu
+ * above the composer offering Camera, Gallery, and Document actions.
  */
 export function AttachPopupMenu({
   disabled = false,
@@ -21,6 +22,7 @@ export function AttachPopupMenu({
   variant = 'pill',
 }: AttachPopupMenuProps) {
   const [open, setOpen] = useState(false);
+  const { mounted, closing } = useAnimatedMount(open, 155);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -78,23 +80,25 @@ export function AttachPopupMenu({
         }`}
       >
         <Paperclip
-          className={`w-[22px] h-[22px] transition-transform duration-150 ${
+          className={`w-[22px] h-[22px] transition-transform duration-200 ${
             open ? 'rotate-45' : ''
           }`}
         />
       </button>
 
-      {open && (
+      {mounted && (
         <div
           role="menu"
           aria-label="Attach options"
-          className="absolute left-0 bottom-full mb-2.5 w-48 bg-white border border-slate-200/90 rounded-2xl shadow-xl p-1.5 z-40 animate-pop-up"
+          className={`absolute left-0 bottom-full mb-2.5 w-48 bg-white border border-slate-200/90 rounded-2xl shadow-xl p-1.5 z-40 origin-bottom-left ${
+            closing ? 'animate-attach-out' : 'animate-attach-in'
+          }`}
         >
           <button
             type="button"
             role="menuitem"
             onClick={() => handleAction(onSelectCamera)}
-            className="w-full min-h-[44px] px-2.5 py-2 rounded-xl hover:bg-slate-50 active:bg-slate-100 flex items-center gap-3 text-left transition-all duration-150 active:scale-[0.98] cursor-pointer"
+            className="w-full min-h-[44px] px-2.5 py-2 rounded-xl hover:bg-slate-50 active:bg-slate-100 flex items-center gap-3 text-left transition-all duration-150 active:scale-95 cursor-pointer"
           >
             <span className="w-9 h-9 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
               <Camera className="w-[18px] h-[18px]" />
@@ -106,7 +110,7 @@ export function AttachPopupMenu({
             type="button"
             role="menuitem"
             onClick={() => handleAction(onSelectGallery)}
-            className="w-full min-h-[44px] px-2.5 py-2 rounded-xl hover:bg-slate-50 active:bg-slate-100 flex items-center gap-3 text-left transition-all duration-150 active:scale-[0.98] cursor-pointer"
+            className="w-full min-h-[44px] px-2.5 py-2 rounded-xl hover:bg-slate-50 active:bg-slate-100 flex items-center gap-3 text-left transition-all duration-150 active:scale-95 cursor-pointer"
           >
             <span className="w-9 h-9 rounded-full bg-violet-50 text-violet-600 flex items-center justify-center shrink-0">
               <ImageIcon className="w-[18px] h-[18px]" />
@@ -118,7 +122,7 @@ export function AttachPopupMenu({
             type="button"
             role="menuitem"
             onClick={() => handleAction(onSelectDocument)}
-            className="w-full min-h-[44px] px-2.5 py-2 rounded-xl hover:bg-slate-50 active:bg-slate-100 flex items-center gap-3 text-left transition-all duration-150 active:scale-[0.98] cursor-pointer"
+            className="w-full min-h-[44px] px-2.5 py-2 rounded-xl hover:bg-slate-50 active:bg-slate-100 flex items-center gap-3 text-left transition-all duration-150 active:scale-95 cursor-pointer"
           >
             <span className="w-9 h-9 rounded-full bg-sky-50 text-sky-600 flex items-center justify-center shrink-0">
               <FileText className="w-[18px] h-[18px]" />

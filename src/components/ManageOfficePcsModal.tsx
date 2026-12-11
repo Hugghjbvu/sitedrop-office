@@ -8,6 +8,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { useAnimatedMount } from '../hooks/useAnimatedMount';
 import { getFriendlyErrorMessage } from '../lib/friendlyErrors';
 import { BLUEPRINT_LIMITS, type OfficePc, type OfficePcName } from '../types';
 import { ErrorBanner } from './ErrorBanner';
@@ -33,6 +34,7 @@ export function ManageOfficePcsModal({
   onDeletePc,
   onClose,
 }: ManageOfficePcsModalProps) {
+  const { mounted, closing } = useAnimatedMount(open, 180);
   const [newPcName, setNewPcName] = useState('');
   const [adding, setAdding] = useState(false);
 
@@ -68,7 +70,7 @@ export function ManageOfficePcsModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, adding, savingId, removingId, onClose]);
 
-  if (!open) return null;
+  if (!mounted) return null;
 
   const isBusy = adding || savingId !== null || removingId !== null;
   const canRemoveAny = officePcs.length > 1;
@@ -140,13 +142,17 @@ export function ManageOfficePcsModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="sitedrop-manage-pcs-title"
-      className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[1px] flex items-center justify-center p-4 animate-backdrop-in"
+      className={`fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4 ${
+        closing ? 'animate-backdrop-out' : 'animate-backdrop-in'
+      }`}
       onClick={() => {
-        if (!isBusy) onClose();
+        if (!isBusy && !closing) onClose();
       }}
     >
       <div
-        className="w-full max-w-[440px] bg-white rounded-2xl border border-slate-200 shadow-xl overflow-hidden flex flex-col max-h-[85dvh] animate-modal-in"
+        className={`w-full max-w-[440px] bg-white rounded-2xl border border-slate-200 shadow-xl overflow-hidden flex flex-col max-h-[85dvh] ${
+          closing ? 'animate-modal-out' : 'animate-modal-in'
+        }`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -167,7 +173,7 @@ export function ManageOfficePcsModal({
             disabled={isBusy}
             onClick={onClose}
             aria-label="Close"
-            className="w-8 h-8 rounded-lg text-slate-400 hover:text-slate-900 hover:bg-slate-100 flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-40"
+            className="w-8 h-8 rounded-lg text-slate-400 hover:text-slate-900 hover:bg-slate-100 flex items-center justify-center shrink-0 transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-40"
           >
             <X className="w-4 h-4" />
           </button>
@@ -252,7 +258,7 @@ export function ManageOfficePcsModal({
                     <button
                       type="submit"
                       disabled={isSaving || !editingName.trim()}
-                      className="h-8 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                      className="h-8 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-50"
                     >
                       {isSaving ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -265,7 +271,7 @@ export function ManageOfficePcsModal({
                       type="button"
                       disabled={isSaving}
                       onClick={() => setEditingId(null)}
-                      className="h-8 w-8 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 flex items-center justify-center shrink-0 cursor-pointer"
+                      className="h-8 w-8 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 flex items-center justify-center shrink-0 transition-all duration-150 active:scale-95 cursor-pointer"
                       aria-label="Cancel rename"
                     >
                       <X className="w-4 h-4" />
@@ -281,7 +287,7 @@ export function ManageOfficePcsModal({
                         type="button"
                         disabled={isRemoving}
                         onClick={() => void handleConfirmRemove(pc)}
-                        className="h-8 px-3 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap cursor-pointer disabled:opacity-60"
+                        className="h-8 px-3 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-60"
                       >
                         {isRemoving ? (
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -293,7 +299,7 @@ export function ManageOfficePcsModal({
                         type="button"
                         disabled={isRemoving}
                         onClick={() => setConfirmRemoveId(null)}
-                        className="h-8 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold cursor-pointer"
+                        className="h-8 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition-all duration-150 active:scale-95 cursor-pointer"
                       >
                         Cancel
                       </button>
@@ -324,7 +330,7 @@ export function ManageOfficePcsModal({
                         onClick={() => handleStartEdit(pc)}
                         aria-label={`Rename ${pc.name}`}
                         title="Rename PC"
-                        className="w-8 h-8 rounded-lg text-slate-400 hover:text-slate-900 hover:bg-slate-100 flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40"
+                        className="w-8 h-8 rounded-lg text-slate-400 hover:text-slate-900 hover:bg-slate-100 flex items-center justify-center transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-40"
                       >
                         <Pencil className="w-3.5 h-3.5" />
                       </button>
@@ -340,7 +346,7 @@ export function ManageOfficePcsModal({
                         title={
                           canRemoveAny ? 'Remove PC' : 'At least one office PC must remain'
                         }
-                        className="w-8 h-8 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 flex items-center justify-center transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                        className="w-8 h-8 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 flex items-center justify-center transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>

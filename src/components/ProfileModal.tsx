@@ -6,6 +6,7 @@ import {
   type PresetSenderRole,
   type UserProfile,
 } from '../types';
+import { useAnimatedMount } from '../hooks/useAnimatedMount';
 import { AvatarCropModal } from './AvatarCropModal';
 import { UserAvatar } from './UserAvatar';
 
@@ -36,6 +37,7 @@ function splitRoleState(role: string): {
 }
 
 export function ProfileModal({ open, profile, onSave, onClose }: ProfileModalProps) {
+  const { mounted, closing } = useAnimatedMount(open, 230);
   const initialRole = splitRoleState(profile.role);
   const [selectedPreset, setSelectedPreset] = useState<PresetSenderRole>(
     initialRole.selectedPreset
@@ -80,7 +82,7 @@ export function ProfileModal({ open, profile, onSave, onClose }: ProfileModalPro
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, cropImageSrc, onClose]);
 
-  if (!open) return null;
+  if (!mounted) return null;
 
   const effectiveRole =
     selectedPreset === 'Others' ? customRole.trim() || 'Others' : selectedPreset;
@@ -124,12 +126,18 @@ export function ProfileModal({ open, profile, onSave, onClose }: ProfileModalPro
       role="dialog"
       aria-modal="true"
       aria-label="Profile settings"
-      className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-backdrop-in"
+      className={`fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 ${
+        closing ? 'animate-backdrop-out' : 'animate-backdrop-in'
+      }`}
       onClick={(e) => {
-        if (e.target === e.currentTarget && !cropImageSrc) onClose();
+        if (e.target === e.currentTarget && !cropImageSrc && !closing) onClose();
       }}
     >
-      <div className="w-full sm:max-w-sm max-h-[92dvh] bg-white border-t sm:border border-slate-200 rounded-t-3xl sm:rounded-2xl overflow-hidden shadow-xl flex flex-col animate-sheet-in">
+      <div
+        className={`w-full sm:max-w-sm max-h-[92dvh] bg-white border-t sm:border border-slate-200 rounded-t-3xl sm:rounded-2xl overflow-hidden shadow-2xl flex flex-col ${
+          closing ? 'animate-sheet-out' : 'animate-sheet-in'
+        }`}
+      >
         <div className="sm:hidden flex justify-center pt-2.5 pb-1 shrink-0">
           <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
         </div>
