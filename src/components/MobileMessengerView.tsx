@@ -40,10 +40,12 @@ import {
   loadLocalSentItems,
   removeLocalSentItems,
   saveLocalSentItem,
+  updateLocalSentItemThumb,
 } from '../lib/localSentStore';
 import {
   getDetectedNetworkKind,
   getInitialDisplayWifiStatus,
+  isDirectWifiBlockedByNetwork,
   subscribeNetworkChanges,
   type DetectedNetworkKind,
 } from '../lib/networkMode';
@@ -135,6 +137,25 @@ interface BatchProgress {
   parallel?: boolean;
   aggregatePercent?: number;
   completedCount?: number;
+  connectingWifi?: boolean;
+}
+
+interface PendingOutgoingItem {
+  tempId: string;
+  createdAtMs: number;
+  fileName: string;
+  fileExt: string;
+  fileSize: number;
+  note: string;
+  taskTag: TaskTag;
+  targetPc: TargetPc;
+  transferMode: TransferMode;
+  previewUrl: string | null;
+  percent: number;
+}
+
+interface ScreenWakeLockSentinel {
+  release: () => Promise<void>;
 }
 
 interface MobileMessengerViewProps {
@@ -159,6 +180,8 @@ type TimelineEntry =
       pcReply: string;
       isTextOnly: boolean;
       isVoiceOnly: boolean;
+      isSending?: boolean;
+      sendingPercent?: number;
       fileUrl?: string;
       imageThumbDataUrl?: string;
       voiceNoteData?: string;
@@ -252,6 +275,8 @@ export function MobileMessengerView({
   const [localSentItems, setLocalSentItems] = useState<LocalSentItem[]>(() =>
     loadLocalSentItems()
   );
+  const [pendingOutgoing, setPendingOutgoing] = useState<PendingOutgoingItem[]>([]);
+  const [sessionPreviewUrls, setSessionPreviewUrls] = useState<Record<string, string>>({});
   const [sentReceipts, setSentReceipts] = useState<SentReceipt[]>([]);
   const [hiddenIds, setHiddenIds] = useState<Set<string>>(() => loadHiddenMessageIds());
   const [deleteDialog, setDeleteDialog] = useState<
@@ -276,6 +301,9 @@ export function MobileMessengerView({
   const viewerCopyTimerRef = useRef<number | null>(null);
   const preconnectorRef = useRef<DirectWifiPreconnector | null>(null);
   const selectedItemsRef = useRef<SelectedFileItem[]>(selectedItems);
+  const pendingOutgoingRef = useRef<PendingOutgoingItem[]>(pendingOutgoing);
+  const sessionPreviewUrlsRef = useRef<Record<string, string>>(sessionPreviewUrls);
+  const isMountedRef = useRef(true);
   const feedContainerRef = useRef<HTMLDivElement | null>(null);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
   const pcMenuRef = useRef<HTMLDivElement | null>(null);
@@ -284,6 +312,14 @@ export function MobileMessengerView({
   useEffect(() => {
     selectedItemsRef.current = selectedItems;
   }, [selectedItems]);
+
+  useEffect(() => {
+    pendingOutgoingRef.current = pendingOutgoing;
+  }, [pendingOutgoing]);
+
+  useEffect(() => {
+    sessionPreviewUrlsRef.current = sessionPreviewUrls;
+  }, [sessionPreviewUrls]);
 
   useEffect(() => {
     onSenderRoleChange?.(profile.role);
@@ -310,8 +346,16 @@ export function MobileMessengerView({
   }, [pcMenuOpen]);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       for (const item of selectedItemsRef.current) revokePreview(item);
+      for (const pending of pendingOutgoingRef.current) {
+        if (pending.previewUrl) URL.revokeObjectURL(pending.previewUrl);
+      }
+      for (const url of Object.values(sessionPreviewUrlsRef.current)) {
+        URL.revokeObjectURL(url);
+      }
     };
   }, []);
 
@@ -439,10 +483,32 @@ export function MobileMessengerView({
         isTextOnly: local?.isTextOnly ?? (!local && !fileName.includes('.')),
         isVoiceOnly: local?.isVoiceOnly ?? false,
         fileUrl: local?.fileUrl,
-        imageThumbDataUrl: local?.imageThumbDataUrl,
+        imageThumbDataUrl: local?.imageThumbDataUrl ?? sessionPreviewUrls[id],
         voiceNoteData: local?.voiceNoteData,
         voiceNoteMimeType: local?.voiceNoteMimeType,
         voiceNoteDurationSec: local?.voiceNoteDurationSec,
+      });
+    }
+
+    for (const pending of pendingOutgoing) {
+      entries.push({
+        kind: 'outgoing',
+        id: pending.tempId,
+        createdAtMs: pending.createdAtMs,
+        fileName: pending.fileName,
+        fileExt: pending.fileExt,
+        fileSize: pending.fileSize,
+        note: pending.note,
+        taskTag: pending.taskTag,
+        targetPc: pending.targetPc,
+        transferMode: pending.transferMode,
+        status: 'pending',
+        pcReply: '',
+        isTextOnly: false,
+        isVoiceOnly: false,
+        isSending: true,
+        sendingPercent: pending.percent,
+        imageThumbDataUrl: pending.previewUrl ?? undefined,
       });
     }
 
@@ -459,7 +525,7 @@ export function MobileMessengerView({
 
     entries.sort((a, b) => a.createdAtMs - b.createdAtMs);
     return entries;
-  }, [localSentItems, sentReceipts, officeReturns, hiddenIds]);
+  }, [localSentItems, pendingOutgoing, sessionPreviewUrls, sentReceipts, officeReturns, hiddenIds]);
 
   // Auto-scroll ONLY the inner chat container to the bottom when new messages or PC replies arrive
   const latestReplySignature = useMemo(
@@ -655,18 +721,140 @@ export function MobileMessengerView({
       return;
     }
 
-    // 3. One or more files (uncompressed original bytes: sequential on Direct Wi-Fi, parallel in Cloud Mode)
+    // 3. One or more files (100% original uncompressed bytes: instant optimistic bubbles,
+    //    fast sequential Direct Wi-Fi on Office LAN, or 4x parallel queue in Cloud Mode)
     const queue = [...selectedItems];
     const total = queue.length;
     const completedIds = new Set<string>();
-    const useParallelCloud = total > 1 && !preconnectorRef.current?.hasOpenChannel();
+    const queueIdSet = new Set(queue.map((item) => item.id));
+    const baseCreatedAtMs = Date.now();
+    const initialOptimisticMode: TransferMode =
+      preconnectorRef.current?.hasOpenChannel() ||
+      (!isDirectWifiBlockedByNetwork() && matchingPeers.length > 0)
+        ? 'wifi'
+        : 'cloud';
+
+    // Show WhatsApp-style optimistic chat bubbles IMMEDIATELY on Send tap (zero wait)
+    const optimisticItems: PendingOutgoingItem[] = queue.map((item, idx) => ({
+      tempId: item.id,
+      createdAtMs: baseCreatedAtMs + idx,
+      fileName: item.file.name,
+      fileExt: item.file.name.split('.').pop()?.toLowerCase() || 'file',
+      fileSize: item.file.size,
+      note: idx === 0 ? finalNote : '',
+      taskTag: sentTag,
+      targetPc: sentTarget,
+      transferMode: initialOptimisticMode,
+      previewUrl: item.previewUrl,
+      percent: 0,
+    }));
+    setPendingOutgoing((prev) => [...prev, ...optimisticItems]);
+    setSelectedItems([]);
+    setNote('');
+    setUrgent(false);
+
+    // Keep mobile screen awake during active file transfer and release in finally
+    let wakeLock: ScreenWakeLockSentinel | null = null;
+    try {
+      const navWithWakeLock = navigator as Navigator & {
+        wakeLock?: { request: (type: 'screen') => Promise<ScreenWakeLockSentinel> };
+      };
+      if (navWithWakeLock.wakeLock?.request) {
+        wakeLock = await navWithWakeLock.wakeLock.request('screen');
+      }
+    } catch {
+      // Wake Lock unavailable or blocked — continue transfer normally
+    }
+
+    // Helper: immediately finalize bubble & queue thumbnail creation asynchronously in background
+    const finalizeSentItem = (
+      item: SelectedFileItem,
+      idx: number,
+      result: { transferId: string; mode: TransferMode; fileUrl?: string }
+    ) => {
+      const ext = item.file.name.split('.').pop()?.toLowerCase() || 'file';
+      const previewUrl = item.previewUrl;
+
+      if (previewUrl) {
+        setSessionPreviewUrls((prev) => ({ ...prev, [result.transferId]: previewUrl }));
+      }
+
+      const nextLocal = saveLocalSentItem({
+        id: result.transferId,
+        fileName: item.file.name,
+        fileExt: ext,
+        fileSize: item.file.size,
+        note: idx === 0 ? finalNote : '',
+        taskTag: sentTag,
+        targetPc: sentTarget,
+        transferMode: result.mode,
+        fileUrl: result.fileUrl,
+        createdAtMs: baseCreatedAtMs + idx,
+      });
+      setLocalSentItems(nextLocal);
+      setPendingOutgoing((prev) => prev.filter((p) => p.tempId !== item.id));
+      completedIds.add(item.id);
+
+      // Generate and save lightweight local chat thumbnail in the background so it NEVER
+      // blocks the next file over Direct Wi-Fi or Cloud.
+      if (previewUrl) {
+        const transferId = result.transferId;
+        void createChatThumbDataUrl(item.file).then((thumb) => {
+          if (thumb) {
+            const updated = updateLocalSentItemThumb(transferId, thumb);
+            if (isMountedRef.current) {
+              setLocalSentItems(updated);
+              setSessionPreviewUrls((prev) => {
+                if (!(transferId in prev)) return prev;
+                const copy = { ...prev };
+                delete copy[transferId];
+                return copy;
+              });
+            }
+            URL.revokeObjectURL(previewUrl);
+          }
+        });
+      }
+    };
 
     try {
+      // On Wi-Fi with online Office PCs, wait briefly for Direct Wi-Fi channel to open/reconnect
+      // (e.g. right after returning from the mobile Gallery picker). Skips in 0ms on Cellular SIM or if already open.
+      if (
+        !isDirectWifiBlockedByNetwork() &&
+        matchingPeers.length > 0 &&
+        !preconnectorRef.current?.hasOpenChannel()
+      ) {
+        setBatchProgress({
+          currentIndex: 1,
+          total,
+          completedCount: 0,
+          fileProgress: null,
+          connectingWifi: true,
+        });
+        await preconnectorRef.current?.waitForOpenChannel(2_500);
+      }
+
+      const wifiChannelOpen = Boolean(preconnectorRef.current?.hasOpenChannel());
+      const resolvedBatchMode: TransferMode = wifiChannelOpen ? 'wifi' : 'cloud';
+      if (resolvedBatchMode !== initialOptimisticMode) {
+        setPendingOutgoing((prev) =>
+          prev.map((p) => (queueIdSet.has(p.tempId) ? { ...p, transferMode: resolvedBatchMode } : p))
+        );
+      }
+
+      const useParallelCloud = total > 1 && !wifiChannelOpen;
+
       if (useParallelCloud) {
+        const CLOUD_CONCURRENCY = 4;
         const perFilePercent = new Array<number>(total).fill(0);
         let completedCount = 0;
+        let activeMode: TransferMode | null = 'cloud';
 
-        const updateParallelProgress = (mode: TransferMode = 'cloud') => {
+        const updateParallelProgress = (mode?: TransferMode) => {
+          if (mode) {
+            activeMode = mode;
+          }
           const sum = perFilePercent.reduce((acc, p) => acc + p, 0);
           const avg = Math.min(100, Math.round(sum / total));
           setBatchProgress({
@@ -675,75 +863,88 @@ export function MobileMessengerView({
             parallel: true,
             completedCount,
             aggregatePercent: avg,
-            fileProgress: {
-              mode,
-              stage: 'transferring',
-              completedChunks: completedCount,
-              totalChunks: total,
-              percent: avg,
-            },
+            fileProgress: activeMode
+              ? {
+                  mode: activeMode,
+                  stage: 'transferring',
+                  completedChunks: completedCount,
+                  totalChunks: total,
+                  percent: avg,
+                }
+              : null,
           });
         };
 
         updateParallelProgress('cloud');
 
-        const results = await Promise.allSettled(
-          queue.map(async (item, i) => {
-            const result = await sendFileTransfer(
-              {
-                file: item.file,
-                senderRole: profile.role,
-                senderName: profile.name,
-                senderAvatar: profile.avatar,
-                targetPc: sentTarget,
-                taskTag: sentTag,
-                note: finalNote,
-                voiceNote: null,
-                knownPeers: matchingPeers,
-                preconnector: preconnectorRef.current,
-              },
-              (progress) => {
-                perFilePercent[i] = progress.percent;
-                updateParallelProgress(progress.mode);
+        let nextIndex = 0;
+        let firstError: unknown = null;
+
+        const runWorker = async () => {
+          while (nextIndex < total) {
+            const i = nextIndex++;
+            const item = queue[i];
+            try {
+              const result = await sendFileTransfer(
+                {
+                  file: item.file,
+                  senderRole: profile.role,
+                  senderName: profile.name,
+                  senderAvatar: profile.avatar,
+                  targetPc: sentTarget,
+                  taskTag: sentTag,
+                  note: i === 0 ? finalNote : '',
+                  voiceNote: null,
+                  knownPeers: matchingPeers,
+                  preconnector: preconnectorRef.current,
+                },
+                (progress) => {
+                  perFilePercent[i] = progress.percent;
+                  updateParallelProgress(progress.mode);
+                }
+              );
+
+              perFilePercent[i] = 100;
+              completedCount += 1;
+              finalizeSentItem(item, i, result);
+              updateParallelProgress(result.mode);
+            } catch (err) {
+              if (firstError === null) {
+                firstError = err;
               }
-            );
+            }
+          }
+        };
 
-            perFilePercent[i] = 100;
-            completedCount += 1;
-            updateParallelProgress(result.mode);
+        const workerCount = Math.min(CLOUD_CONCURRENCY, total);
+        await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
 
-            const thumb = await createChatThumbDataUrl(item.file);
-            const ext = item.file.name.split('.').pop()?.toLowerCase() || 'file';
-            const nextLocal = saveLocalSentItem({
-              id: result.transferId,
-              fileName: item.file.name,
-              fileExt: ext,
-              fileSize: item.file.size,
-              note: i === 0 ? finalNote : '',
-              taskTag: sentTag,
-              targetPc: sentTarget,
-              transferMode: result.mode,
-              fileUrl: result.fileUrl,
-              imageThumbDataUrl: thumb,
-              createdAtMs: Date.now() + i,
-            });
-            setLocalSentItems(nextLocal);
-            completedIds.add(item.id);
-          })
-        );
-
-        const firstFailure = results.find(
-          (r): r is PromiseRejectedResult => r.status === 'rejected'
-        );
-        if (firstFailure) {
-          throw firstFailure.reason instanceof Error
-            ? firstFailure.reason
-            : new Error(String(firstFailure.reason || 'Could not send file.'));
+        if (firstError !== null) {
+          throw firstError instanceof Error
+            ? firstError
+            : new Error(String(firstError || 'Could not send file.'));
         }
       } else {
+        let lastObservedMode: TransferMode | null = wifiChannelOpen ? 'wifi' : null;
         for (let i = 0; i < queue.length; i++) {
           const item = queue[i];
-          setBatchProgress({ currentIndex: i + 1, total, fileProgress: null });
+          const currentMode: TransferMode | null = preconnectorRef.current?.hasOpenChannel()
+            ? 'wifi'
+            : lastObservedMode;
+          setBatchProgress({
+            currentIndex: i + 1,
+            total,
+            completedCount: i,
+            fileProgress: currentMode
+              ? {
+                  mode: currentMode,
+                  stage: 'transferring',
+                  completedChunks: 0,
+                  totalChunks: 1,
+                  percent: 0,
+                }
+              : null,
+          });
 
           const result = await sendFileTransfer(
             {
@@ -753,52 +954,57 @@ export function MobileMessengerView({
               senderAvatar: profile.avatar,
               targetPc: sentTarget,
               taskTag: sentTag,
-              note: finalNote,
+              note: i === 0 ? finalNote : '',
               voiceNote: null,
               knownPeers: matchingPeers,
               preconnector: preconnectorRef.current,
             },
-            (progress) => setBatchProgress({ currentIndex: i + 1, total, fileProgress: progress })
+            (progress) => {
+              lastObservedMode = progress.mode;
+              setBatchProgress({
+                currentIndex: i + 1,
+                total,
+                completedCount: i,
+                fileProgress: progress,
+              });
+            }
           );
 
-          const thumb = await createChatThumbDataUrl(item.file);
-          const ext = item.file.name.split('.').pop()?.toLowerCase() || 'file';
-          const nextLocal = saveLocalSentItem({
-            id: result.transferId,
-            fileName: item.file.name,
-            fileExt: ext,
-            fileSize: item.file.size,
-            note: i === 0 ? finalNote : '',
-            taskTag: sentTag,
-            targetPc: sentTarget,
-            transferMode: result.mode,
-            fileUrl: result.fileUrl,
-            imageThumbDataUrl: thumb,
-            createdAtMs: Date.now() + i,
+          lastObservedMode = result.mode;
+          finalizeSentItem(item, i, result);
+          setBatchProgress({
+            currentIndex: Math.min(total, i + 1),
+            total,
+            completedCount: i + 1,
+            fileProgress: {
+              mode: result.mode,
+              stage: 'transferring',
+              completedChunks: 1,
+              totalChunks: 1,
+              percent: 100,
+            },
           });
-          setLocalSentItems(nextLocal);
-          completedIds.add(item.id);
         }
       }
-
-      for (const item of queue) revokePreview(item);
-      setSelectedItems([]);
-      setNote('');
-      setUrgent(false);
     } catch (err) {
       const msg = getFriendlyErrorMessage(err);
+      const remainingFailed = queue.filter((item) => !completedIds.has(item.id));
+      setPendingOutgoing((prev) => prev.filter((p) => !queueIdSet.has(p.tempId)));
+      if (remainingFailed.length > 0) {
+        setSelectedItems((prev) => [...remainingFailed, ...prev]);
+      }
+      if (completedIds.size === 0 && rawNote) {
+        setNote(rawNote);
+      }
       if (completedIds.size > 0) {
-        setSelectedItems((prev) => {
-          for (const item of prev) {
-            if (completedIds.has(item.id)) revokePreview(item);
-          }
-          return prev.filter((item) => !completedIds.has(item.id));
-        });
         setErrorMsg(`Sent ${completedIds.size} of ${total} files. ${msg}`);
       } else {
         setErrorMsg(msg);
       }
     } finally {
+      if (wakeLock) {
+        void wakeLock.release().catch(() => {});
+      }
       setSubmitting(false);
       setBatchProgress(null);
     }
@@ -1485,59 +1691,76 @@ export function MobileMessengerView({
                         : 'bg-slate-900 text-white'
                     }`}
                   >
-                    {/* Image thumbnail preview with quick Copy Image button */}
+                    {/* Image thumbnail preview with quick Copy Image button or subtle sending spinner */}
                     {entry.imageThumbDataUrl && (
                       <div className="relative">
                         <button
                           type="button"
-                          onClick={() =>
+                          disabled={entry.isSending}
+                          onClick={() => {
+                            if (entry.isSending) return;
                             setImageViewer({
                               name: entry.fileName,
                               url: entry.imageThumbDataUrl!,
-                            })
-                          }
-                          className="block w-full overflow-hidden rounded-xl bg-slate-800 cursor-pointer"
+                            });
+                          }}
+                          className={`block w-full overflow-hidden rounded-xl bg-slate-800 ${
+                            entry.isSending ? 'cursor-default' : 'cursor-pointer'
+                          }`}
                         >
                           <img
                             src={entry.imageThumbDataUrl}
                             alt={entry.fileName}
                             referrerPolicy="no-referrer"
-                            className="w-full max-h-[210px] object-cover"
+                            className={`w-full max-h-[210px] object-cover transition-opacity duration-150 ${
+                              entry.isSending ? 'opacity-80' : 'opacity-100'
+                            }`}
                           />
                         </button>
-                        <button
-                          type="button"
-                          disabled={copyingImageId === entry.id}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleCopyDataImage(
-                              entry.id,
-                              entry.imageThumbDataUrl!,
-                              entry.fileUrl
-                            );
-                          }}
-                          aria-label="Copy image"
-                          title="Copy image"
-                          className={`absolute top-2 right-2 h-8 px-2.5 rounded-full backdrop-blur-xs text-[11px] font-semibold inline-flex items-center gap-1 shadow-sm transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-60 ${
-                            copiedImageId === entry.id
-                              ? 'bg-emerald-600 text-white'
-                              : 'bg-slate-950/65 hover:bg-slate-950/85 text-white'
-                          }`}
-                        >
-                          {copyingImageId === entry.id ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : copiedImageId === entry.id ? (
-                            <>
-                              <Check className="w-3.5 h-3.5" />
-                              <span>Copied</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="w-3.5 h-3.5" />
-                              <span>Copy</span>
-                            </>
-                          )}
-                        </button>
+                        {entry.isSending ? (
+                          <div
+                            aria-label="Sending photo"
+                            className="absolute inset-0 rounded-xl bg-slate-950/30 flex items-center justify-center pointer-events-none"
+                          >
+                            <div className="w-10 h-10 rounded-full bg-slate-950/70 backdrop-blur-xs flex items-center justify-center shadow-sm">
+                              <Loader2 className="w-5 h-5 animate-spin text-white" />
+                            </div>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={copyingImageId === entry.id}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleCopyDataImage(
+                                entry.id,
+                                entry.imageThumbDataUrl!,
+                                entry.fileUrl
+                              );
+                            }}
+                            aria-label="Copy image"
+                            title="Copy image"
+                            className={`absolute top-2 right-2 h-8 px-2.5 rounded-full backdrop-blur-xs text-[11px] font-semibold inline-flex items-center gap-1 shadow-sm transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-60 ${
+                              copiedImageId === entry.id
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-slate-950/65 hover:bg-slate-950/85 text-white'
+                            }`}
+                          >
+                            {copyingImageId === entry.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : copiedImageId === entry.id ? (
+                              <>
+                                <Check className="w-3.5 h-3.5" />
+                                <span>Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3.5 h-3.5" />
+                                <span>Copy</span>
+                              </>
+                            )}
+                          </button>
+                        )}
                       </div>
                     )}
 
@@ -1555,36 +1778,45 @@ export function MobileMessengerView({
                             </p>
                           )}
                         </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleCopyFileLink(
-                              entry.id,
-                              entry.fileUrl,
-                              entry.note,
-                              entry.fileName
-                            )
-                          }
-                          aria-label="Copy file link"
-                          title={entry.fileUrl ? 'Copy file link' : 'Copy filename'}
-                          className={`h-7 px-2 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 transition-all duration-150 active:scale-95 cursor-pointer ${
-                            copiedImageId === entry.id
-                              ? 'bg-emerald-600 text-white'
-                              : 'bg-white/15 hover:bg-white/25 text-white'
-                          }`}
-                        >
-                          {copiedImageId === entry.id ? (
-                            <>
-                              <Check className="w-3.5 h-3.5" />
-                              <span>Copied</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="w-3.5 h-3.5" />
-                              <span>Copy</span>
-                            </>
-                          )}
-                        </button>
+                        {entry.isSending ? (
+                          <div
+                            aria-label="Sending file"
+                            className="w-7 h-7 rounded-lg bg-white/10 flex items-center justify-center shrink-0"
+                          >
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-orange-300" />
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleCopyFileLink(
+                                entry.id,
+                                entry.fileUrl,
+                                entry.note,
+                                entry.fileName
+                              )
+                            }
+                            aria-label="Copy file link"
+                            title={entry.fileUrl ? 'Copy file link' : 'Copy filename'}
+                            className={`h-7 px-2 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 transition-all duration-150 active:scale-95 cursor-pointer ${
+                              copiedImageId === entry.id
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-white/15 hover:bg-white/25 text-white'
+                            }`}
+                          >
+                            {copiedImageId === entry.id ? (
+                              <>
+                                <Check className="w-3.5 h-3.5" />
+                                <span>Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3.5 h-3.5" />
+                                <span>Copy</span>
+                              </>
+                            )}
+                          </button>
+                        )}
                       </div>
                     )}
 
@@ -1634,27 +1866,36 @@ export function MobileMessengerView({
                       </div>
 
                       <div className="inline-flex items-center gap-1.5 shrink-0 font-mono tabular-nums">
-                        <span>{time.clock}</span>
-                        {isDone ? (
-                          <CheckCheck
-                            aria-label="Done"
-                            className="w-3.5 h-3.5 text-emerald-400 shrink-0"
-                          />
+                        {entry.isSending ? (
+                          <span className="inline-flex items-center gap-1 text-orange-300 font-sans font-medium">
+                            <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                            <span>Sending</span>
+                          </span>
                         ) : (
-                          <Check
-                            aria-label="Pending"
-                            className="w-3.5 h-3.5 text-slate-400 shrink-0"
-                          />
+                          <>
+                            <span>{time.clock}</span>
+                            {isDone ? (
+                              <CheckCheck
+                                aria-label="Done"
+                                className="w-3.5 h-3.5 text-emerald-400 shrink-0"
+                              />
+                            ) : (
+                              <Check
+                                aria-label="Pending"
+                                className="w-3.5 h-3.5 text-slate-400 shrink-0"
+                              />
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setDeleteDialog({ mode: 'message', entry })}
+                              aria-label="Delete message"
+                              title="Delete message"
+                              className="w-6 h-6 -mr-1 rounded-md text-slate-400 hover:text-red-400 hover:bg-white/10 flex items-center justify-center opacity-75 md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => setDeleteDialog({ mode: 'message', entry })}
-                          aria-label="Delete message"
-                          title="Delete message"
-                          className="w-6 h-6 -mr-1 rounded-md text-slate-400 hover:text-red-400 hover:bg-white/10 flex items-center justify-center opacity-75 md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
                       </div>
                     </div>
                   </div>
@@ -1683,27 +1924,51 @@ export function MobileMessengerView({
 
       {/* 3. Bottom WhatsApp-style Composer (pinned above phone nav bar with safe-area padding) */}
       <div className="shrink-0 bg-white border-t border-slate-200 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-        {/* Upload Progress Bar */}
+        {/* Prominent Batch / Upload Progress Bar */}
         {submitting && batchProgress && (
-          <div className="px-3 pt-2 pb-1 space-y-1" aria-live="polite">
-            <div className="flex items-center justify-between text-[11px] text-slate-600 font-mono tabular-nums">
-              <span className="font-sans font-medium truncate">
-                {batchProgress.fileProgress?.mode === 'wifi'
-                  ? batchProgress.total > 1
-                    ? `Sending ${batchProgress.currentIndex} of ${batchProgress.total} · Direct Wi-Fi`
-                    : 'Direct Wi-Fi'
-                  : batchProgress.parallel && batchProgress.total > 1
-                    ? `Uploading ${batchProgress.total} files (${batchProgress.completedCount ?? 0}/${batchProgress.total}) · Cloud`
+          <div
+            className="px-3 md:px-5 pt-2.5 pb-1.5 bg-orange-50/75 border-b border-orange-100 space-y-1.5"
+            aria-live="polite"
+          >
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-orange-600 shrink-0" />
+                <span className="font-semibold text-slate-900 truncate">
+                  {batchProgress.connectingWifi
+                    ? 'Connecting Direct Wi-Fi...'
                     : batchProgress.total > 1
-                      ? `Sending ${batchProgress.currentIndex} of ${batchProgress.total} · Cloud`
-                      : 'Uploading via Cloud...'}
-              </span>
-              <span>{overallPercent}%</span>
+                      ? `Sending ${Math.min(
+                          batchProgress.total,
+                          (batchProgress.completedCount ?? 0) +
+                            ((batchProgress.completedCount ?? 0) < batchProgress.total ? 1 : 0)
+                        )} of ${batchProgress.total} · Keep app open`
+                      : batchProgress.fileProgress?.mode === 'wifi'
+                        ? 'Sending via Direct Wi-Fi...'
+                        : batchProgress.fileProgress?.mode === 'cloud'
+                          ? 'Sending via Cloud...'
+                          : 'Sending...'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0 font-mono tabular-nums text-[11px]">
+                {batchProgress.fileProgress?.mode === 'wifi' && (
+                  <span className="inline-flex items-center gap-1 font-sans font-semibold text-emerald-700">
+                    <Wifi className="w-3 h-3 shrink-0" />
+                    <span>Direct Wi-Fi</span>
+                  </span>
+                )}
+                {batchProgress.fileProgress?.mode === 'cloud' && (
+                  <span className="inline-flex items-center gap-1 font-sans font-semibold text-sky-700">
+                    <Cloud className="w-3 h-3 shrink-0" />
+                    <span>Cloud</span>
+                  </span>
+                )}
+                <span className="font-bold text-slate-800">{overallPercent}%</span>
+              </div>
             </div>
             <progress
               value={overallPercent}
               max={100}
-              className="w-full h-1 rounded-full overflow-hidden accent-orange-600"
+              className="w-full h-2 rounded-full overflow-hidden accent-orange-500 [&::-webkit-progress-bar]:bg-orange-100 [&::-webkit-progress-value]:bg-orange-500 [&::-moz-progress-bar]:bg-orange-500"
             />
           </div>
         )}

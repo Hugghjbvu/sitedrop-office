@@ -1,7 +1,7 @@
 import type { LocalSentItem } from '../types';
 
 const STORAGE_KEY = 'sitedrop_mobile_sent_v1';
-const MAX_STORED_ITEMS = 35;
+const MAX_STORED_ITEMS = 65;
 
 export function loadLocalSentItems(): LocalSentItem[] {
   try {
@@ -22,6 +22,25 @@ export function saveLocalSentItem(item: LocalSentItem): LocalSentItem[] {
   const existing = loadLocalSentItems().filter((x) => x.id !== item.id);
   const next = [...existing, item].slice(-MAX_STORED_ITEMS);
   persistItems(next);
+  return next;
+}
+
+export function updateLocalSentItemThumb(
+  id: string,
+  imageThumbDataUrl: string
+): LocalSentItem[] {
+  const existing = loadLocalSentItems();
+  let changed = false;
+  const next = existing.map((entry) => {
+    if (entry.id === id) {
+      changed = true;
+      return { ...entry, imageThumbDataUrl };
+    }
+    return entry;
+  });
+  if (changed) {
+    persistItems(next);
+  }
   return next;
 }
 

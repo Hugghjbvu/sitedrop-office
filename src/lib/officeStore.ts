@@ -67,7 +67,10 @@ import {
   type OnlineOfficePeer,
 } from './webrtcP2P';
 
-export async function ensureSharedOffice(): Promise<Office> {
+let cachedSharedOffice: Office | null = null;
+let ensureSharedOfficePromise: Promise<Office> | null = null;
+
+async function fetchOrCreateSharedOffice(): Promise<Office> {
   const officePath = `offices/${SHARED_OFFICE_ID}`;
   const officeRef = doc(db, 'offices', SHARED_OFFICE_ID);
 
@@ -120,6 +123,23 @@ export async function ensureSharedOffice(): Promise<Office> {
   };
 }
 
+export async function ensureSharedOffice(): Promise<Office> {
+  if (cachedSharedOffice) {
+    return cachedSharedOffice;
+  }
+  if (!ensureSharedOfficePromise) {
+    ensureSharedOfficePromise = fetchOrCreateSharedOffice()
+      .then((office) => {
+        cachedSharedOffice = office;
+        return office;
+      })
+      .finally(() => {
+        ensureSharedOfficePromise = null;
+      });
+  }
+  return ensureSharedOfficePromise;
+}
+
 export async function renameOffice(name: string): Promise<string> {
   const cleanName = sanitizeOfficeName(name);
   const path = `offices/${SHARED_OFFICE_ID}`;
@@ -128,6 +148,9 @@ export async function renameOffice(name: string): Promise<string> {
       name: cleanName,
       updatedAt: serverTimestamp(),
     });
+    if (cachedSharedOffice) {
+      cachedSharedOffice = { ...cachedSharedOffice, name: cleanName };
+    }
     return cleanName;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);

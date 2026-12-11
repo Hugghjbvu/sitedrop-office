@@ -51,8 +51,8 @@ export const PRESENCE_STALE_MS = 45_000; // Online if heartbeat observed within 
 export const WEBRTC_CONNECT_TIMEOUT_MS = 10_000; // 10-second handshake timeout
 
 const DC_CHUNK_BYTES = 64 * 1024; // 64 KiB binary slices (100% original uncompressed bytes)
-const DC_HIGH_WATERMARK = 1024 * 1024; // 1 MiB
-const DC_LOW_WATERMARK = 256 * 1024; // 256 KiB
+const DC_HIGH_WATERMARK = 2 * 1024 * 1024; // 2 MiB max buffer for full LAN Wi-Fi throughput
+const DC_LOW_WATERMARK = 512 * 1024; // 512 KiB bufferedAmountLowThreshold flow control
 const DC_KEEPALIVE_MS = 15_000; // Keep pre-connected channel alive & detect drops
 const DC_RECEIVER_IDLE_MS = 65_000; // Reap dead receiver channels after 65s with no ping/data
 const PC_SESSION_STORAGE_KEY = 'sitedrop_pc_session_id';
@@ -1092,6 +1092,7 @@ export class DirectWifiPreconnector {
   private destroyed = false;
   private reconnectTimer: number | null = null;
   private unsubscribeNetwork: (() => void) | null = null;
+  private openWaiters = new Set<() => void>();
   private onStatusChange: (status: WifiLinkStatus) => void;
 
   constructor(onStatusChange: (status: WifiLinkStatus) => void) {
@@ -1102,9 +1103,33 @@ export class DirectWifiPreconnector {
     this.unsubscribeNetwork = subscribeNetworkChanges(this.handleNetworkEvent);
   }
 
+  private notifyChannelOpened() {
+    if (this.openWaiters.size === 0) return;
+    const waiters = Array.from(this.openWaiters);
+    this.openWaiters.clear();
+    for (const notify of waiters) {
+      notify();
+    }
+  }
+
+  private isLinkHealthyOpen(link: ManagedPeerLink | undefined): boolean {
+    if (!link || link.state !== 'open' || link.channel?.readyState !== 'open') {
+      return false;
+    }
+    const connState = link.pc?.connectionState;
+    if (connState === 'failed' || connState === 'closed' || connState === 'disconnected') {
+      return false;
+    }
+    const iceState = link.pc?.iceConnectionState;
+    if (iceState === 'failed' || iceState === 'closed' || iceState === 'disconnected') {
+      return false;
+    }
+    return true;
+  }
+
   private handleNetworkEvent = (
     kind: DetectedNetworkKind,
-    _reason: 'connection' | 'online' | 'offline' | 'visible'
+    reason: 'connection' | 'online' | 'offline' | 'visible'
   ) => {
     if (this.destroyed) return;
     const shouldBlock = kind === 'cellular' || kind === 'offline';
@@ -1129,6 +1154,26 @@ export class DirectWifiPreconnector {
       if (this.status !== restored) {
         this.status = restored;
         this.onStatusChange(restored);
+      }
+    }
+
+    // Returning from mobile Gallery picker / background on Wi-Fi: probe existing DataChannels
+    // immediately so any channel suspended by the OS is torn down and reconnected right away.
+    if (reason === 'visible') {
+      for (const [sessionId, link] of Array.from(this.links.entries())) {
+        if (link.state === 'open') {
+          if (!this.isLinkHealthyOpen(link)) {
+            link.close();
+            this.links.delete(sessionId);
+            continue;
+          }
+          try {
+            link.channel?.send(JSON.stringify({ type: 'ping' }));
+          } catch {
+            link.close();
+            this.links.delete(sessionId);
+          }
+        }
       }
     }
 
@@ -1158,7 +1203,7 @@ export class DirectWifiPreconnector {
     if (this.networkBlocked) return false;
     for (const peer of this.currentTargetPeers) {
       const link = this.links.get(peer.sessionId);
-      if (link && link.state === 'open' && link.channel?.readyState === 'open') {
+      if (this.isLinkHealthyOpen(link)) {
         return true;
       }
     }
@@ -1174,6 +1219,76 @@ export class DirectWifiPreconnector {
       }
     }
     return false;
+  }
+
+  /**
+   * Waits up to `timeoutMs` for a Direct Wi-Fi DataChannel to open:
+   * - Already open -> resolves `true` immediately (0ms).
+   * - Cellular SIM / offline or no online target peers -> resolves `false` immediately (0ms).
+   * - Otherwise triggers a fresh connection attempt if not already connecting and resolves `true`
+   *   the instant a channel opens, or `false` if all attempts fail or `timeoutMs` expires.
+   */
+  async waitForOpenChannel(timeoutMs = 2_500): Promise<boolean> {
+    if (this.destroyed) return false;
+    if (this.hasOpenChannel()) return true;
+
+    if (this.networkBlocked || isDirectWifiBlockedByNetwork()) {
+      return false;
+    }
+    if (this.currentTargetPeers.length === 0 || typeof RTCPeerConnection === 'undefined') {
+      return false;
+    }
+
+    // Trigger immediate reconnect for any closed/failed/missing target peers
+    this.retryDisconnected();
+    if (this.hasOpenChannel()) return true;
+
+    const connectingLinks = this.currentTargetPeers
+      .map((peer) => this.links.get(peer.sessionId))
+      .filter((link): link is ManagedPeerLink => Boolean(link && link.state === 'connecting'));
+
+    if (connectingLinks.length === 0) {
+      return this.hasOpenChannel();
+    }
+
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      let timerId: number | null = null;
+
+      const finish = (opened: boolean) => {
+        if (settled) return;
+        settled = true;
+        this.openWaiters.delete(onChannelOpened);
+        if (timerId !== null) {
+          window.clearTimeout(timerId);
+          timerId = null;
+        }
+        resolve(opened);
+      };
+
+      const onChannelOpened = () => {
+        if (this.hasOpenChannel()) {
+          finish(true);
+        }
+      };
+
+      this.openWaiters.add(onChannelOpened);
+
+      // Re-check in case a channel opened synchronously before listener registration
+      if (this.hasOpenChannel()) {
+        finish(true);
+        return;
+      }
+
+      timerId = window.setTimeout(() => {
+        finish(this.hasOpenChannel());
+      }, timeoutMs);
+
+      // If all connecting handshakes finish early (either succeeded or all failed), settle immediately
+      void Promise.all(connectingLinks.map((link) => link.connectPromise)).then(() => {
+        finish(this.hasOpenChannel());
+      });
+    });
   }
 
   private emitStatus() {
@@ -1267,14 +1382,21 @@ export class DirectWifiPreconnector {
    * and re-attempts background pre-connection to online target PCs.
    */
   retryDisconnected() {
-    if (this.destroyed || this.networkBlocked || !this.presenceLoaded) return;
+    if (this.destroyed || this.networkBlocked) return;
+    if (!this.presenceLoaded && this.currentTargetPeers.length === 0) return;
+
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+
     for (const [sessionId, link] of Array.from(this.links.entries())) {
-      if (link.state === 'failed' || (link.state === 'open' && link.channel?.readyState !== 'open')) {
+      if (link.state === 'failed' || (link.state === 'open' && !this.isLinkHealthyOpen(link))) {
         link.close();
         this.links.delete(sessionId);
       }
     }
-    this.syncTargetPeers(this.currentTargetPeers, this.presenceLoaded);
+    this.syncTargetPeers(this.currentTargetPeers, this.presenceLoaded || this.currentTargetPeers.length > 0);
   }
 
   private scheduleReconnect(peer: OnlineOfficePeer) {
@@ -1565,6 +1687,7 @@ export class DirectWifiPreconnector {
           }
         }, DC_KEEPALIVE_MS);
 
+        this.notifyChannelOpened();
         this.emitStatus();
         return true;
       } catch {
@@ -1660,6 +1783,7 @@ export class DirectWifiPreconnector {
   destroy() {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.notifyChannelOpened();
     if (this.unsubscribeNetwork) {
       this.unsubscribeNetwork();
       this.unsubscribeNetwork = null;
