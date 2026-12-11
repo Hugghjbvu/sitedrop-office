@@ -4,10 +4,18 @@ import {
   signOut,
   type User,
 } from 'firebase/auth';
+import { enableNetwork } from 'firebase/firestore';
 import { BLUEPRINT_LIMITS, type OfficePcName } from '../types';
-import { auth } from './firebase';
+import { auth, db } from './firebase';
 
 const OFFICE_PC_IDENTITY_KEY = 'sitedrop_office_pc_identity_v1';
+const OFFICE_SESSION_CACHE_KEY = 'sitedrop_office_session_verified_v1';
+
+interface CachedOfficeSession {
+  verified: boolean;
+  email?: string;
+  verifiedAt?: number;
+}
 
 export function formatOfficeAuthError(err: unknown): string {
   const code =
@@ -35,22 +43,84 @@ export function formatOfficeAuthError(err: unknown): string {
   }
 }
 
+export function markOfficeSessionVerified(email?: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const payload: CachedOfficeSession = {
+      verified: true,
+      email: typeof email === 'string' ? email.trim() : '',
+      verifiedAt: Date.now(),
+    };
+    localStorage.setItem(OFFICE_SESSION_CACHE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function clearCachedOfficeSession(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem(OFFICE_SESSION_CACHE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function hasCachedOfficeSession(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const raw = localStorage.getItem(OFFICE_SESSION_CACHE_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as Partial<CachedOfficeSession> | null;
+    if (!parsed || parsed.verified !== true) return false;
+    return Boolean(loadSavedOfficePcIdentity());
+  } catch {
+    return false;
+  }
+}
+
 export async function signInOfficeWithEmail(
   email: string,
   password: string
 ): Promise<User> {
   const credential = await signInWithEmailAndPassword(auth, email.trim(), password);
+  markOfficeSessionVerified(credential.user.email);
   return credential.user;
 }
 
 export async function signOutOffice(): Promise<void> {
-  await signOut(auth);
+  clearCachedOfficeSession();
+  try {
+    await signOut(auth);
+  } catch {
+    // Offline sign-out still clears local verified session cleanly
+  }
 }
 
 export function subscribeOfficeAuth(
   onChange: (user: User | null) => void
 ): () => void {
   return onAuthStateChanged(auth, onChange);
+}
+
+/**
+ * Silently reconnects Firebase Auth & Firestore in the background when internet returns.
+ */
+export async function reconnectFirebaseInBackground(): Promise<void> {
+  try {
+    await enableNetwork(db);
+  } catch {
+    // Ignore if already enabled or still offline
+  }
+  try {
+    if (auth.currentUser) {
+      await auth.currentUser.reload();
+    } else if (typeof auth.authStateReady === 'function') {
+      await auth.authStateReady();
+    }
+  } catch {
+    // Ignore transient offline auth reload error
+  }
 }
 
 export function isOfficePcName(raw: unknown): raw is OfficePcName {

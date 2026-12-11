@@ -351,7 +351,10 @@ export function resolveLanEndpointForPc(
 export function resolveMatchingLanPcs(
   targetPc: TargetPc,
   officePcs: readonly OfficePc[],
-  options?: { skipCache?: boolean }
+  options?: {
+    skipCache?: boolean;
+    discoveredOverride?: readonly DiscoveredLanPc[];
+  }
 ): DiscoveredLanPc[] {
   if (!isAndroidNativeApp()) return [];
   const cleanTarget = typeof targetPc === 'string' ? targetPc.trim() : '';

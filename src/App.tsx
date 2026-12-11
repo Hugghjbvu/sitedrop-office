@@ -42,8 +42,11 @@ import {
 import type { User } from 'firebase/auth';
 import {
   clearOfficePcIdentity,
+  hasCachedOfficeSession,
   isOfficeHashRoute,
   loadSavedOfficePcIdentity,
+  markOfficeSessionVerified,
+  reconnectFirebaseInBackground,
   saveOfficePcIdentity,
   signOutOffice,
   subscribeOfficeAuth,
@@ -52,6 +55,7 @@ import {
   addOfficePc,
   deleteOfficePc,
   FALLBACK_OFFICE_PCS,
+  loadCachedOfficePcs,
   renameOfficePc,
   seedDefaultOfficePcsIfEmpty,
   subscribeOfficePcs,
@@ -165,7 +169,7 @@ function matchesOfficePc(transfer: FileTransfer, myPc: OfficePcName): boolean {
 // =============================================================================
 function StaffPublicApp() {
   const [officeReturns, setOfficeReturns] = useState<OfficeReturn[]>([]);
-  const [officePcs, setOfficePcs] = useState<OfficePc[]>([]);
+  const [officePcs, setOfficePcs] = useState<OfficePc[]>(() => loadCachedOfficePcs());
   const [mobileSenderRole, setMobileSenderRole] = useState<SenderRole>(() => {
     if (typeof window === 'undefined') return 'Office Staff';
     try {
@@ -182,7 +186,11 @@ function StaffPublicApp() {
   }, []);
 
   useEffect(() => {
-    return subscribeOfficePcs(setOfficePcs);
+    return subscribeOfficePcs((pcs) => {
+      if (pcs.length > 0) {
+        setOfficePcs(pcs);
+      }
+    });
   }, []);
 
   const officePcNames = useMemo(
@@ -218,6 +226,7 @@ interface OfficeDeskWorkspaceProps {
   myPc: OfficePcName;
   officePcs: OfficePc[];
   officePcsLoaded: boolean;
+  isFirebaseAuthed: boolean;
   onSelectMyPc: (pc: OfficePcName) => void;
   onAddPc: (name: string) => Promise<OfficePc>;
   onRenamePc: (pc: OfficePc, nextName: string) => Promise<string>;
@@ -229,6 +238,7 @@ function OfficeDeskWorkspace({
   myPc,
   officePcs,
   officePcsLoaded,
+  isFirebaseAuthed,
   onSelectMyPc,
   onAddPc,
   onRenamePc,
@@ -242,7 +252,12 @@ function OfficeDeskWorkspace({
   const [localHistoryTransfers, setLocalHistoryTransfers] = useState<FileTransfer[]>(() =>
     typeof window === 'undefined' ? [] : loadPcHistoryTransfers()
   );
-  const [transfersLoading, setTransfersLoading] = useState(true);
+  const [transfersLoading, setTransfersLoading] = useState<boolean>(
+    () =>
+      isFirebaseAuthed &&
+      (typeof navigator === 'undefined' || navigator.onLine !== false) &&
+      (typeof window === 'undefined' || loadPcHistoryTransfers().length === 0)
+  );
   const [listenerError, setListenerError] = useState<Error | null>(null);
 
   const [officeReturns, setOfficeReturns] = useState<OfficeReturn[]>([]);
@@ -381,7 +396,7 @@ function OfficeDeskWorkspace({
   // Publish this Office PC's local LAN IP(s) and port to its office_pcs Firestore doc
   // so Android Staff devices can reach Fast LAN even on routers that block UDP broadcast.
   useEffect(() => {
-    if (!activePcDocId) return;
+    if (!isFirebaseAuthed || !activePcDocId) return;
     if (typeof window === 'undefined') return;
     const desktopBridge = window.siteDropDesktop;
     if (!desktopBridge || typeof desktopBridge.getLanInfo !== 'function') return;
@@ -421,7 +436,7 @@ function OfficeDeskWorkspace({
       window.clearInterval(intervalId);
       window.removeEventListener('online', handleOnline);
     };
-  }, [activePcDocId, myPc]);
+  }, [isFirebaseAuthed, activePcDocId, myPc]);
 
   // Subscribe to Fast LAN files received directly by the Windows Desktop App (Electron HTTP receiver)
   useEffect(() => {
@@ -938,12 +953,13 @@ function OfficeDeskWorkspace({
     }
   }, [recordSavedTransferPath]);
 
-  // Ensure the shared office document exists
+  // Ensure the shared office document exists (only when Firebase Auth is live)
   useEffect(() => {
+    if (!isFirebaseAuthed) return;
     void ensureSharedOffice().catch(() => {
-      // Handled by listener error boundary if Firestore is unreachable
+      // Offline or transient failure — will sync when online
     });
-  }, []);
+  }, [isFirebaseAuthed]);
 
   // Load locally saved Direct Wi-Fi Staff files & PC-to-PC files from IndexedDB
   useEffect(() => {
@@ -961,6 +977,7 @@ function OfficeDeskWorkspace({
 
   // Subscribe to PC -> Mobile returns, live online Office PCs, and Staff profile photos
   useEffect(() => {
+    if (!isFirebaseAuthed) return;
     const unsubReturns = subscribeOfficeReturns((items) => {
       officeReturnsCountRef.current = items.length;
       const pending = pendingDeletedReturnIdsRef.current;
@@ -975,10 +992,11 @@ function OfficeDeskWorkspace({
       unsubPeers();
       unsubStaffProfiles();
     };
-  }, []);
+  }, [isFirebaseAuthed]);
 
   // Publish live online presence heartbeat every 15s & listen for Direct Wi-Fi P2P transfers (Staff + PC-to-PC)
   useEffect(() => {
+    if (!isFirebaseAuthed) return;
     const presence = startOfficePresenceHeartbeat(mySessionId, myPc, ensureSharedOffice);
     presenceControllerRef.current = presence;
 
@@ -1032,11 +1050,19 @@ function OfficeDeskWorkspace({
     };
     // myPc updates are pushed via presenceControllerRef without restarting WebRTC receiver
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mySessionId, processTransferSaveAndRelay, processPcMessageSaveAndRelay]);
+  }, [isFirebaseAuthed, mySessionId, processTransferSaveAndRelay, processPcMessageSaveAndRelay]);
 
   // Subscribe to Staff -> Office PC Cloud transfers
   useEffect(() => {
-    setTransfersLoading(true);
+    if (!isFirebaseAuthed) {
+      setTransfersLoading(false);
+      return;
+    }
+
+    const offlineFallbackTimer = window.setTimeout(() => {
+      setTransfersLoading(false);
+    }, 2_000);
+
     const subscriptionStartedAtMs = Date.now();
     const transfersPath = `offices/${SHARED_OFFICE_ID}/transfers`;
     const transfersQuery = query(
@@ -1048,6 +1074,7 @@ function OfficeDeskWorkspace({
     const unsubscribe = onSnapshot(
       transfersQuery,
       (snapshot) => {
+        window.clearTimeout(offlineFallbackTimer);
         const list: FileTransfer[] = snapshot.docs.map((docSnap) => {
           const data = docSnap.data();
           return {
@@ -1130,6 +1157,21 @@ function OfficeDeskWorkspace({
         setTransfersLoading(false);
       },
       (error) => {
+        window.clearTimeout(offlineFallbackTimer);
+        setTransfersLoading(false);
+        const errCode =
+          typeof error === 'object' && error !== null && 'code' in error
+            ? String((error as { code?: unknown }).code || '').toLowerCase()
+            : '';
+        // Never crash the Office Dashboard into ErrorBoundary while offline — keep Fast LAN + local history running
+        if (
+          (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+          errCode === 'unavailable' ||
+          errCode === 'failed-precondition'
+        ) {
+          console.warn('[SiteDrop Offline] Firestore transfers listener unavailable:', error);
+          return;
+        }
         try {
           handleFirestoreError(error, OperationType.LIST, transfersPath);
         } catch (wrapped) {
@@ -1138,11 +1180,15 @@ function OfficeDeskWorkspace({
       }
     );
 
-    return unsubscribe;
-  }, []);
+    return () => {
+      window.clearTimeout(offlineFallbackTimer);
+      unsubscribe();
+    };
+  }, [isFirebaseAuthed]);
 
   // Subscribe to private PC-to-PC Cloud messages for this PC identity
   useEffect(() => {
+    if (!isFirebaseAuthed) return;
     return subscribePcDirectMessages(
       myPc,
       (messages) => {
@@ -1178,7 +1224,7 @@ function OfficeDeskWorkspace({
         void processPcMessageSaveAndRelay(addedIncoming);
       }
     );
-  }, [myPc, processPcMessageSaveAndRelay]);
+  }, [isFirebaseAuthed, myPc, processPcMessageSaveAndRelay]);
 
   // Merge PC localStorage chat history, live Cloud relay queue, and live Direct Wi-Fi/Fast LAN transfers
   const transfers = useMemo(() => {
@@ -1628,33 +1674,52 @@ function OfficeDeskWorkspace({
   );
 }
 
-function OfficeAuthenticatedApp() {
+interface OfficeAuthenticatedAppProps {
+  isFirebaseAuthed: boolean;
+  onSignedOut?: () => void;
+}
+
+function OfficeAuthenticatedApp({
+  isFirebaseAuthed,
+  onSignedOut,
+}: OfficeAuthenticatedAppProps) {
   const [myPc, setMyPc] = useState<OfficePcName | null>(() => loadSavedOfficePcIdentity());
-  const [officePcs, setOfficePcs] = useState<OfficePc[]>([]);
+  const [officePcs, setOfficePcs] = useState<OfficePc[]>(() => loadCachedOfficePcs());
   const [officePcsLoaded, setOfficePcsLoaded] = useState(false);
 
   useEffect(() => {
+    if (!isFirebaseAuthed) return;
     const unsub = subscribeOfficePcs((pcs) => {
-      setOfficePcs(pcs);
+      if (pcs.length > 0) {
+        setOfficePcs(pcs);
+      }
       setOfficePcsLoaded(true);
     });
     void seedDefaultOfficePcsIfEmpty();
     return unsub;
-  }, []);
+  }, [isFirebaseAuthed]);
 
   const effectiveOfficePcs = useMemo(
-    () => (officePcsLoaded && officePcs.length > 0 ? officePcs : [...FALLBACK_OFFICE_PCS]),
-    [officePcs, officePcsLoaded]
+    () => (officePcs.length > 0 ? officePcs : [...FALLBACK_OFFICE_PCS]),
+    [officePcs]
   );
 
   const handleSignOut = useCallback(() => {
-    void signOutOffice();
-  }, []);
+    void signOutOffice().finally(() => {
+      onSignedOut?.();
+    });
+  }, [onSignedOut]);
 
-  const handleSelectPc = useCallback((pc: OfficePcName) => {
-    const saved = saveOfficePcIdentity(pc);
-    setMyPc(saved);
-  }, []);
+  const handleSelectPc = useCallback(
+    (pc: OfficePcName) => {
+      const saved = saveOfficePcIdentity(pc);
+      if (isFirebaseAuthed) {
+        markOfficeSessionVerified();
+      }
+      setMyPc(saved);
+    },
+    [isFirebaseAuthed]
+  );
 
   const handleAddPc = useCallback(
     async (name: string): Promise<OfficePc> => {
@@ -1708,6 +1773,7 @@ function OfficeAuthenticatedApp() {
       myPc={myPc}
       officePcs={effectiveOfficePcs}
       officePcsLoaded={officePcsLoaded && officePcs.length > 0}
+      isFirebaseAuthed={isFirebaseAuthed}
       onSelectMyPc={handleSelectPc}
       onAddPc={handleAddPc}
       onRenamePc={handleRenamePc}
@@ -1719,14 +1785,67 @@ function OfficeAuthenticatedApp() {
 
 function SiteDropRouter() {
   const isOfficeRoute = useIsOfficeRoute();
-  const [authReady, setAuthReady] = useState(false);
+  const initialOfflineOffice =
+    typeof navigator !== 'undefined' &&
+    navigator.onLine === false &&
+    hasCachedOfficeSession();
+
+  const [authReady, setAuthReady] = useState<boolean>(initialOfflineOffice);
   const [officeUser, setOfficeUser] = useState<User | null>(null);
+  const [offlineSessionActive, setOfflineSessionActive] = useState<boolean>(initialOfflineOffice);
 
   useEffect(() => {
-    return subscribeOfficeAuth((user) => {
-      setOfficeUser(user);
+    let authSettled = false;
+
+    // If internet is down or Firebase Auth times out on an offline Wi-Fi router,
+    // unlock immediately: cached Office PCs open the dashboard directly, and Mobile opens Staff Chat.
+    const timeoutId = window.setTimeout(() => {
+      if (authSettled) return;
+      if (hasCachedOfficeSession()) {
+        setOfflineSessionActive(true);
+      }
+      setAuthReady(true);
+    }, 2_500);
+
+    const unsubscribe = subscribeOfficeAuth((user) => {
+      authSettled = true;
+      window.clearTimeout(timeoutId);
+
+      if (user) {
+        markOfficeSessionVerified(user.email);
+        setOfficeUser(user);
+        setOfflineSessionActive(false);
+        setAuthReady(true);
+        return;
+      }
+
+      // If browser is offline and a verified Office PC session is cached locally, keep the PC Dashboard open
+      if (
+        typeof navigator !== 'undefined' &&
+        navigator.onLine === false &&
+        hasCachedOfficeSession()
+      ) {
+        setOfficeUser(null);
+        setOfflineSessionActive(true);
+        setAuthReady(true);
+        return;
+      }
+
+      setOfficeUser(null);
+      setOfflineSessionActive(false);
       setAuthReady(true);
     });
+
+    const handleOnline = () => {
+      void reconnectFirebaseInBackground();
+    };
+    window.addEventListener('online', handleOnline);
+
+    return () => {
+      window.clearTimeout(timeoutId);
+      window.removeEventListener('online', handleOnline);
+      unsubscribe();
+    };
   }, []);
 
   // Fade out the frame-0 branded splash smoothly (300ms ease-out) once auth hydrates and the view paints
@@ -1758,9 +1877,17 @@ function SiteDropRouter() {
     return <div className="h-[100dvh] w-full bg-[#f8fafc]" />;
   }
 
-  // Signed-in Office PCs open directly into the Office Dashboard even on root "/" (installed PWA launch)
-  if (officeUser) {
-    return <OfficeAuthenticatedApp />;
+  // Signed-in Office PCs (or verified cached offline Office PCs) open directly into the Office Dashboard
+  if (officeUser || offlineSessionActive) {
+    return (
+      <OfficeAuthenticatedApp
+        isFirebaseAuthed={Boolean(officeUser)}
+        onSignedOut={() => {
+          setOfficeUser(null);
+          setOfflineSessionActive(false);
+        }}
+      />
+    );
   }
 
   if (isOfficeRoute) {

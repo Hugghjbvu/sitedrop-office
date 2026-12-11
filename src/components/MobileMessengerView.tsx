@@ -66,12 +66,16 @@ import {
   consumeSharedFiles,
   hasSharedQueryParam,
 } from '../lib/shareTarget';
+import { loadCachedOfficePcs } from '../lib/officePcsStore';
 import {
   TransferCanceledError,
   clearCachedLanPc,
+  discoverLanPcs,
+  extractNonLoopbackIpv4s,
   generateLanUploadId,
   isAndroidNativeApp,
   isTransferCanceledError,
+  normalizeLanPort,
   resolveMatchingLanPcs,
   uploadFileToLanPc,
   type DiscoveredLanPc,
@@ -106,6 +110,7 @@ import {
 import {
   BLUEPRINT_LIMITS,
   DEFAULT_OFFICE_PC_NAMES,
+  SHARED_OFFICE_ID,
   TASK_TAGS,
   type LocalSentItem,
   type OfficePc,
@@ -138,6 +143,19 @@ import { VoiceNotePlayer } from './VoiceNotePlayer';
 
 const TARGET_PC_STORAGE_KEY = 'sitedrop_target_pc';
 const FIRST_JOINED_AT_STORAGE_KEY = 'sitedrop_first_joined_at';
+const OFFLINE_NO_LAN_ERROR =
+  'Connect to Office Wi-Fi with the PC app open, or turn on internet.';
+
+function mapMobileSendError(err: unknown): string {
+  const friendly = getFriendlyErrorMessage(err);
+  if (
+    friendly === 'No internet connection. Check Wi-Fi or mobile data and try again.' ||
+    friendly === OFFLINE_NO_LAN_ERROR
+  ) {
+    return OFFLINE_NO_LAN_ERROR;
+  }
+  return friendly;
+}
 
 function getOrInitFirstJoinedAt(): number {
   if (typeof window === 'undefined') return Date.now();
@@ -268,13 +286,72 @@ export function MobileMessengerView({
   const [needsSetup, setNeedsSetup] = useState<boolean>(() => !hasCompletedProfileSetup());
   const [profileOpen, setProfileOpen] = useState(false);
 
-  const targetPcOptions = useMemo<TargetPc[]>(
-    () => (officePcNames.length > 0 ? [...officePcNames] : [...DEFAULT_OFFICE_PC_NAMES]),
-    [officePcNames]
+  const [lanBroadcastPcs, setLanBroadcastPcs] = useState<DiscoveredLanPc[]>(() =>
+    isAndroidNativeApp() && getDetectedNetworkKind() !== 'cellular' ? discoverLanPcs() : []
   );
 
+  // Merge live/cached office_pcs (from Firestore or "sitedrop_cached_office_pcs")
+  // with any PCs discovered directly on Office Wi-Fi via window.siteDropAndroid.discoverLanPcs().
+  const mergedOfficePcs = useMemo<OfficePc[]>(() => {
+    const basePcs: readonly OfficePc[] =
+      officePcs.length > 0 ? officePcs : loadCachedOfficePcs();
+
+    const byKey = new Map<string, OfficePc>();
+    const orderedKeys: string[] = [];
+
+    for (const pc of basePcs) {
+      const cleanName = sanitizeTargetPc(pc.name);
+      if (!cleanName) continue;
+      const key = cleanName.toLowerCase();
+      if (byKey.has(key)) continue;
+      byKey.set(key, { ...pc, name: cleanName });
+      orderedKeys.push(key);
+    }
+
+    for (let i = 0; i < lanBroadcastPcs.length; i++) {
+      const lan = lanBroadcastPcs[i];
+      const cleanName = sanitizeTargetPc(lan.pcName);
+      if (!cleanName) continue;
+      const key = cleanName.toLowerCase();
+      const existing = byKey.get(key);
+      if (existing) {
+        const mergedIps = extractNonLoopbackIpv4s([lan.ip, existing.lanIp, existing.lanIps]);
+        byKey.set(key, {
+          ...existing,
+          lanIp: mergedIps[0] || existing.lanIp,
+          lanIps: mergedIps.length > 0 ? mergedIps : existing.lanIps,
+          lanPort: normalizeLanPort(lan.port || existing.lanPort),
+        });
+      } else {
+        const mergedIps = extractNonLoopbackIpv4s([lan.ip]);
+        byKey.set(key, {
+          id: `lan_pc_${i}_${key.replace(/[^a-z0-9]+/g, '_')}`,
+          officeId: SHARED_OFFICE_ID,
+          name: cleanName,
+          order: 1000 + i,
+          lanIp: mergedIps[0] || undefined,
+          lanIps: mergedIps.length > 0 ? mergedIps : undefined,
+          lanPort: normalizeLanPort(lan.port),
+          lanUpdatedAt: null,
+          createdAt: null,
+          updatedAt: null,
+        });
+        orderedKeys.push(key);
+      }
+    }
+
+    return orderedKeys.map((key) => byKey.get(key)!);
+  }, [officePcs, lanBroadcastPcs]);
+
+  const targetPcOptions = useMemo<TargetPc[]>(() => {
+    if (mergedOfficePcs.length > 0) {
+      return mergedOfficePcs.map((pc) => pc.name);
+    }
+    return officePcNames.length > 0 ? [...officePcNames] : [...DEFAULT_OFFICE_PC_NAMES];
+  }, [mergedOfficePcs, officePcNames]);
+
   const [targetPc, setTargetPc] = useState<TargetPc>(() => {
-    const fallback = officePcNames[0] || DEFAULT_OFFICE_PC_NAMES[0];
+    const fallback = targetPcOptions[0] || DEFAULT_OFFICE_PC_NAMES[0];
     try {
       const saved = sanitizeTargetPc(localStorage.getItem(TARGET_PC_STORAGE_KEY));
       if (saved) return saved;
@@ -287,21 +364,21 @@ export function MobileMessengerView({
   const { mounted: pcMenuMounted, closing: pcMenuClosing } = useAnimatedMount(pcMenuOpen, 155);
 
   useEffect(() => {
-    if (officePcNames.length === 0) return;
+    if (targetPcOptions.length === 0) return;
     const isInvalidOrBroadcast =
       !targetPc || targetPc.trim().toLowerCase() === 'all pcs';
-    const livePcsLoaded = officePcs.length > 0;
+    const pcsAvailable = mergedOfficePcs.length > 0;
     if (isInvalidOrBroadcast) {
-      setTargetPc(officePcNames[0]);
+      setTargetPc(targetPcOptions[0]);
       return;
     }
-    if (livePcsLoaded && !officePcNames.includes(targetPc)) {
-      const caseMatch = officePcNames.find(
+    if (pcsAvailable && !targetPcOptions.includes(targetPc)) {
+      const caseMatch = targetPcOptions.find(
         (name) => name.trim().toLowerCase() === targetPc.trim().toLowerCase()
       );
-      setTargetPc(caseMatch ?? officePcNames[0]);
+      setTargetPc(caseMatch ?? targetPcOptions[0]);
     }
-  }, [targetPc, officePcNames, officePcs.length]);
+  }, [targetPc, targetPcOptions, mergedOfficePcs.length]);
 
   const [taskTag, setTaskTag] = useState<TaskTag>('Print');
   const [urgent, setUrgent] = useState(false);
@@ -445,6 +522,7 @@ export function MobileMessengerView({
     };
   }, []);
 
+  const isCellular = networkKind === 'cellular';
   const isCellularOrOffline = networkKind === 'cellular' || networkKind === 'offline';
 
   useEffect(() => {
@@ -468,23 +546,40 @@ export function MobileMessengerView({
     preconnectorRef.current?.syncTargetPeers(matchingPeers, presenceLoaded);
   }, [matchingPeers, presenceLoaded]);
 
-  const officePcsRef = useRef<readonly OfficePc[]>(officePcs);
+  const mergedOfficePcsRef = useRef<readonly OfficePc[]>(mergedOfficePcs);
   useEffect(() => {
-    officePcsRef.current = officePcs;
-  }, [officePcs]);
+    mergedOfficePcsRef.current = mergedOfficePcs;
+  }, [mergedOfficePcs]);
 
-  // Background Fast LAN PC resolution on Android APK when on Wi-Fi:
-  // Checks Firestore office_pcs LAN IPs first (verified via pingLanPc) with UDP discovery fallback,
-  // caching the verified reachable { ip, port } so the top PC pill turns green immediately.
+  // Background Fast LAN PC discovery & ping on Android APK (works EVEN when internet is offline on Office Wi-Fi!):
+  // Checks cached/Firestore office_pcs LAN IPs first (verified via pingLanPc on port 4545) with UDP discoverLanPcs() fallback,
+  // so the green dot lights up immediately and full Fast LAN transfers work with zero internet.
   useEffect(() => {
-    if (!isAndroidNativeApp() || isCellularOrOffline) {
+    if (!isAndroidNativeApp() || isCellular) {
+      setLanBroadcastPcs([]);
       setDiscoveredLanPcs([]);
       return;
     }
 
     const refreshLanPcs = () => {
       if (document.visibilityState === 'hidden') return;
-      setDiscoveredLanPcs(resolveMatchingLanPcs(targetPc, officePcsRef.current));
+      const broadcast = discoverLanPcs();
+      setLanBroadcastPcs((prev) => {
+        const same =
+          prev.length === broadcast.length &&
+          prev.every(
+            (p, idx) =>
+              p.pcName === broadcast[idx].pcName &&
+              p.ip === broadcast[idx].ip &&
+              p.port === broadcast[idx].port
+          );
+        return same ? prev : broadcast;
+      });
+      setDiscoveredLanPcs(
+        resolveMatchingLanPcs(targetPc, mergedOfficePcsRef.current, {
+          discoveredOverride: broadcast,
+        })
+      );
     };
 
     refreshLanPcs();
@@ -497,16 +592,16 @@ export function MobileMessengerView({
       document.removeEventListener('visibilitychange', refreshLanPcs);
       window.removeEventListener('focus', refreshLanPcs);
     };
-  }, [isCellularOrOffline, targetPc, officePcs]);
+  }, [isCellular, networkKind, targetPc, officePcs]);
 
   const hasMatchingLanPc = useCallback(
     (pc: TargetPc): boolean => {
-      if (isCellularOrOffline || discoveredLanPcs.length === 0) return false;
+      if (isCellular || discoveredLanPcs.length === 0) return false;
       const normalized = pc.trim().toLowerCase();
       if (!normalized || normalized === 'all pcs') return false;
       return discoveredLanPcs.some((item) => item.pcName.trim().toLowerCase() === normalized);
     },
-    [discoveredLanPcs, isCellularOrOffline]
+    [discoveredLanPcs, isCellular]
   );
 
   const isDirectWifiConnected = wifiStatus === 'connected' || hasMatchingLanPc(targetPc);
@@ -524,9 +619,7 @@ export function MobileMessengerView({
       const valid: File[] = [];
       const errs: string[] = [];
 
-      const allowLargeLan =
-        isAndroidNativeApp() &&
-        (!isDirectWifiBlockedByNetwork() || hasMatchingLanPc(targetPc));
+      const allowLargeLan = isAndroidNativeApp() && !isCellular;
       for (const file of incomingFiles) {
         const err = validateSelectedFile(file, { allowLargeLan });
         if (err) errs.push(getFriendlyErrorMessage(err));
@@ -547,7 +640,7 @@ export function MobileMessengerView({
 
       if (errs.length >= 1) setErrorMsg(errs[0]);
     },
-    [hasMatchingLanPc, targetPc]
+    [isCellular]
   );
 
   // Consume Android Share Target files (?shared=1) into composer tray
@@ -733,6 +826,15 @@ export function MobileMessengerView({
       const sentTag = taskTag;
       const sentTarget = targetPc;
 
+      if (
+        !preconnectorRef.current?.hasOpenChannel() &&
+        typeof navigator !== 'undefined' &&
+        navigator.onLine === false
+      ) {
+        setErrorMsg(OFFLINE_NO_LAN_ERROR);
+        return;
+      }
+
       setSubmitting(true);
       setErrorMsg(null);
       setBatchProgress({ currentIndex: 1, total: 1, fileProgress: null });
@@ -771,7 +873,7 @@ export function MobileMessengerView({
         setLocalSentItems(nextLocal);
         setUrgent(false);
       } catch (err) {
-        setErrorMsg(getFriendlyErrorMessage(err));
+        setErrorMsg(mapMobileSendError(err));
       } finally {
         setSubmitting(false);
         setBatchProgress(null);
@@ -831,6 +933,15 @@ export function MobileMessengerView({
 
     // 1. Quick Text Message
     if (selectedItems.length === 0 && rawNote) {
+      if (
+        !preconnectorRef.current?.hasOpenChannel() &&
+        typeof navigator !== 'undefined' &&
+        navigator.onLine === false
+      ) {
+        setErrorMsg(OFFLINE_NO_LAN_ERROR);
+        setSubmitting(false);
+        return;
+      }
       setBatchProgress({ currentIndex: 1, total: 1, fileProgress: null });
       try {
         const result = await sendTextMessageTransfer(
@@ -864,7 +975,7 @@ export function MobileMessengerView({
         setNote('');
         setUrgent(false);
       } catch (err) {
-        setErrorMsg(getFriendlyErrorMessage(err));
+        setErrorMsg(mapMobileSendError(err));
       } finally {
         setSubmitting(false);
         setBatchProgress(null);
@@ -873,7 +984,7 @@ export function MobileMessengerView({
     }
 
     // 3. One or more files (100% original uncompressed bytes):
-    //    Priority 1: Native Android Fast LAN (unlimited file sizes, direct disk-to-PC streaming)
+    //    Priority 1: Native Android Fast LAN (unlimited file sizes, direct disk-to-PC streaming, works offline on Office Wi-Fi)
     //    Priority 2: Direct Wi-Fi / WebRTC (cap at 250 MB)
     //    Priority 3: Cloud / Supabase (cap at 50 MB)
     const queue = [...selectedItems];
@@ -886,8 +997,8 @@ export function MobileMessengerView({
     activeTransferAbortRef.current = abortController;
 
     const matchingLanPcs: DiscoveredLanPc[] =
-      isAndroidNativeApp() && !isDirectWifiBlockedByNetwork()
-        ? resolveMatchingLanPcs(sentTarget, officePcsRef.current)
+      isAndroidNativeApp() && !isCellular
+        ? resolveMatchingLanPcs(sentTarget, mergedOfficePcsRef.current)
         : [];
     const lanPingSucceeded = matchingLanPcs.length > 0;
     const initialOptimisticMode: TransferMode =
@@ -1149,6 +1260,11 @@ export function MobileMessengerView({
         );
       }
 
+      // Neither Fast LAN nor Direct Wi-Fi nor Internet is reachable -> fail fast with friendly prompt
+      if (!wifiChannelOpen && typeof navigator !== 'undefined' && navigator.onLine === false) {
+        throw new Error(OFFLINE_NO_LAN_ERROR);
+      }
+
       // Enforce 50 MB limit ONLY when actually falling back to Cloud (Supabase Storage)
       if (!wifiChannelOpen) {
         const oversizedForCloud = queue.find(
@@ -1329,7 +1445,7 @@ export function MobileMessengerView({
         return;
       }
 
-      const msg = getFriendlyErrorMessage(err);
+      const msg = mapMobileSendError(err);
       const remainingFailed = queue.filter((item) => !completedIds.has(item.id));
       setPendingOutgoing((prev) => prev.filter((p) => !queueIdSet.has(p.tempId)));
       if (remainingFailed.length > 0) {

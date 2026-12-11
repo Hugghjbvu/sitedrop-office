@@ -97,6 +97,11 @@ export function getFriendlyErrorMessage(error: unknown): string {
   const { name, code, message } = extractErrorInfo(error);
   const combined = `${name} ${code} ${message}`.toLowerCase();
 
+  // 0. Explicit Office Wi-Fi / Internet offline prompt (Mobile Staff Chat)
+  if (combined.includes('connect to office wi-fi with the pc app open')) {
+    return 'Connect to Office Wi-Fi with the PC app open, or turn on internet.';
+  }
+
   // 1. Offline / Network failures
   const browserOffline =
     typeof navigator !== 'undefined' && navigator.onLine === false;
