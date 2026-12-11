@@ -122,6 +122,7 @@ export function pcMessageToTransferAdapter(msg: PcDirectMessage): FileTransfer {
     chunkCount: 0,
     fileUrl: msg.fileUrl,
     storagePath: msg.storagePath,
+    savedPath: msg.savedPath,
     taskTag: 'Save',
     note: msg.note,
     status: 'pending',

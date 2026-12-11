@@ -85,7 +85,11 @@ import {
   type VoiceNoteAttachment,
 } from '../types';
 import { getFriendlyErrorMessage } from '../lib/friendlyErrors';
-import { isDesktopAutoSaveAvailable } from '../lib/pcAutoSave';
+import {
+  isDesktopAutoSaveAvailable,
+  openDesktopSavedFileOrFolder,
+} from '../lib/pcAutoSave';
+import { resolveStaffAvatar } from '../lib/staffProfilesStore';
 import { AttachPopupMenu } from './AttachPopupMenu';
 import { AutoGrowTextarea } from './AutoGrowTextarea';
 import { DeleteActionModal } from './DeleteActionModal';
@@ -122,6 +126,7 @@ interface SenderThread {
 interface DesktopMessengerViewProps {
   myPc: OfficePcName;
   officePcs: OfficePc[];
+  staffAvatars: Readonly<Record<string, string>>;
   onSelectMyPc: (pc: OfficePcName) => void;
   onAddPc: (name: string) => Promise<OfficePc>;
   onRenamePc: (pc: OfficePc, nextName: string) => Promise<string>;
@@ -199,6 +204,7 @@ type ChatFeedItem =
 export function DesktopMessengerView({
   myPc,
   officePcs,
+  staffAvatars,
   onSelectMyPc,
   onAddPc,
   onRenamePc,
@@ -344,13 +350,14 @@ export function DesktopMessengerView({
       const isUrgentPending = isPending && isUrgentTransfer(item);
 
       const existing = map.get(key);
+      const resolvedAvatar = resolveStaffAvatar(item.senderName, staffAvatars, item.senderAvatar);
       if (!existing) {
         map.set(key, {
           key,
           senderRole: item.senderRole,
           senderName: item.senderName,
           displayName: item.senderName.trim() || item.senderRole,
-          senderAvatar: item.senderAvatar || '',
+          senderAvatar: resolvedAvatar,
           transfers: [item],
           pendingCount: isPending ? 1 : 0,
           urgentPendingCount: isUrgentPending ? 1 : 0,
@@ -361,13 +368,13 @@ export function DesktopMessengerView({
         existing.transfers.push(item);
         if (isPending) existing.pendingCount += 1;
         if (isUrgentPending) existing.urgentPendingCount += 1;
-        if (!existing.senderAvatar && item.senderAvatar) {
-          existing.senderAvatar = item.senderAvatar;
+        if (!existing.senderAvatar && resolvedAvatar) {
+          existing.senderAvatar = resolvedAvatar;
         }
         if (itemMs > existing.latestMs) {
           existing.latestMs = itemMs;
           existing.lastPreview = getPreviewSummary(item);
-          if (item.senderAvatar) existing.senderAvatar = item.senderAvatar;
+          if (resolvedAvatar) existing.senderAvatar = resolvedAvatar;
         }
       }
     }
@@ -378,7 +385,7 @@ export function DesktopMessengerView({
       }
       return b.latestMs - a.latestMs;
     });
-  }, [pcTransfers]);
+  }, [pcTransfers, staffAvatars]);
 
   // Filter sidebar sender list by search query and active quick filter
   const visibleSidebarThreads = useMemo(() => {
@@ -843,10 +850,10 @@ export function DesktopMessengerView({
     }
   };
 
-  const handleOpenAutoSaveFolder = async () => {
+  const handleOpenAutoSaveFolder = async (savedPath?: string) => {
     setActionError(null);
     try {
-      await window.siteDropDesktop?.openAutoSaveFolder?.();
+      await openDesktopSavedFileOrFolder(savedPath);
     } catch (err) {
       setActionError(getFriendlyErrorMessage(err));
     }
@@ -1796,7 +1803,11 @@ export function DesktopMessengerView({
                       <UserAvatar
                         name={item.senderName}
                         role={item.senderRole}
-                        avatarUrl={item.senderAvatar}
+                        avatarUrl={resolveStaffAvatar(
+                          item.senderName,
+                          staffAvatars,
+                          item.senderAvatar
+                        )}
                         size="sm"
                         className="mt-0.5 shrink-0"
                       />
@@ -1882,7 +1893,7 @@ export function DesktopMessengerView({
                             type="button"
                             onClick={() => {
                               if (showOpenFolder && !isBrowserPlayableVideo) {
-                                void handleOpenAutoSaveFolder();
+                                void handleOpenAutoSaveFolder(item.savedPath);
                               } else {
                                 onOpenPreview(item);
                               }
@@ -2013,7 +2024,7 @@ export function DesktopMessengerView({
                               {showOpenFolder ? (
                                 <button
                                   type="button"
-                                  onClick={() => void handleOpenAutoSaveFolder()}
+                                  onClick={() => void handleOpenAutoSaveFolder(item.savedPath)}
                                   aria-label={`Open folder for ${item.fileName}`}
                                   title="Open saved folder"
                                   className="h-7 px-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-slate-900 text-xs font-semibold inline-flex items-center gap-1 transition-all duration-150 active:scale-95 cursor-pointer"
@@ -2078,7 +2089,7 @@ export function DesktopMessengerView({
                               {showOpenFolder ? (
                                 <button
                                   type="button"
-                                  onClick={() => void handleOpenAutoSaveFolder()}
+                                  onClick={() => void handleOpenAutoSaveFolder(item.savedPath)}
                                   className="h-7 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-all duration-150 active:scale-95 cursor-pointer"
                                 >
                                   <FolderOpen className="w-3.5 h-3.5 shrink-0" />

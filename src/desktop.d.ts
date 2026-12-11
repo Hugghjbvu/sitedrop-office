@@ -19,6 +19,8 @@ export interface SiteDropSaveFilePayload {
 export interface SiteDropSaveFileResult {
   ok: boolean;
   savedPath?: string;
+  filePath?: string;
+  path?: string;
   reason?: string;
 }
 
@@ -52,7 +54,9 @@ export interface SiteDropDesktopBridge {
   pickAutoSaveFolder(): Promise<SiteDropPickAutoSaveResult>;
   toggleAutoSave(enabled: boolean): Promise<SiteDropAutoSaveConfig>;
   saveFileToDisk(payload: SiteDropSaveFilePayload): Promise<SiteDropSaveFileResult>;
+  saveFile?: (payload: SiteDropSaveFilePayload) => Promise<SiteDropSaveFileResult>;
   openAutoSaveFolder(): Promise<{ ok: boolean }>;
+  showInFolder?: (filePath: string) => Promise<{ ok: boolean } | void> | { ok: boolean } | void;
   setActivePcName?: (pcName: string) => void;
   onLanFileReceived?: (cb: (item: any) => void) => () => void;
   getLanInfo?: () => SiteDropLanInfo | Promise<SiteDropLanInfo>;

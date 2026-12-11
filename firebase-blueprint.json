@@ -79,6 +79,61 @@
       },
       "required": ["officeId", "name", "order", "createdAt", "updatedAt"]
     },
+    "StaffProfile": {
+      "title": "StaffProfile",
+      "description": "Staff member profile photo and department metadata synced from Mobile and shown on the Office PC Dashboard.",
+      "type": "object",
+      "properties": {
+        "officeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Shared office workspace ID ('main-site-office')."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Display name of the staff member."
+        },
+        "normalizedName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Lowercase trimmed staff name used for matching across Fast LAN and Cloud messages."
+        },
+        "role": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Staff member department/role."
+        },
+        "avatarDataUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200000,
+          "description": "Optional crisp 400x400 profile picture data URL."
+        },
+        "avatarUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200000,
+          "description": "Optional profile picture URL or fallback avatar string."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the staff profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the staff profile was last updated."
+        }
+      },
+      "required": ["officeId", "name", "normalizedName", "role", "createdAt", "updatedAt"]
+    },
     "FileTransfer": {
       "title": "FileTransfer",
       "description": "Uploaded file, text, or voice dispatch metadata sent from mobile Staff Upload to the Office PC Inbox.",
@@ -770,6 +825,10 @@
     "/office_pcs/{pcId}": {
       "schema": { "$ref": "#/entities/OfficePc" },
       "description": "Dynamic list of Office PCs visible live to Staff and managed by signed-in Office Dashboard users."
+    },
+    "/staff_profiles/{profileId}": {
+      "schema": { "$ref": "#/entities/StaffProfile" },
+      "description": "Staff member profile photos keyed by normalized staff name for real-time display on the Office PC Dashboard."
     },
     "/offices/{officeId}": {
       "schema": { "$ref": "#/entities/Office" },

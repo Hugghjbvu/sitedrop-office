@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { SenderRole } from '../types';
 
 interface UserAvatarProps {
@@ -61,6 +61,11 @@ export function UserAvatar({
   className = '',
 }: UserAvatarProps) {
   const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [avatarUrl]);
+
   const showImage = Boolean(avatarUrl && !imgError);
   const initials = getInitials(name, role);
 

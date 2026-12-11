@@ -6,17 +6,21 @@ import { FilePreviewModal } from './components/FilePreviewModal';
 import { MobileMessengerView } from './components/MobileMessengerView';
 import { OfficeLoginView, OfficePcIdentityPicker } from './components/OfficeLoginView';
 import {
+  extractSavedPathFromResult,
   isDesktopAutoSaveAvailable,
   isDirectoryPickerSupported,
   loadDesktopAutoSaveTarget,
   loadPersistedSavedIds,
+  loadPersistedSavedPaths,
   persistSavedIds,
+  persistSavedPaths,
   pickAutoSaveDirectory,
   pickDesktopAutoSaveTarget,
   saveTransferBlobToFolder,
   saveTransferToDesktopDisk,
   type AutoSaveTarget,
 } from './lib/pcAutoSave';
+import { subscribeStaffProfiles } from './lib/staffProfilesStore';
 import { db, handleFirestoreError, OperationType } from './lib/firebase';
 import { getFriendlyErrorMessage } from './lib/friendlyErrors';
 import { loadLocalPcWifiMessages } from './lib/localPcWifiStore';
@@ -219,6 +223,7 @@ function OfficeDeskWorkspace({
 
   const [officeReturns, setOfficeReturns] = useState<OfficeReturn[]>([]);
   const [onlinePeers, setOnlinePeers] = useState<OnlineOfficePeer[]>([]);
+  const [staffAvatars, setStaffAvatars] = useState<Record<string, string>>({});
 
   // Private PC-to-PC messages (Cloud Firestore + Local Direct Wi-Fi IndexedDB)
   const [cloudPcMessages, setCloudPcMessages] = useState<PcDirectMessage[]>([]);
@@ -232,6 +237,9 @@ function OfficeDeskWorkspace({
   const [autoSaveError, setAutoSaveError] = useState<string | null>(null);
   const [savedTransferIds, setSavedTransferIds] = useState<Set<string>>(() =>
     typeof window === 'undefined' ? new Set() : loadPersistedSavedIds()
+  );
+  const [savedTransferPaths, setSavedTransferPaths] = useState<Record<string, string>>(() =>
+    typeof window === 'undefined' ? {} : loadPersistedSavedPaths()
   );
 
   // PC Notification Sound & Desktop Alert state
@@ -272,6 +280,17 @@ function OfficeDeskWorkspace({
   useEffect(() => {
     autoSaveTargetRef.current = autoSaveTarget;
   }, [autoSaveTarget]);
+
+  const recordSavedTransferPath = useCallback((id: string, savedPath?: string) => {
+    const clean = typeof savedPath === 'string' ? savedPath.trim() : '';
+    if (!id || !clean) return;
+    setSavedTransferPaths((prev) => {
+      if (prev[id] === clean) return prev;
+      const next = { ...prev, [id]: clean };
+      persistSavedPaths(next);
+      return next;
+    });
+  }, []);
 
   // On Office Dashboard load inside the Windows Desktop App, restore permanent Auto-Save automatically
   useEffect(() => {
@@ -500,6 +519,9 @@ function OfficeDeskWorkspace({
         persistSavedIds(next);
         return next;
       });
+      if (cleanSavedPath) {
+        recordSavedTransferPath(transfer.id, cleanSavedPath);
+      }
 
       setWifiTransfers((prev) => {
         const withoutDup = prev.filter((existing) => existing.id !== transfer.id);
@@ -576,12 +598,14 @@ function OfficeDeskWorkspace({
     autoSaveInFlightIdsRef.current.add(transfer.id);
     try {
       let savedOk = false;
+      let savedPath: string | undefined;
 
       if (target.mode === 'desktop') {
         if (transfer.transferMode === 'cloud' && transfer.fileUrl) {
           // Cloud file with URL: let the native desktop app download & write directly
           const res = await saveTransferToDesktopDisk(transfer);
           savedOk = Boolean(res?.ok);
+          savedPath = extractSavedPathFromResult(res);
         } else {
           // Direct Wi-Fi local blob (or legacy chunked Cloud file)
           let blob: Blob;
@@ -598,6 +622,7 @@ function OfficeDeskWorkspace({
           if (!autoSaveTargetRef.current) return;
           const res = await saveTransferToDesktopDisk(transfer, blob);
           savedOk = Boolean(res?.ok);
+          savedPath = extractSavedPathFromResult(res);
         }
       } else {
         // Browser File System Access API fallback (Chrome / Edge)
@@ -628,6 +653,9 @@ function OfficeDeskWorkspace({
           persistSavedIds(next);
           return next;
         });
+        if (savedPath) {
+          recordSavedTransferPath(transfer.id, savedPath);
+        }
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'NotAllowedError') {
@@ -637,7 +665,7 @@ function OfficeDeskWorkspace({
     } finally {
       autoSaveInFlightIdsRef.current.delete(transfer.id);
     }
-  }, []);
+  }, [recordSavedTransferPath]);
 
   // Auto-save incoming PC-to-PC file into SiteDrop/<SenderPC> - Office PC/
   const autoSavePcMessageIfEligible = useCallback(async (message: PcDirectMessage) => {
@@ -653,16 +681,19 @@ function OfficeDeskWorkspace({
     try {
       const adapted = pcMessageToTransferAdapter(message);
       let savedOk = false;
+      let savedPath: string | undefined;
 
       if (target.mode === 'desktop') {
         if (message.transferMode === 'cloud' && message.fileUrl) {
           const res = await saveTransferToDesktopDisk(adapted);
           savedOk = Boolean(res?.ok);
+          savedPath = extractSavedPathFromResult(res);
         } else {
           const blob = await downloadPcMessageBlob(message);
           if (!autoSaveTargetRef.current) return;
           const res = await saveTransferToDesktopDisk(adapted, blob);
           savedOk = Boolean(res?.ok);
+          savedPath = extractSavedPathFromResult(res);
         }
       } else {
         const blob = await downloadPcMessageBlob(message);
@@ -681,6 +712,9 @@ function OfficeDeskWorkspace({
           persistSavedIds(next);
           return next;
         });
+        if (savedPath) {
+          recordSavedTransferPath(message.id, savedPath);
+        }
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'NotAllowedError') {
@@ -690,7 +724,7 @@ function OfficeDeskWorkspace({
     } finally {
       autoSaveInFlightIdsRef.current.delete(message.id);
     }
-  }, []);
+  }, [recordSavedTransferPath]);
 
   // Ensure the shared office document exists
   useEffect(() => {
@@ -713,15 +747,17 @@ function OfficeDeskWorkspace({
     };
   }, []);
 
-  // Subscribe to PC -> Mobile returns & live online Office PCs
+  // Subscribe to PC -> Mobile returns, live online Office PCs, and Staff profile photos
   useEffect(() => {
     const unsubReturns = subscribeOfficeReturns(setOfficeReturns);
     const unsubPeers = subscribeOnlineOfficePeers((peers) => {
       setOnlinePeers(peers);
     });
+    const unsubStaffProfiles = subscribeStaffProfiles(setStaffAvatars);
     return () => {
       unsubReturns();
       unsubPeers();
+      unsubStaffProfiles();
     };
   }, []);
 
@@ -924,11 +960,25 @@ function OfficeDeskWorkspace({
   // Merge Staff Direct Wi-Fi transfers and Cloud transfers chronologically (newest first)
   const transfers = useMemo(() => {
     const byId = new Map<string, FileTransfer>();
+    const enrich = (item: FileTransfer): FileTransfer => {
+      const resolvedPath = item.savedPath || savedTransferPaths[item.id];
+      const isSaved = Boolean(
+        item.savedLocally || item.isLanDirect || resolvedPath || savedTransferIds.has(item.id)
+      );
+      if (resolvedPath === item.savedPath && isSaved === Boolean(item.savedLocally)) {
+        return item;
+      }
+      return {
+        ...item,
+        savedPath: resolvedPath,
+        savedLocally: isSaved,
+      };
+    };
     for (const item of cloudTransfers) {
-      byId.set(item.id, item);
+      byId.set(item.id, enrich(item));
     }
     for (const item of wifiTransfers) {
-      byId.set(item.id, item);
+      byId.set(item.id, enrich(item));
     }
     const merged = Array.from(byId.values());
     merged.sort((a, b) => {
@@ -938,17 +988,22 @@ function OfficeDeskWorkspace({
       return a.id.localeCompare(b.id);
     });
     return merged;
-  }, [cloudTransfers, wifiTransfers]);
+  }, [cloudTransfers, wifiTransfers, savedTransferIds, savedTransferPaths]);
 
   // Merge PC-to-PC Cloud messages and Local Direct Wi-Fi PC messages (oldest first for chat feed)
   const pcMessages = useMemo(() => {
     const byId = new Map<string, PcDirectMessage>();
+    const enrichPc = (msg: PcDirectMessage): PcDirectMessage => {
+      const resolvedPath = msg.savedPath || savedTransferPaths[msg.id];
+      if (!resolvedPath || resolvedPath === msg.savedPath) return msg;
+      return { ...msg, savedPath: resolvedPath };
+    };
     for (const msg of cloudPcMessages) {
-      byId.set(msg.id, msg);
+      byId.set(msg.id, enrichPc(msg));
     }
     for (const msg of wifiPcMessages) {
       if (msg.fromPc === myPc || msg.toPc === myPc) {
-        byId.set(msg.id, msg);
+        byId.set(msg.id, enrichPc(msg));
       }
     }
     const merged = Array.from(byId.values());
@@ -959,7 +1014,7 @@ function OfficeDeskWorkspace({
       return a.id.localeCompare(b.id);
     });
     return merged;
-  }, [cloudPcMessages, wifiPcMessages, myPc]);
+  }, [cloudPcMessages, wifiPcMessages, myPc, savedTransferPaths]);
 
   // Auto-save newly arriving Staff Cloud files when Auto-Save Folder is active
   useEffect(() => {
@@ -1113,18 +1168,24 @@ function OfficeDeskWorkspace({
     []
   );
 
-  // Keep preview modal synchronized if transfer status changes while open
+  // Keep preview modal synchronized if transfer status or savedPath changes while open
   const resolvedPreviewTransfer = useMemo(() => {
     if (!previewItem) return null;
-    if (previewItem.senderRole === 'Office PC') return previewItem;
+    if (previewItem.senderRole === 'Office PC') {
+      const resolvedPath = previewItem.savedPath || savedTransferPaths[previewItem.id];
+      return resolvedPath && resolvedPath !== previewItem.savedPath
+        ? { ...previewItem, savedPath: resolvedPath }
+        : previewItem;
+    }
     return transfers.find((t) => t.id === previewItem.id) ?? previewItem;
-  }, [previewItem, transfers]);
+  }, [previewItem, transfers, savedTransferPaths]);
 
   return (
     <>
       <DesktopMessengerView
         myPc={myPc}
         officePcs={officePcs}
+        staffAvatars={staffAvatars}
         onSelectMyPc={onSelectMyPc}
         onAddPc={onAddPc}
         onRenamePc={onRenamePc}

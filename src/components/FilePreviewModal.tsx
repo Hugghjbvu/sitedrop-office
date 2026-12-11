@@ -16,6 +16,7 @@ import {
 import { copyImageUrlToClipboard, copyTextToClipboard } from '../lib/copyImage';
 import { getFriendlyErrorMessage } from '../lib/friendlyErrors';
 import { downloadTransferBlob } from '../lib/officeStore';
+import { openDesktopSavedFileOrFolder } from '../lib/pcAutoSave';
 import {
   formatFileSize,
   formatRelativeTime,
@@ -172,7 +173,7 @@ export function FilePreviewModal({
   const isDone = viewTransfer.status === 'done';
 
   const handleOpenFolder = () => {
-    void window.siteDropDesktop?.openAutoSaveFolder?.();
+    void openDesktopSavedFileOrFolder(viewTransfer.savedPath);
   };
   const time = formatRelativeTime(
     viewTransfer.createdAt ? viewTransfer.createdAt.toDate() : null

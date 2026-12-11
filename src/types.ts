@@ -95,6 +95,7 @@ export interface PcDirectMessage {
   fileSize: number;
   fileUrl?: string;
   storagePath?: string;
+  savedPath?: string;
   note: string;
   transferMode: TransferMode;
   voiceNoteData?: string;
@@ -104,10 +105,22 @@ export interface PcDirectMessage {
   updatedAt: Timestamp | null;
 }
 
+export interface StaffProfile {
+  id: string;
+  officeId: string;
+  name: string;
+  normalizedName: string;
+  role: SenderRole;
+  avatarDataUrl: string;
+  avatarUrl: string;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
 export interface UserProfile {
   role: SenderRole;
   name: string;
-  avatar: string; // Small 96x96 data URL stored in localStorage
+  avatar: string; // Crisp 400x400 data URL stored in localStorage & synced to Firestore
 }
 
 export interface LocalSentItem {

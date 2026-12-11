@@ -48,6 +48,7 @@ export interface BrowserAutoSaveTarget {
 export type AutoSaveTarget = DesktopAutoSaveTarget | BrowserAutoSaveTarget;
 
 const SAVED_IDS_STORAGE_KEY = 'sitedrop_autosaved_ids';
+const SAVED_PATHS_STORAGE_KEY = 'sitedrop_autosaved_paths';
 const MAX_STORED_SAVED_IDS = 500;
 
 export function getDesktopBridge(): SiteDropDesktopBridge | null {
@@ -124,6 +125,39 @@ export async function openDesktopAutoSaveFolder(): Promise<boolean> {
   if (!bridge) return false;
   const res = await bridge.openAutoSaveFolder();
   return Boolean(res?.ok);
+}
+
+/**
+ * Opens the exact saved file highlighted in Windows Explorer via `showInFolder(savedPath)`
+ * when available, falling back cleanly to `openAutoSaveFolder()`.
+ */
+export async function openDesktopSavedFileOrFolder(
+  savedPath?: string | null
+): Promise<boolean> {
+  if (typeof window === 'undefined' || !window.siteDropDesktop) return false;
+  const bridge = window.siteDropDesktop;
+  const cleanPath = typeof savedPath === 'string' ? savedPath.trim() : '';
+
+  if (cleanPath && typeof bridge.showInFolder === 'function') {
+    const res = await Promise.resolve(bridge.showInFolder(cleanPath));
+    if (res === undefined || res === null || res.ok !== false) {
+      return true;
+    }
+  }
+
+  if (typeof bridge.openAutoSaveFolder === 'function') {
+    const res = await Promise.resolve(bridge.openAutoSaveFolder());
+    return Boolean(res?.ok ?? true);
+  }
+  return false;
+}
+
+export function extractSavedPathFromResult(
+  res: SiteDropSaveFileResult | null | undefined
+): string | undefined {
+  if (!res) return undefined;
+  const candidate = res.savedPath ?? res.filePath ?? res.path;
+  return typeof candidate === 'string' && candidate.trim() ? candidate.trim() : undefined;
 }
 
 /**
@@ -259,13 +293,23 @@ export async function saveTransferToDesktopDisk(
   const folderName = buildPersonFolderName(transfer.senderName, transfer.senderRole);
   const fileName = buildAutoSaveFileName(transfer.senderName, transfer.fileName);
 
+  const saveFn =
+    typeof bridge.saveFileToDisk === 'function'
+      ? bridge.saveFileToDisk.bind(bridge)
+      : typeof bridge.saveFile === 'function'
+        ? bridge.saveFile.bind(bridge)
+        : null;
+  if (!saveFn) {
+    return { ok: false, reason: 'Desktop save method unavailable' };
+  }
+
   if (localBlob) {
     const bytes = new Uint8Array(await localBlob.arrayBuffer());
-    return bridge.saveFileToDisk({ folderName, fileName, bytes });
+    return saveFn({ folderName, fileName, bytes });
   }
 
   if (transfer.fileUrl) {
-    return bridge.saveFileToDisk({ folderName, fileName, fileUrl: transfer.fileUrl });
+    return saveFn({ folderName, fileName, fileUrl: transfer.fileUrl });
   }
 
   return { ok: false, reason: 'No file bytes or URL available to save' };
@@ -317,6 +361,37 @@ export function persistSavedIds(ids: Set<string>): void {
     const arr = Array.from(ids);
     const trimmed = arr.length > MAX_STORED_SAVED_IDS ? arr.slice(-MAX_STORED_SAVED_IDS) : arr;
     localStorage.setItem(SAVED_IDS_STORAGE_KEY, JSON.stringify(trimmed));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadPersistedSavedPaths(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(SAVED_PATHS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const result: Record<string, string> = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof key === 'string' && typeof value === 'string' && value.trim()) {
+        result[key] = value.trim();
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+export function persistSavedPaths(paths: Record<string, string>): void {
+  try {
+    const entries = Object.entries(paths);
+    const trimmed =
+      entries.length > MAX_STORED_SAVED_IDS
+        ? Object.fromEntries(entries.slice(-MAX_STORED_SAVED_IDS))
+        : paths;
+    localStorage.setItem(SAVED_PATHS_STORAGE_KEY, JSON.stringify(trimmed));
   } catch {
     // Ignore storage quota errors
   }

@@ -30,11 +30,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAnimatedMount, useAnimatedValue } from '../hooks/useAnimatedMount';
-import {
-  copyImageUrlToClipboard,
-  copyLoadedImageToClipboard,
-  copyTextToClipboard,
-} from '../lib/copyImage';
+import { copyImageUrlToClipboard } from '../lib/copyImage';
 import { hideMessageIdsLocally, loadHiddenMessageIds } from '../lib/localHiddenStore';
 import {
   createChatThumbDataUrl,
@@ -64,6 +60,7 @@ import {
   loadUserProfile,
   saveUserProfile,
 } from '../lib/profileStore';
+import { syncStaffProfileToFirestore } from '../lib/staffProfilesStore';
 import {
   clearSharedQueryParam,
   consumeSharedFiles,
@@ -330,8 +327,6 @@ export function MobileMessengerView({
     | null
   >(null);
   const [downloadingReturnId, setDownloadingReturnId] = useState<string | null>(null);
-  const [copyingImageId, setCopyingImageId] = useState<string | null>(null);
-  const [copiedImageId, setCopiedImageId] = useState<string | null>(null);
   const [viewerCopyingImage, setViewerCopyingImage] = useState(false);
   const [viewerCopiedImage, setViewerCopiedImage] = useState(false);
   const [imageViewer, setImageViewer] = useState<{ name: string; url: string; blobUrl?: boolean } | null>(
@@ -346,7 +341,6 @@ export function MobileMessengerView({
   const docInputRef = useRef<HTMLInputElement | null>(null);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
-  const copyTimerRef = useRef<number | null>(null);
   const viewerCopyTimerRef = useRef<number | null>(null);
   const preconnectorRef = useRef<DirectWifiPreconnector | null>(null);
   const selectedItemsRef = useRef<SelectedFileItem[]>(selectedItems);
@@ -374,6 +368,20 @@ export function MobileMessengerView({
   useEffect(() => {
     onSenderRoleChange?.(profile.role);
   }, [profile.role, onSenderRoleChange]);
+
+  // Sync locally saved staff profile photo to Firestore `staff_profiles` once (and on reconnect)
+  // so Office PC Dashboard always displays the staff member's real photo even over Fast LAN.
+  useEffect(() => {
+    if (needsSetup || !profile.name.trim()) return;
+    void syncStaffProfileToFirestore(profile);
+    const handleOnline = () => {
+      void syncStaffProfileToFirestore(profile);
+    };
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [needsSetup, profile]);
 
   useEffect(() => {
     try {
@@ -659,6 +667,7 @@ export function MobileMessengerView({
   const handleSaveProfile = (next: UserProfile) => {
     const saved = saveUserProfile(next);
     setProfile(saved);
+    void syncStaffProfileToFirestore(saved, { force: true });
   };
 
   const handleFilePick = (e: ChangeEvent<HTMLInputElement>) => {
@@ -1399,71 +1408,9 @@ export function MobileMessengerView({
 
   useEffect(() => {
     return () => {
-      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
       if (viewerCopyTimerRef.current !== null) window.clearTimeout(viewerCopyTimerRef.current);
     };
   }, []);
-
-  const markImageCopied = (id: string) => {
-    setCopiedImageId(id);
-    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
-    copyTimerRef.current = window.setTimeout(() => {
-      setCopiedImageId((cur) => (cur === id ? null : cur));
-    }, 1_500);
-  };
-
-  const handleCopyReturnImage = async (ret: OfficeReturn) => {
-    if (copyingImageId === ret.id) return;
-    setErrorMsg(null);
-    setCopyingImageId(ret.id);
-    try {
-      await copyLoadedImageToClipboard(() => downloadOfficeReturnBlob(ret));
-      markImageCopied(ret.id);
-    } catch (err) {
-      setErrorMsg(getFriendlyErrorMessage(err));
-    } finally {
-      setCopyingImageId((cur) => (cur === ret.id ? null : cur));
-    }
-  };
-
-  const handleCopyDataImage = async (id: string, thumbUrl: string, fileUrl?: string) => {
-    if (copyingImageId === id) return;
-    setErrorMsg(null);
-    setCopyingImageId(id);
-    try {
-      if (fileUrl) {
-        try {
-          await copyImageUrlToClipboard(fileUrl);
-        } catch {
-          await copyImageUrlToClipboard(thumbUrl);
-        }
-      } else {
-        await copyImageUrlToClipboard(thumbUrl);
-      }
-      markImageCopied(id);
-    } catch (err) {
-      setErrorMsg(getFriendlyErrorMessage(err));
-    } finally {
-      setCopyingImageId((cur) => (cur === id ? null : cur));
-    }
-  };
-
-  const handleCopyFileLink = async (
-    id: string,
-    fileUrl?: string,
-    note?: string,
-    fileName?: string
-  ) => {
-    setErrorMsg(null);
-    const payload = fileUrl?.trim() || note?.trim() || fileName?.trim() || '';
-    if (!payload) return;
-    try {
-      await copyTextToClipboard(payload);
-      markImageCopied(id);
-    } catch (err) {
-      setErrorMsg(getFriendlyErrorMessage(err));
-    }
-  };
 
   const handleCopyViewerImage = async () => {
     if (!imageViewer || viewerCopyingImage) return;
@@ -1554,6 +1501,7 @@ export function MobileMessengerView({
           const saved = saveUserProfile(nextProfile);
           setProfile(saved);
           setNeedsSetup(false);
+          void syncStaffProfileToFirestore(saved, { force: true });
         }}
       />
     );
@@ -2004,31 +1952,6 @@ export function MobileMessengerView({
                             )}
                             <span>Download</span>
                           </button>
-                          <button
-                            type="button"
-                            disabled={isImg && copyingImageId === ret.id}
-                            onClick={() =>
-                              isImg
-                                ? void handleCopyReturnImage(ret)
-                                : void handleCopyFileLink(ret.id, ret.fileUrl, ret.note, ret.fileName)
-                            }
-                            title={isImg ? 'Copy image to clipboard' : 'Copy file link'}
-                            aria-label={isImg ? 'Copy image' : 'Copy file link'}
-                            className={`min-h-[36px] px-2.5 py-1.5 text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1 transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-50 ${
-                              copiedImageId === ret.id
-                                ? 'bg-emerald-600 text-white'
-                                : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
-                            }`}
-                          >
-                            {isImg && copyingImageId === ret.id ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : copiedImageId === ret.id ? (
-                              <Check className="w-3.5 h-3.5" />
-                            ) : (
-                              <Copy className="w-3.5 h-3.5" />
-                            )}
-                            <span>{copiedImageId === ret.id ? 'Copied' : 'Copy'}</span>
-                          </button>
                           {(isPdf || isImg) && isPreviewableInBrowser(ret.fileExt) && (
                             <button
                               type="button"
@@ -2064,7 +1987,7 @@ export function MobileMessengerView({
                         : 'bg-slate-900 text-white'
                     }`}
                   >
-                    {/* Image thumbnail preview with quick Copy Image button or subtle sending spinner */}
+                    {/* Image thumbnail preview with subtle sending spinner */}
                     {entry.imageThumbDataUrl && (
                       <div className="relative">
                         <button
@@ -2090,7 +2013,7 @@ export function MobileMessengerView({
                             }`}
                           />
                         </button>
-                        {entry.isSending ? (
+                        {entry.isSending && (
                           <div
                             aria-label="Sending photo"
                             className="absolute inset-0 rounded-xl bg-slate-950/30 flex items-center justify-center pointer-events-none"
@@ -2099,40 +2022,6 @@ export function MobileMessengerView({
                               <Loader2 className="w-5 h-5 animate-spin text-white" />
                             </div>
                           </div>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={copyingImageId === entry.id}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handleCopyDataImage(
-                                entry.id,
-                                entry.imageThumbDataUrl!,
-                                entry.fileUrl
-                              );
-                            }}
-                            aria-label="Copy image"
-                            title="Copy image"
-                            className={`absolute top-2 right-2 h-8 px-2.5 rounded-full backdrop-blur-xs text-[11px] font-semibold inline-flex items-center gap-1 shadow-sm transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-60 ${
-                              copiedImageId === entry.id
-                                ? 'bg-emerald-600 text-white'
-                                : 'bg-slate-950/65 hover:bg-slate-950/85 text-white'
-                            }`}
-                          >
-                            {copyingImageId === entry.id ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : copiedImageId === entry.id ? (
-                              <>
-                                <Check className="w-3.5 h-3.5" />
-                                <span>Copied</span>
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="w-3.5 h-3.5" />
-                                <span>Copy</span>
-                              </>
-                            )}
-                          </button>
                         )}
                       </div>
                     )}
@@ -2151,44 +2040,13 @@ export function MobileMessengerView({
                             </p>
                           )}
                         </div>
-                        {entry.isSending ? (
+                        {entry.isSending && (
                           <div
                             aria-label="Sending file"
                             className="w-7 h-7 rounded-lg bg-white/10 flex items-center justify-center shrink-0"
                           >
                             <Loader2 className="w-3.5 h-3.5 animate-spin text-orange-300" />
                           </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void handleCopyFileLink(
-                                entry.id,
-                                entry.fileUrl,
-                                entry.note,
-                                entry.fileName
-                              )
-                            }
-                            aria-label="Copy file link"
-                            title={entry.fileUrl ? 'Copy file link' : 'Copy filename'}
-                            className={`h-7 px-2 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 transition-all duration-150 active:scale-95 cursor-pointer ${
-                              copiedImageId === entry.id
-                                ? 'bg-emerald-600 text-white'
-                                : 'bg-white/15 hover:bg-white/25 text-white'
-                            }`}
-                          >
-                            {copiedImageId === entry.id ? (
-                              <>
-                                <Check className="w-3.5 h-3.5" />
-                                <span>Copied</span>
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="w-3.5 h-3.5" />
-                                <span>Copy</span>
-                              </>
-                            )}
-                          </button>
                         )}
                       </div>
                     )}

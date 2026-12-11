@@ -87,6 +87,24 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidStaffProfile(data) {
+      return data.keys().hasAll(['officeId', 'name', 'normalizedName', 'role', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'officeId', 'name', 'normalizedName', 'role',
+          'avatarDataUrl', 'avatarUrl',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.officeId) &&
+        isSharedOffice(data.officeId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+        data.normalizedName is string && data.normalizedName.size() >= 1 && data.normalizedName.size() <= 60 &&
+        data.role is string && data.role.size() >= 1 && data.role.size() <= 40 &&
+        (!('avatarDataUrl' in data) || (data.avatarDataUrl is string && data.avatarDataUrl.size() >= 0 && data.avatarDataUrl.size() <= 200000)) &&
+        (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() >= 0 && data.avatarUrl.size() <= 200000)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidFileTransfer(data, officeId) {
       return data.keys().hasAll([
           'officeId', 'senderRole', 'senderName', 'fileName',
@@ -319,6 +337,32 @@ service cloud.firestore {
 
       allow delete: if isSignedIn() &&
         isValidId(pcId);
+    }
+
+    // =========================================================================
+    // Collection: /staff_profiles/{profileId}
+    // Staff profile photos synced from Mobile (no login) and displayed on PC
+    // =========================================================================
+    match /staff_profiles/{profileId} {
+      allow get: if isValidId(profileId);
+
+      allow list: if isSharedOffice(resource.data.officeId);
+
+      allow create: if isValidId(profileId) &&
+        isValidStaffProfile(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(profileId) &&
+        isValidStaffProfile(incoming()) &&
+        incoming().officeId == existing().officeId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'normalizedName', 'role', 'avatarDataUrl', 'avatarUrl', 'updatedAt'
+        ]);
+
+      allow delete: if false;
     }
 
     // =========================================================================

@@ -24,6 +24,7 @@ import {
 import { copyLoadedImageToClipboard, copyTextToClipboard } from '../lib/copyImage';
 import { downloadTransferDirectly, printTransferDirectly } from '../lib/directPrint';
 import { downloadTransferBlob } from '../lib/officeStore';
+import { openDesktopSavedFileOrFolder } from '../lib/pcAutoSave';
 import {
   isPcTextOnlyMessage,
   isPcVoiceOnlyMessage,
@@ -582,7 +583,7 @@ export function PcDirectChatPane({
                           Boolean(window.siteDropDesktop) ? (
                             <button
                               type="button"
-                              onClick={() => void window.siteDropDesktop?.openAutoSaveFolder?.()}
+                              onClick={() => void openDesktopSavedFileOrFolder(msg.savedPath)}
                               title="Open saved folder"
                               aria-label="Open saved folder"
                               className="h-7 px-2 rounded-lg bg-slate-200/70 hover:bg-slate-200 text-slate-700 hover:text-slate-900 text-[11px] font-semibold inline-flex items-center gap-1 transition-all duration-150 active:scale-95 cursor-pointer"
