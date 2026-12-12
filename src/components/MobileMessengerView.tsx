@@ -1918,11 +1918,11 @@ export function MobileMessengerView({
                 />
                 <div
                   role="menu"
-                  className={`absolute right-0 top-full mt-1.5 w-52 bg-white border border-slate-200 rounded-xl shadow-xl py-1 z-40 origin-top-right ${
+                  className={`absolute right-0 top-full mt-1.5 w-52 bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xl z-40 origin-top-right ${
                     pcMenuClosing ? 'animate-dropdown-out' : 'animate-dropdown-in'
                   }`}
                 >
-                  <div className="px-3 py-1.5 border-b border-slate-100 flex items-center justify-between gap-2">
+                  <div className="px-3.5 py-2 border-b border-slate-100 flex items-center justify-between gap-2">
                     <span className="text-[11px] font-semibold text-slate-400">Send To PC</span>
                     <span
                       className={`inline-flex items-center gap-1 text-[11px] font-semibold ${
@@ -1938,29 +1938,31 @@ export function MobileMessengerView({
                       {isDirectWifiConnected ? 'Direct Wi-Fi' : 'Cloud'}
                     </span>
                   </div>
-                  {targetPcOptions.map((pc) => {
-                    const active = targetPc === pc;
-                    return (
-                      <button
-                        key={pc}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={active}
-                        onClick={() => {
-                          setTargetPc(pc);
-                          setPcMenuOpen(false);
-                        }}
-                        className={`w-full px-3 py-2.5 text-left text-sm flex items-center justify-between cursor-pointer transition-all duration-150 active:scale-95 ${
-                          active
-                            ? 'bg-slate-900 text-white font-semibold'
-                            : 'text-slate-800 hover:bg-slate-50 font-medium'
-                        }`}
-                      >
-                        <span>{pc}</span>
-                        {active && <Check className="w-4 h-4 shrink-0" />}
-                      </button>
-                    );
-                  })}
+                  <div className="p-1.5 space-y-0.5">
+                    {targetPcOptions.map((pc) => {
+                      const active = targetPc === pc;
+                      return (
+                        <button
+                          key={pc}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={active}
+                          onClick={() => {
+                            setTargetPc(pc);
+                            setPcMenuOpen(false);
+                          }}
+                          className={`w-full px-3 py-2 text-left text-sm rounded-xl flex items-center justify-between cursor-pointer transition-all duration-150 active:scale-95 ${
+                            active
+                              ? 'bg-slate-900 text-white font-semibold'
+                              : 'text-slate-800 hover:bg-slate-100/80 font-medium'
+                          }`}
+                        >
+                          <span className="truncate">{pc}</span>
+                          {active && <Check className="w-4 h-4 shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </>
             )}
