@@ -219,13 +219,31 @@ function sanitizeFilenameSegment(raw: string): string {
 }
 
 /**
+ * Builds the PC-to-PC Auto-Save folder name inside "SiteDrop":
+ * "<SenderPCName> PC" (e.g. "Subhan Ali PC", "Waqar Ali PC"), avoiding duplicate "PC"
+ * if the PC name already ends with "PC".
+ */
+export function buildPcSenderFolderName(senderPcName: string): string {
+  const cleanName = sanitizeFilenameSegment(senderPcName).slice(0, 50);
+  if (!cleanName) return 'Office PC';
+  if (/\bpc$/i.test(cleanName)) {
+    return cleanName;
+  }
+  return `${cleanName} PC`;
+}
+
+/**
  * Builds the per-person Auto-Save folder name inside "SiteDrop":
- * "<Name> - <Department>" (e.g. "Qadeer - HSE" or "Ishfaque - CAPA").
+ * - Mobile Staff: "<Name> - <Department>" (e.g. "Qadeer - HSE" or "Ishfaque - CAPA")
+ * - Office PC-to-PC: "<SenderPCName> PC" (e.g. "Subhan Ali PC")
  */
 export function buildPersonFolderName(senderName: string, senderRole: string): string {
   const cleanName = sanitizeFilenameSegment(senderName).slice(0, 50);
   const cleanRole = sanitizeFilenameSegment(senderRole).slice(0, 40);
 
+  if (cleanRole.toLowerCase() === 'office pc') {
+    return buildPcSenderFolderName(senderName);
+  }
   if (cleanName && cleanRole) {
     return `${cleanName} - ${cleanRole}`;
   }

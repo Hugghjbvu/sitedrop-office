@@ -90,6 +90,7 @@ import {
   type DesktopNotificationPermission,
 } from './lib/pcAlerts';
 import {
+  buildPcPairKey,
   downloadPcMessageBlob,
   isPcTextOnlyMessage,
   isPcVoiceOnlyMessage,
@@ -112,6 +113,7 @@ import {
   isVoiceOnlyTransfer,
   sanitizeFileName,
   sanitizeNote,
+  sanitizeOfficePcName,
   sanitizeSenderAvatar,
   sanitizeSenderName,
   sanitizeSenderRole,
@@ -309,6 +311,7 @@ function OfficeDeskWorkspace({
   const localHistoryPcMessagesRef = useRef<PcDirectMessage[]>(localHistoryPcMessages);
   const autoSaveTargetRef = useRef<AutoSaveTarget | null>(autoSaveTarget);
   const myPcRef = useRef<OfficePcName>(myPc);
+  const officePcsRef = useRef<OfficePc[]>(officePcs);
   const alertsEnabledRef = useRef<boolean>(alertsEnabled);
   const alertedIdsRef = useRef<Set<string>>(new Set());
   const knownCloudIdsRef = useRef<Set<string>>(new Set());
@@ -343,6 +346,10 @@ function OfficeDeskWorkspace({
   useEffect(() => {
     autoSaveTargetRef.current = autoSaveTarget;
   }, [autoSaveTarget]);
+
+  useEffect(() => {
+    officePcsRef.current = officePcs;
+  }, [officePcs]);
 
   const recordSavedTransferPath = useCallback((id: string, savedPath?: string) => {
     const clean = typeof savedPath === 'string' ? savedPath.trim() : '';
@@ -612,7 +619,182 @@ function OfficeDeskWorkspace({
         unsubscribe();
       }
     };
-  }, []);
+  }, [recordSavedTransferPath]);
+
+  // Subscribe to incoming PC-to-PC Fast LAN messages (files, text, voice notes) from SiteDrop Desktop
+  useEffect(() => {
+    const subscribeLanPc = window.siteDropDesktop?.onLanPcMessageReceived;
+    if (typeof subscribeLanPc !== 'function') return;
+
+    const safeDecodeUriValue = (raw: unknown): string => {
+      if (typeof raw !== 'string') return '';
+      let current = raw.trim();
+      if (!current) return '';
+      for (let pass = 0; pass < 2; pass++) {
+        if (!current.includes('%')) break;
+        try {
+          const decoded = decodeURIComponent(current);
+          if (decoded === current) break;
+          current = decoded;
+        } catch {
+          break;
+        }
+      }
+      return current.trim();
+    };
+
+    const canonicalizePcName = (rawName: string, fallback: string): string => {
+      const cleaned = sanitizeOfficePcName(rawName);
+      if (!cleaned) return fallback;
+      const lower = cleaned.toLowerCase();
+      const matched = officePcsRef.current.find(
+        (pc) => pc.name.trim().toLowerCase() === lower
+      );
+      return matched ? matched.name : cleaned;
+    };
+
+    const unsubscribe = subscribeLanPc((rawItem) => {
+      if (!rawItem || typeof rawItem !== 'object') return;
+
+      const rawId = safeDecodeUriValue(rawItem.messageId);
+      const messageId = rawId || generateTransferDocId();
+
+      const fromPc = canonicalizePcName(safeDecodeUriValue(rawItem.fromPc), 'Office PC');
+      const toPc = canonicalizePcName(safeDecodeUriValue(rawItem.toPc), myPcRef.current);
+      const pairKey = buildPcPairKey(fromPc, toPc);
+
+      const note = sanitizeNote(safeDecodeUriValue(rawItem.note));
+      const cleanSavedPath =
+        typeof rawItem.savedPath === 'string' && rawItem.savedPath.trim()
+          ? rawItem.savedPath.trim()
+          : undefined;
+      const cleanFileUrl =
+        typeof rawItem.fileUrl === 'string' &&
+        /^(https?:\/\/|file:\/\/)/i.test(rawItem.fileUrl.trim())
+          ? rawItem.fileUrl.trim()
+          : undefined;
+
+      const voiceNoteData =
+        typeof rawItem.voiceNoteData === 'string' && rawItem.voiceNoteData.trim().length > 0
+          ? rawItem.voiceNoteData.trim()
+          : undefined;
+      const voiceNoteMimeType =
+        typeof rawItem.voiceNoteMimeType === 'string' && rawItem.voiceNoteMimeType.trim().length > 0
+          ? rawItem.voiceNoteMimeType.trim()
+          : undefined;
+      const voiceNoteDurationSec =
+        typeof rawItem.voiceNoteDurationSec === 'number' &&
+        Number.isFinite(rawItem.voiceNoteDurationSec) &&
+        rawItem.voiceNoteDurationSec >= 0
+          ? rawItem.voiceNoteDurationSec
+          : undefined;
+
+      const decodedFileName = safeDecodeUriValue(rawItem.fileName);
+      const decodedMimeType = safeDecodeUriValue(rawItem.mimeType);
+      const parsedSize =
+        typeof rawItem.fileSize === 'number'
+          ? rawItem.fileSize
+          : typeof rawItem.fileSize === 'string'
+            ? Number(rawItem.fileSize)
+            : 0;
+      const rawFileSize = Number.isFinite(parsedSize) && parsedSize >= 0 ? parsedSize : 0;
+
+      const isVoice = Boolean(voiceNoteData);
+      const isText =
+        !isVoice &&
+        !cleanSavedPath &&
+        !cleanFileUrl &&
+        (!decodedFileName ||
+          decodedFileName === 'PC_Message.txt' ||
+          decodedFileName === 'Quick Message.txt');
+
+      let cleanFileName: string;
+      let finalFileExt: string;
+      let cleanMimeType: string;
+      let fileSize: number;
+
+      if (isVoice) {
+        cleanFileName = sanitizeFileName(decodedFileName || 'voice_note.webm');
+        finalFileExt = extractSafeExtension(cleanFileName) || 'webm';
+        cleanMimeType = voiceNoteMimeType || 'audio/webm';
+        fileSize = rawFileSize;
+      } else if (isText) {
+        cleanFileName = 'PC_Message.txt';
+        finalFileExt = 'txt';
+        cleanMimeType = 'text/plain';
+        fileSize = 0;
+      } else {
+        const baseFileName = sanitizeFileName(decodedFileName || 'Untitled file');
+        let fileExt = extractSafeExtension(baseFileName);
+        cleanMimeType = inferMimeTypeFromFile(baseFileName, decodedMimeType);
+        if (!fileExt || fileExt === 'bin') {
+          const extFromMime = inferExtensionFromMimeType(cleanMimeType);
+          if (extFromMime) fileExt = extFromMime;
+        }
+        cleanFileName =
+          !extractSafeExtension(baseFileName) && fileExt && fileExt !== 'bin'
+            ? `${baseFileName}.${fileExt}`
+            : baseFileName;
+        finalFileExt = fileExt || 'bin';
+        fileSize = rawFileSize;
+      }
+
+      const nowTs = Timestamp.now();
+      const message: PcDirectMessage = {
+        id: messageId,
+        officeId: SHARED_OFFICE_ID,
+        pairKey,
+        fromPc,
+        toPc,
+        fileName: cleanFileName,
+        fileExt: finalFileExt,
+        mimeType: cleanMimeType,
+        fileSize,
+        fileUrl: cleanFileUrl,
+        savedPath: cleanSavedPath,
+        note,
+        transferMode: 'wifi',
+        voiceNoteData,
+        voiceNoteMimeType,
+        voiceNoteDurationSec,
+        createdAt: nowTs,
+        updatedAt: nowTs,
+      };
+
+      if (cleanSavedPath) {
+        savedIdsRef.current.add(message.id);
+        setSavedTransferIds((prev) => {
+          if (prev.has(message.id)) return prev;
+          const next = new Set(prev);
+          next.add(message.id);
+          persistSavedIds(next);
+          return next;
+        });
+        recordSavedTransferPath(message.id, cleanSavedPath);
+      }
+
+      setLocalHistoryPcMessages(upsertPcDirectHistoryMessage(message));
+      setWifiPcMessages((prev) => {
+        const withoutDup = prev.filter((existing) => existing.id !== message.id);
+        return [...withoutDup, message];
+      });
+
+      const isForThisPc = toPc.trim().toLowerCase() === myPcRef.current.trim().toLowerCase();
+      const isFromAnotherPc = fromPc.trim().toLowerCase() !== myPcRef.current.trim().toLowerCase();
+      if (isForThisPc && isFromAnotherPc && !alertedIdsRef.current.has(message.id)) {
+        alertedIdsRef.current.add(message.id);
+        if (alertsEnabledRef.current) {
+          notifyIncomingPcMessage(message);
+        }
+      }
+    });
+
+    return () => {
+      if (typeof unsubscribe === 'function') {
+        unsubscribe();
+      }
+    };
+  }, [recordSavedTransferPath]);
 
   // Unlock Web Audio context on first interaction & keep Notification permission in sync
   useEffect(() => {
@@ -822,9 +1004,11 @@ function OfficeDeskWorkspace({
     }
   }, [recordSavedTransferPath]);
 
-  // Auto-save incoming PC-to-PC file into SiteDrop/<SenderPC> - Office PC/
+  // Auto-save incoming PC-to-PC file into SiteDrop/<SenderPCName> PC/
   // For Cloud PC-to-PC messages addressed to this PC, implements Receive -> Save Locally -> Auto-Delete Relay.
   const processPcMessageSaveAndRelay = useCallback(async (message: PcDirectMessage) => {
+    // Fast LAN PC-to-PC files are already saved once on disk by SiteDrop Desktop at message.savedPath
+    if (message.savedPath) return;
     if (message.toPc.trim().toLowerCase() !== myPcRef.current.trim().toLowerCase()) return;
     if (pendingDeletedPcMsgIdsRef.current.has(message.id)) return;
 

@@ -8,6 +8,7 @@ import {
 } from 'react';
 import {
   Check,
+  Cloud,
   Copy,
   Download,
   FolderCheck,
@@ -24,14 +25,17 @@ import {
 import { copyLoadedImageToClipboard, copyTextToClipboard } from '../lib/copyImage';
 import { downloadTransferDirectly, printTransferDirectly } from '../lib/directPrint';
 import { downloadTransferBlob } from '../lib/officeStore';
-import { openDesktopSavedFileOrFolder } from '../lib/pcAutoSave';
+import { buildPcSenderFolderName, openDesktopSavedFileOrFolder } from '../lib/pcAutoSave';
 import {
+  isDesktopPcLanAvailable,
   isPcTextOnlyMessage,
   isPcVoiceOnlyMessage,
   pcMessageToTransferAdapter,
+  resolveDesktopPeerLanEndpoint,
   sendPcDirectFileMessage,
   sendPcDirectTextMessage,
   sendPcDirectVoiceMessage,
+  type DesktopLanPcEndpoint,
 } from '../lib/pcChatStore';
 import {
   FILE_INPUT_ACCEPT,
@@ -52,6 +56,7 @@ import type { OnlineOfficePeer } from '../lib/webrtcP2P';
 import {
   BLUEPRINT_LIMITS,
   type FileTransfer,
+  type OfficePc,
   type OfficePcName,
   type PcDirectMessage,
   type VoiceNoteAttachment,
@@ -69,6 +74,9 @@ interface PcDirectChatPaneProps {
   myPc: OfficePcName;
   peerPc: OfficePcName;
   isPeerOnline: boolean;
+  isPeerFastLan: boolean;
+  officePcs: OfficePc[];
+  discoveredLanPcs: DesktopLanPcEndpoint[];
   onlinePeers: OnlineOfficePeer[];
   mySessionId: string;
   messages: PcDirectMessage[];
@@ -88,6 +96,9 @@ export function PcDirectChatPane({
   myPc,
   peerPc,
   isPeerOnline,
+  isPeerFastLan,
+  officePcs,
+  discoveredLanPcs,
   onlinePeers,
   mySessionId,
   messages,
@@ -103,6 +114,7 @@ export function PcDirectChatPane({
   const [sending, setSending] = useState(false);
   const [uploadPercent, setUploadPercent] = useState(0);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [verifiedFastLan, setVerifiedFastLan] = useState(false);
 
   // Message actions state
   const [printingId, setPrintingId] = useState<string | null>(null);
@@ -130,7 +142,53 @@ export function PcDirectChatPane({
     // Reset transient errors and confirmations when switching peer PC
     setActionError(null);
     setDeleteDialog(null);
+    setVerifiedFastLan(false);
   }, [peerPc]);
+
+  // Asynchronously verify active peer PC's LAN endpoint (UDP discovery + Firestore lanIp fallback with 30s cache)
+  useEffect(() => {
+    if (!isDesktopPcLanAvailable()) {
+      setVerifiedFastLan(false);
+      return;
+    }
+
+    let cancelled = false;
+    const verifyPeerLan = async () => {
+      if (cancelled) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      try {
+        const endpoint = await resolveDesktopPeerLanEndpoint(peerPc, officePcs, {
+          discoveredOverride: discoveredLanPcs,
+        });
+        if (!cancelled) {
+          setVerifiedFastLan(Boolean(endpoint));
+        }
+      } catch {
+        if (!cancelled) {
+          setVerifiedFastLan(false);
+        }
+      }
+    };
+
+    void verifyPeerLan();
+    const intervalId = window.setInterval(() => {
+      void verifyPeerLan();
+    }, 10_000);
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void verifyPeerLan();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [peerPc, officePcs, discoveredLanPcs]);
+
+  const isFastLanReachable = isPeerFastLan || verifiedFastLan;
 
   useEffect(() => {
     return () => {
@@ -144,9 +202,10 @@ export function PcDirectChatPane({
     if (picked.length === 0) return;
 
     setActionError(null);
+    const allowLargeLan = isDesktopPcLanAvailable();
     const valid: File[] = [];
     for (const file of picked) {
-      const err = validateSelectedFile(file);
+      const err = validateSelectedFile(file, { allowLargeLan });
       if (err) {
         setActionError(getFriendlyErrorMessage(err));
         continue;
@@ -164,19 +223,24 @@ export function PcDirectChatPane({
       setSending(true);
       setActionError(null);
       try {
-        await sendPcDirectVoiceMessage({
+        const res = await sendPcDirectVoiceMessage({
           fromPc: myPc,
           toPc: peerPc,
           voiceNote,
           note: '',
+          officePcs,
+          discoveredLanPcs,
         });
+        if (res.localWifiMessage) {
+          onLocalWifiMessageSent(res.localWifiMessage);
+        }
       } catch (err) {
         setActionError(getFriendlyErrorMessage(err));
       } finally {
         setSending(false);
       }
     },
-    [myPc, peerPc, sending]
+    [myPc, peerPc, sending, officePcs, discoveredLanPcs, onLocalWifiMessageSent]
   );
 
   const {
@@ -227,6 +291,8 @@ export function PcDirectChatPane({
               note: idx === 0 ? trimmed : '',
               onlinePeers,
               mySessionId,
+              officePcs,
+              discoveredLanPcs,
               onProgress: (pct) => {
                 perFilePct[idx] = pct;
                 updateAggregate();
@@ -250,11 +316,16 @@ export function PcDirectChatPane({
         return;
       }
 
-      await sendPcDirectTextMessage({
+      const textRes = await sendPcDirectTextMessage({
         fromPc: myPc,
         toPc: peerPc,
         note: trimmed,
+        officePcs,
+        discoveredLanPcs,
       });
+      if (textRes.localWifiMessage) {
+        onLocalWifiMessageSent(textRes.localWifiMessage);
+      }
       setComposerText('');
     } catch (err) {
       setActionError(getFriendlyErrorMessage(err));
@@ -406,16 +477,39 @@ export function PcDirectChatPane({
             <span
               aria-hidden="true"
               className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-white ${
-                isPeerOnline ? 'bg-emerald-500' : 'bg-slate-300'
+                isFastLanReachable || isPeerOnline ? 'bg-emerald-500' : 'bg-slate-300'
               }`}
             />
           </div>
           <div className="min-w-0">
-            <h1 className="font-display text-sm font-bold text-slate-900 truncate leading-tight">
-              {peerPc}
-            </h1>
+            <div className="flex items-center gap-2 min-w-0">
+              <h1 className="font-display text-sm font-bold text-slate-900 truncate leading-tight">
+                {peerPc}
+              </h1>
+              {isFastLanReachable ? (
+                <span
+                  title="Same Office LAN — unlimited zero-compression transfer"
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-50 border border-emerald-200/80 text-[10.5px] font-semibold text-emerald-700 shrink-0"
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+                  <span>Fast LAN</span>
+                </span>
+              ) : (
+                <span
+                  title="Sending via Cloud Relay (up to 50 MB)"
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-sky-50 border border-sky-200/80 text-[10.5px] font-semibold text-sky-700 shrink-0"
+                >
+                  <Cloud className="w-2.5 h-2.5 shrink-0" />
+                  <span>Cloud</span>
+                </span>
+              )}
+            </div>
             <p className="text-xs text-slate-500 truncate mt-0.5">
-              {isPeerOnline ? 'Online' : 'Offline'}
+              {isFastLanReachable
+                ? 'Fast LAN ready · Direct PC transfer'
+                : isPeerOnline
+                  ? 'Online · Cloud relay'
+                  : 'Offline · Cloud relay'}
             </p>
           </div>
         </div>
@@ -542,7 +636,7 @@ export function PcDirectChatPane({
                         <span className="font-mono tabular-nums">{clock}</span>
                         {msg.transferMode === 'wifi' && (
                           <span
-                            title="Delivered over Direct Wi-Fi"
+                            title="Delivered over Fast LAN / Direct Wi-Fi"
                             className="inline-flex items-center gap-0.5 text-emerald-600 font-medium"
                           >
                             <Wifi className="w-3 h-3" />
@@ -550,7 +644,7 @@ export function PcDirectChatPane({
                         )}
                         {!isMine && isAutoSaved && (
                           <span
-                            title={`Auto-saved to SiteDrop/${msg.fromPc} - Office PC/`}
+                            title={`Auto-saved to SiteDrop/${buildPcSenderFolderName(msg.fromPc)}/`}
                             className="inline-flex items-center gap-0.5 text-emerald-600 font-medium"
                           >
                             <FolderCheck className="w-3 h-3" />

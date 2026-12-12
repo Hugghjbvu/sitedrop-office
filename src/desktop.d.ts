@@ -40,6 +40,23 @@ export interface SiteDropLanFileReceivedItem {
   [key: string]: unknown;
 }
 
+export interface SiteDropLanPcMessageReceivedItem {
+  messageId: string;
+  fromPc: string;
+  toPc: string;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  note: string;
+  savedPath?: string;
+  fileUrl?: string;
+  voiceNoteData?: string;
+  voiceNoteMimeType?: string;
+  voiceNoteDurationSec?: number;
+  transferMode?: string;
+  [key: string]: unknown;
+}
+
 export interface SiteDropLanInfo {
   ip?: string;
   lanIp?: string;
@@ -61,6 +78,34 @@ export interface SiteDropDesktopBridge {
   setActivePcName?: (pcName: string) => void;
   onLanFileReceived?: (cb: (item: SiteDropLanFileReceivedItem) => void) => () => void;
   getLanInfo?: () => SiteDropLanInfo | Promise<SiteDropLanInfo>;
+  discoverLanPcs?: () => Promise<Array<{ pcName: string; ip: string; port: number; url: string }>>;
+  pingLanPc?: (ip: string, port: number) => Promise<boolean>;
+  getFilePath?: (file: File) => string;
+  sendPcLanFile?: (payload: {
+    ip: string;
+    port: number;
+    fromPc: string;
+    toPc: string;
+    fileName: string;
+    mimeType: string;
+    note: string;
+    messageId: string;
+    filePath?: string;
+    bytes?: Uint8Array;
+  }) => Promise<{ ok: boolean; messageId?: string; fileSize?: number; reason?: string }>;
+  sendPcLanMessage?: (payload: {
+    ip: string;
+    port: number;
+    fromPc: string;
+    toPc: string;
+    note: string;
+    messageId: string;
+    voiceNoteData?: string;
+    voiceNoteMimeType?: string;
+    voiceNoteDurationSec?: number;
+  }) => Promise<{ ok: boolean; messageId?: string; reason?: string }>;
+  onLanPcMessageReceived?: (cb: (item: SiteDropLanPcMessageReceivedItem) => void) => () => void;
+  onLanPcUploadProgress?: (cb: (progress: { messageId: string; percent: number }) => void) => () => void;
 }
 
 export interface SiteDropAndroidBridge {

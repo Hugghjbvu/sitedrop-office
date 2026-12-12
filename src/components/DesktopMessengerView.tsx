@@ -66,11 +66,14 @@ import {
 } from './VoiceRecordingControls';
 import {
   buildPcPairKey,
+  discoverDesktopLanPcs,
+  findCachedOrDiscoveredDesktopLanEndpoint,
   getOtherOfficePcs,
   isPcTextOnlyMessage,
   isPcVoiceOnlyMessage,
   loadPcReadTimestamps,
   savePcReadTimestamps,
+  type DesktopLanPcEndpoint,
 } from '../lib/pcChatStore';
 import { filterExactPcPeers, type OnlineOfficePeer } from '../lib/webrtcP2P';
 import {
@@ -252,6 +255,51 @@ export function DesktopMessengerView({
   const [pcReadTimestamps, setPcReadTimestamps] = useState<Record<string, number>>(() =>
     loadPcReadTimestamps()
   );
+  const [discoveredLanPcs, setDiscoveredLanPcs] = useState<DesktopLanPcEndpoint[]>([]);
+
+  // Poll local LAN peer Office PCs every 10s in the background (non-blocking, works even offline)
+  useEffect(() => {
+    if (
+      typeof window === 'undefined' ||
+      typeof window.siteDropDesktop?.discoverLanPcs !== 'function'
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    let inFlight = false;
+
+    const runDiscovery = async () => {
+      if (cancelled || inFlight) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      inFlight = true;
+      try {
+        const found = await discoverDesktopLanPcs();
+        if (!cancelled) {
+          setDiscoveredLanPcs(found);
+        }
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    void runDiscovery();
+    const intervalId = window.setInterval(() => {
+      void runDiscovery();
+    }, 10_000);
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void runDiscovery();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, []);
 
   // Per-bubble actions & Delete state
   const [hiddenIds] = useState<Set<string>>(() => loadHiddenMessageIds());
@@ -445,7 +493,8 @@ export function DesktopMessengerView({
         }
 
         const isOnline = filterExactPcPeers(onlinePeers, peerPc, mySessionId).length > 0;
-        let lastPreview = isOnline ? 'Online' : 'Offline';
+        const isFastLan = Boolean(findCachedOrDiscoveredDesktopLanEndpoint(peerPc, discoveredLanPcs));
+        let lastPreview = isFastLan ? 'Fast LAN' : isOnline ? 'Online' : 'Offline';
         if (lastMsg) {
           const prefix = lastMsg.fromPc === myPc ? 'You: ' : '';
           if (isPcVoiceOnlyMessage(lastMsg)) {
@@ -467,6 +516,7 @@ export function DesktopMessengerView({
           lastPreview,
           unreadCount,
           isOnline,
+          isFastLan,
         };
       })
       .filter((entry) => {
@@ -476,7 +526,16 @@ export function DesktopMessengerView({
           `${m.fileName} ${m.note}`.toLowerCase().includes(q)
         );
       });
-  }, [otherOfficePcs, myPc, visiblePcMessages, pcReadTimestamps, onlinePeers, mySessionId, searchQuery]);
+  }, [
+    otherOfficePcs,
+    myPc,
+    visiblePcMessages,
+    pcReadTimestamps,
+    onlinePeers,
+    mySessionId,
+    searchQuery,
+    discoveredLanPcs,
+  ]);
 
   const totalPcUnreadCount = useMemo(() => {
     let total = 0;
@@ -1400,9 +1459,15 @@ export function DesktopMessengerView({
                         <div className="relative w-9 h-9 rounded-full bg-slate-900 text-white flex items-center justify-center shrink-0">
                           <Monitor className="w-4 h-4" />
                           <span
-                            aria-label={entry.isOnline ? 'Online' : 'Offline'}
+                            aria-label={
+                              entry.isFastLan
+                                ? 'Fast LAN'
+                                : entry.isOnline
+                                  ? 'Online'
+                                  : 'Offline'
+                            }
                             className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-white ${
-                              entry.isOnline ? 'bg-emerald-500' : 'bg-slate-300'
+                              entry.isFastLan || entry.isOnline ? 'bg-emerald-500' : 'bg-slate-300'
                             }`}
                           />
                         </div>
@@ -1559,6 +1624,9 @@ export function DesktopMessengerView({
           myPc={myPc}
           peerPc={activePcThread.peerPc}
           isPeerOnline={activePcThread.isOnline}
+          isPeerFastLan={activePcThread.isFastLan}
+          officePcs={officePcs}
+          discoveredLanPcs={discoveredLanPcs}
           onlinePeers={onlinePeers}
           mySessionId={mySessionId}
           messages={activePcThread.messages}
