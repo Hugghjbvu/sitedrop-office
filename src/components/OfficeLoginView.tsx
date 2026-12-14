@@ -15,6 +15,7 @@ import { signInOfficeWithEmail } from '../lib/officeAuth';
 import { getFriendlyErrorMessage } from '../lib/friendlyErrors';
 import { BLUEPRINT_LIMITS, type OfficePc, type OfficePcName } from '../types';
 import { ErrorBanner } from './ErrorBanner';
+import { ForgotPasswordModal } from './ForgotPasswordModal';
 
 interface OfficeLoginViewProps {
   accessDeniedMessage?: string | null;
@@ -30,6 +31,7 @@ export function OfficeLoginView({
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [forgotOpen, setForgotOpen] = useState(false);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -149,6 +151,16 @@ export function OfficeLoginView({
                 {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
             </div>
+            <div className="flex justify-end pt-0.5">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => setForgotOpen(true)}
+                className="text-xs font-semibold text-orange-600 hover:text-orange-700 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                Forgot Password?
+              </button>
+            </div>
           </div>
 
           <button
@@ -167,6 +179,13 @@ export function OfficeLoginView({
           </button>
         </form>
       </div>
+
+      <ForgotPasswordModal
+        open={forgotOpen}
+        initialEmail={email}
+        accent="navy"
+        onClose={() => setForgotOpen(false)}
+      />
     </div>
   );
 }

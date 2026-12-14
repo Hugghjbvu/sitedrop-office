@@ -50,9 +50,7 @@ import type { User } from 'firebase/auth';
 import {
   checkIsOfficeOperator,
   clearOfficePcIdentity,
-  hasCachedOfficeSession,
   isOfficeHashRoute,
-  loadCachedStaffSession,
   loadSavedOfficePcIdentity,
   markOfficeSessionVerified,
   markStaffSessionVerified,
@@ -61,6 +59,7 @@ import {
   signOutOffice,
   signOutStaff,
   subscribeOfficeAuth,
+  waitForFirebaseAuthReady,
 } from './lib/officeAuth';
 import {
   addOfficePc,
@@ -182,13 +181,15 @@ function matchesOfficePc(transfer: FileTransfer, myPc: OfficePcName): boolean {
 interface StaffAuthenticatedAppProps {
   userUid: string;
   userEmail?: string;
+  authUser: User;
   isFirebaseAuthed: boolean;
-  onSignOut: () => void;
+  onSignOut: () => Promise<void>;
 }
 
 function StaffAuthenticatedApp({
   userUid,
   userEmail,
+  authUser,
   isFirebaseAuthed,
   onSignOut,
 }: StaffAuthenticatedAppProps) {
@@ -227,6 +228,8 @@ function StaffAuthenticatedApp({
       <MobileMessengerView
         currentUserUid={userUid}
         currentUserEmail={userEmail}
+        authUser={authUser}
+        isFirebaseAuthed={isFirebaseAuthed}
         onSignOut={onSignOut}
         officeReturns={officeReturns}
         officePcNames={officePcNames}
@@ -243,18 +246,20 @@ interface OfficeDeskWorkspaceProps {
   myPc: OfficePcName;
   officePcs: OfficePc[];
   officePcsLoaded: boolean;
+  authUser: User;
   isFirebaseAuthed: boolean;
   onSelectMyPc: (pc: OfficePcName) => void;
   onAddPc: (name: string) => Promise<OfficePc>;
   onRenamePc: (pc: OfficePc, nextName: string) => Promise<string>;
   onDeletePc: (pc: OfficePc) => Promise<void>;
-  onSignOut: () => void;
+  onSignOut: () => Promise<void>;
 }
 
 function OfficeDeskWorkspace({
   myPc,
   officePcs,
   officePcsLoaded,
+  authUser,
   isFirebaseAuthed,
   onSelectMyPc,
   onAddPc,
@@ -2008,6 +2013,12 @@ function OfficeDeskWorkspace({
         onRenamePc={onRenamePc}
         onDeletePc={onDeletePc}
         onSignOut={onSignOut}
+        operatorEmail={authUser.email || undefined}
+        operatorUid={authUser.uid}
+        operatorDisplayName={authUser.displayName || undefined}
+        operatorPhotoUrl={authUser.photoURL || undefined}
+        authUser={authUser}
+        isFirebaseAuthed={isFirebaseAuthed}
         onlinePeers={onlinePeers}
         mySessionId={mySessionId}
         pcMessages={pcMessages}
@@ -2062,11 +2073,13 @@ function OfficeDeskWorkspace({
 }
 
 interface OfficeAuthenticatedAppProps {
+  authUser: User;
   isFirebaseAuthed: boolean;
   onSignedOut?: () => void;
 }
 
 function OfficeAuthenticatedApp({
+  authUser,
   isFirebaseAuthed,
   onSignedOut,
 }: OfficeAuthenticatedAppProps) {
@@ -2091,21 +2104,23 @@ function OfficeAuthenticatedApp({
     [officePcs]
   );
 
-  const handleSignOut = useCallback(() => {
-    void signOutOffice().finally(() => {
+  const handleSignOut = useCallback(async () => {
+    try {
+      await signOutOffice();
+    } finally {
       onSignedOut?.();
-    });
+    }
   }, [onSignedOut]);
 
   const handleSelectPc = useCallback(
     (pc: OfficePcName) => {
       const saved = saveOfficePcIdentity(pc);
       if (isFirebaseAuthed) {
-        markOfficeSessionVerified();
+        markOfficeSessionVerified(authUser.email, authUser.uid);
       }
       setMyPc(saved);
     },
-    [isFirebaseAuthed]
+    [authUser.email, authUser.uid, isFirebaseAuthed]
   );
 
   const handleAddPc = useCallback(
@@ -2150,7 +2165,7 @@ function OfficeAuthenticatedApp({
         officePcs={effectiveOfficePcs}
         onSelectPc={handleSelectPc}
         onAddPc={handleAddPc}
-        onSignOut={handleSignOut}
+        onSignOut={() => void handleSignOut()}
       />
     );
   }
@@ -2160,6 +2175,7 @@ function OfficeAuthenticatedApp({
       myPc={myPc}
       officePcs={effectiveOfficePcs}
       officePcsLoaded={officePcsLoaded && officePcs.length > 0}
+      authUser={authUser}
       isFirebaseAuthed={isFirebaseAuthed}
       onSelectMyPc={handleSelectPc}
       onAddPc={handleAddPc}
@@ -2172,99 +2188,57 @@ function OfficeAuthenticatedApp({
 
 function SiteDropRouter() {
   const isOfficeRoute = useIsOfficeRoute();
-  const isOfflineStart = typeof navigator !== 'undefined' && navigator.onLine === false;
-  const initialOfflineOffice = isOfflineStart && hasCachedOfficeSession();
-  const initialOfflineStaff = isOfflineStart && !initialOfflineOffice ? loadCachedStaffSession() : null;
 
-  const [authReady, setAuthReady] = useState<boolean>(
-    initialOfflineOffice || Boolean(initialOfflineStaff)
-  );
+  // Always wait for Firebase Auth initialization before displaying any login screen.
+  // Never bypass Firebase Authentication using cached local profiles.
+  const [authReady, setAuthReady] = useState<boolean>(false);
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [isOperator, setIsOperator] = useState<boolean>(false);
-  const [offlineOfficeActive, setOfflineOfficeActive] = useState<boolean>(initialOfflineOffice);
-  const [offlineStaffSession, setOfflineStaffSession] = useState<{
-    uid: string;
-    email?: string;
-  } | null>(initialOfflineStaff ? { uid: initialOfflineStaff.uid, email: initialOfflineStaff.email } : null);
 
   useEffect(() => {
-    let authSettled = false;
+    let active = true;
     let checkGeneration = 0;
+    let unsubscribe: (() => void) | null = null;
 
-    // If internet is down or Firebase Auth times out on an offline Wi-Fi router,
-    // unlock using the last verified offline session (Office PC or Staff UID).
-    const timeoutId = window.setTimeout(() => {
-      if (authSettled) return;
-      if (hasCachedOfficeSession()) {
-        setOfflineOfficeActive(true);
-      } else {
-        const cachedStaff = loadCachedStaffSession();
-        if (cachedStaff) {
-          setOfflineStaffSession({ uid: cachedStaff.uid, email: cachedStaff.email });
-        }
-      }
-      setAuthReady(true);
-    }, 2_500);
-
-    const unsubscribe = subscribeOfficeAuth((user) => {
-      authSettled = true;
-      window.clearTimeout(timeoutId);
+    const resolveAuthenticatedUser = (user: User | null) => {
       const gen = ++checkGeneration;
-
-      if (user) {
-        void checkIsOfficeOperator(user)
-          .then((operatorAllowed) => {
-            if (gen !== checkGeneration) return;
-            setAuthUser(user);
-            setIsOperator(operatorAllowed);
-            setOfflineOfficeActive(false);
-            setOfflineStaffSession(null);
-            if (operatorAllowed) {
-              markOfficeSessionVerified(user.email);
-            } else {
-              markStaffSessionVerified(user.uid, user.email);
-            }
-            setAuthReady(true);
-          })
-          .catch(() => {
-            if (gen !== checkGeneration) return;
-            setAuthUser(user);
-            setIsOperator(false);
-            setOfflineOfficeActive(false);
-            setOfflineStaffSession(null);
-            markStaffSessionVerified(user.uid, user.email);
-            setAuthReady(true);
-          });
+      if (!user) {
+        setAuthUser(null);
+        setIsOperator(false);
+        setAuthReady(true);
         return;
       }
 
-      // If browser is offline and a verified session is cached locally, keep Fast LAN available
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-        if (hasCachedOfficeSession()) {
-          setAuthUser(null);
-          setIsOperator(false);
-          setOfflineOfficeActive(true);
-          setOfflineStaffSession(null);
+      void checkIsOfficeOperator(user)
+        .then((operatorAllowed) => {
+          if (!active || gen !== checkGeneration) return;
+          setAuthUser(user);
+          setIsOperator(operatorAllowed);
+          if (operatorAllowed) {
+            markOfficeSessionVerified(user.email, user.uid);
+          } else {
+            markStaffSessionVerified(user.uid, user.email);
+          }
           setAuthReady(true);
-          return;
-        }
-        const cachedStaff = loadCachedStaffSession();
-        if (cachedStaff) {
-          setAuthUser(null);
+        })
+        .catch(() => {
+          if (!active || gen !== checkGeneration) return;
+          setAuthUser(user);
           setIsOperator(false);
-          setOfflineOfficeActive(false);
-          setOfflineStaffSession({ uid: cachedStaff.uid, email: cachedStaff.email });
+          markStaffSessionVerified(user.uid, user.email);
           setAuthReady(true);
-          return;
-        }
-      }
+        });
+    };
 
-      setAuthUser(null);
-      setIsOperator(false);
-      setOfflineOfficeActive(false);
-      setOfflineStaffSession(null);
-      setAuthReady(true);
-    });
+    void waitForFirebaseAuthReady()
+      .catch(() => null)
+      .then(() => {
+        if (!active) return;
+        unsubscribe = subscribeOfficeAuth((user) => {
+          if (!active) return;
+          resolveAuthenticatedUser(user);
+        });
+      });
 
     const handleOnline = () => {
       void reconnectFirebaseInBackground();
@@ -2272,10 +2246,10 @@ function SiteDropRouter() {
     window.addEventListener('online', handleOnline);
 
     return () => {
+      active = false;
       checkGeneration += 1;
-      window.clearTimeout(timeoutId);
       window.removeEventListener('online', handleOnline);
-      unsubscribe();
+      unsubscribe?.();
     };
   }, []);
 
@@ -2303,28 +2277,30 @@ function SiteDropRouter() {
     };
   }, [authReady]);
 
-  const handleSignOutStaff = useCallback(() => {
-    void signOutStaff().finally(() => {
+  const handleSignOutStaff = useCallback(async () => {
+    try {
+      await signOutStaff();
+    } finally {
       setAuthUser(null);
       setIsOperator(false);
-      setOfflineStaffSession(null);
-    });
+    }
   }, []);
 
   if (!authReady) {
-    // Branded splash overlay (#sitedrop-splash) stays cleanly on top until authReady is true
+    // Branded splash overlay (#sitedrop-splash) stays cleanly on top until Firebase Auth initializes
     return <div className="h-[100dvh] w-full bg-[#f8fafc]" />;
   }
 
-  // Authorized Office Operators (or verified cached offline Office PCs) open the Office Dashboard
-  if ((authUser && isOperator) || offlineOfficeActive) {
+  // Authorized Office Operators open the Office Dashboard (keyed by UID for clean account switches)
+  if (authUser && isOperator) {
     return (
       <OfficeAuthenticatedApp
-        isFirebaseAuthed={Boolean(authUser && isOperator)}
+        key={authUser.uid}
+        authUser={authUser}
+        isFirebaseAuthed={true}
         onSignedOut={() => {
           setAuthUser(null);
           setIsOperator(false);
-          setOfflineOfficeActive(false);
         }}
       />
     );
@@ -2338,29 +2314,20 @@ function SiteDropRouter() {
             ? 'This account is signed in as Staff. Sign out to log in with an authorized Office PC operator account.'
             : null
         }
-        onSignOutCurrent={authUser ? handleSignOutStaff : undefined}
+        onSignOutCurrent={authUser ? () => void handleSignOutStaff() : undefined}
       />
     );
   }
 
-  // Authenticated Staff user (persistent Firebase UID) or offline cached staff session
+  // Authenticated Staff user (persistent Firebase UID, keyed by UID so switching accounts resets all React state)
   if (authUser) {
     return (
       <StaffAuthenticatedApp
+        key={authUser.uid}
         userUid={authUser.uid}
         userEmail={authUser.email || undefined}
+        authUser={authUser}
         isFirebaseAuthed={true}
-        onSignOut={handleSignOutStaff}
-      />
-    );
-  }
-
-  if (offlineStaffSession) {
-    return (
-      <StaffAuthenticatedApp
-        userUid={offlineStaffSession.uid}
-        userEmail={offlineStaffSession.email}
-        isFirebaseAuthed={false}
         onSignOut={handleSignOutStaff}
       />
     );

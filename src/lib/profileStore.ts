@@ -99,3 +99,29 @@ export function saveUserProfile(profile: UserProfile, uid?: string): UserProfile
 
   return clean;
 }
+
+/**
+ * Clears locally cached profile data on logout/account switch so a subsequent
+ * account on the same device never sees the previous user's cached name/photo/role.
+ * Does NOT delete the user's cloud profile in Firestore `staff_profiles/{uid}`.
+ */
+export function clearUserProfileCache(uid?: string): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    if (uid && isValidUid(uid)) {
+      localStorage.removeItem(uidKey(ROLE_KEY, uid));
+      localStorage.removeItem(uidKey(NAME_KEY, uid));
+      localStorage.removeItem(uidKey(AVATAR_KEY, uid));
+      if (localStorage.getItem(BOUND_UID_KEY) === uid) {
+        localStorage.removeItem(BOUND_UID_KEY);
+      }
+    }
+    // Always clear legacy un-scoped keys so a new account never inherits stale local values
+    localStorage.removeItem(ROLE_KEY);
+    localStorage.removeItem(NAME_KEY);
+    localStorage.removeItem(AVATAR_KEY);
+    localStorage.removeItem(BOUND_UID_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}

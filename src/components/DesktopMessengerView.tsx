@@ -27,6 +27,7 @@ import {
   Send,
   SlidersHorizontal,
   Trash2,
+  UserCircle,
   Wifi,
   X,
 } from 'lucide-react';
@@ -113,15 +114,18 @@ import {
   openDesktopSavedFileOrFolder,
 } from '../lib/pcAutoSave';
 import { resolveStaffAvatar } from '../lib/staffProfilesStore';
+import type { AuthUserLike } from '../lib/officeAuth';
 import { AttachmentQueueTray } from './AttachmentQueueTray';
 import { AttachPopupMenu } from './AttachPopupMenu';
 import { AutoGrowTextarea } from './AutoGrowTextarea';
 import { ChatFileDropZone } from './ChatFileDropZone';
 import { DeleteActionModal } from './DeleteActionModal';
+import { DesktopAccountSettingsModal } from './DesktopAccountSettingsModal';
 import { ErrorBanner } from './ErrorBanner';
 import { FileTypeIcon } from './FileTypeIcon';
 import { ForwardedBadge } from './ForwardedBadge';
 import { ForwardRecipientModal } from './ForwardRecipientModal';
+import { LogoutConfirmModal } from './LogoutConfirmModal';
 import { ManageOfficePcsModal } from './ManageOfficePcsModal';
 import {
   MessageContextMenu,
@@ -150,7 +154,13 @@ interface DesktopMessengerViewProps {
   onAddPc: (name: string) => Promise<OfficePc>;
   onRenamePc: (pc: OfficePc, nextName: string) => Promise<string>;
   onDeletePc: (pc: OfficePc) => Promise<void>;
-  onSignOut: () => void;
+  onSignOut: () => void | Promise<void>;
+  operatorEmail?: string;
+  operatorUid?: string;
+  operatorDisplayName?: string;
+  operatorPhotoUrl?: string;
+  authUser?: AuthUserLike | null;
+  isFirebaseAuthed?: boolean;
   onlinePeers: OnlineOfficePeer[];
   mySessionId: string;
   pcMessages: PcDirectMessage[];
@@ -224,6 +234,12 @@ export function DesktopMessengerView({
   onRenamePc,
   onDeletePc,
   onSignOut,
+  operatorEmail,
+  operatorUid,
+  operatorDisplayName,
+  operatorPhotoUrl,
+  authUser,
+  isFirebaseAuthed = true,
   onlinePeers,
   mySessionId,
   pcMessages,
@@ -335,6 +351,8 @@ export function DesktopMessengerView({
     null
   );
   const [forwardToast, setForwardToast] = useState<string | null>(null);
+  const [accountSettingsOpen, setAccountSettingsOpen] = useState(false);
+  const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
 
   // Bottom WhatsApp-style Reply & Private File composer state (scoped per authenticated recipient thread)
   const [replyTarget, setReplyTarget] = useState<FileTransfer | null>(null);
@@ -1503,9 +1521,19 @@ export function DesktopMessengerView({
 
               <button
                 type="button"
-                onClick={onSignOut}
+                onClick={() => setAccountSettingsOpen(true)}
+                aria-label="Account settings"
+                title="Account Settings & Change Password"
+                className="w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-slate-900 hover:border-slate-300 hover:bg-slate-50 flex items-center justify-center shrink-0 transition-all duration-150 active:scale-95 cursor-pointer"
+              >
+                <UserCircle className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setLogoutConfirmOpen(true)}
                 aria-label="Sign out of Office Desk"
-                title="Sign out of Office Desk"
+                title="Log out of Office Desk"
                 className="w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-400 hover:text-red-600 hover:border-red-200 hover:bg-red-50 flex items-center justify-center shrink-0 transition-all duration-150 active:scale-95 cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />
@@ -1991,7 +2019,9 @@ export function DesktopMessengerView({
             hasOpenModal ||
             managePcsModal.open ||
             pcSelectorOpen ||
-            forwardModalMessages !== null
+            forwardModalMessages !== null ||
+            accountSettingsOpen ||
+            logoutConfirmOpen
           }
           draftsByPeer={pcDrafts}
           onUpdatePeerDraft={handleUpdatePcDraft}
@@ -2018,6 +2048,8 @@ export function DesktopMessengerView({
           managePcsModal.open ||
           pcSelectorOpen ||
           forwardModalMessages !== null ||
+          accountSettingsOpen ||
+          logoutConfirmOpen ||
           hasOpenModal
         }
         onDropFiles={(files, rejected) => void handleEnqueueStaffFiles(files, rejected)}
@@ -3148,6 +3180,34 @@ export function DesktopMessengerView({
               ? `Forwarded privately to ${recipientNames[0]}`
               : `Forwarded privately to ${recipientNames.length} recipients`;
           setForwardToast(label);
+        }}
+      />
+
+      {/* Desktop Account Settings Modal (Account Details, Change Password, Logout) */}
+      <DesktopAccountSettingsModal
+        open={accountSettingsOpen}
+        myPc={myPc}
+        operatorEmail={operatorEmail}
+        operatorUid={operatorUid}
+        operatorDisplayName={operatorDisplayName}
+        operatorPhotoUrl={operatorPhotoUrl}
+        authUser={authUser}
+        isFirebaseAuthed={isFirebaseAuthed}
+        onRequestLogout={() => setLogoutConfirmOpen(true)}
+        onClose={() => setAccountSettingsOpen(false)}
+      />
+
+      {/* Safe Logout Confirmation Dialog with Active Transfer Warning */}
+      <LogoutConfirmModal
+        open={logoutConfirmOpen}
+        hasActiveTransfers={
+          staffSendingKeys.size > 0 || pcSendingPeers.size > 0 || forwardModalMessages !== null
+        }
+        accountEmail={operatorEmail || authUser?.email || undefined}
+        onCancel={() => setLogoutConfirmOpen(false)}
+        onConfirm={async () => {
+          setLogoutConfirmOpen(false);
+          await onSignOut();
         }}
       />
     </div>

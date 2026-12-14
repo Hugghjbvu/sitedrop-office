@@ -1,26 +1,47 @@
 import {
   browserLocalPersistence,
   createUserWithEmailAndPassword,
+  EmailAuthProvider,
   GoogleAuthProvider,
   onAuthStateChanged,
+  reauthenticateWithCredential,
+  sendPasswordResetEmail,
   setPersistence,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updatePassword,
+  type AuthCredential,
   type User,
 } from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
 import { SHARED_OFFICE_ID, type OfficePcName } from '../types';
-import { auth, db } from './firebase';
+import { auth, authPersistenceReady, db } from './firebase';
+import { clearHiddenMessageIdsForUid } from './localHiddenStore';
+import { clearLocalSentStoreForUid } from './localSentStore';
+import { clearPcLocalHistoryStore } from './pcLocalHistoryStore';
+import { clearUserProfileCache } from './profileStore';
 import { isValidUid, sanitizeOfficePcName } from './validation';
 
 const OFFICE_PC_IDENTITY_KEY = 'sitedrop_my_pc';
 const OFFICE_SESSION_CACHE_KEY = 'sitedrop_office_session_verified_v1';
 const STAFF_SESSION_CACHE_KEY = 'sitedrop_staff_session_v1';
 
-export const BOOTSTRAPPED_ADMIN_EMAIL = 'shehzadrajri@gmail.com';
+// Additional account-specific localStorage keys cleared on logout/account switching
+const TARGET_PC_STORAGE_KEY = 'sitedrop_target_pc';
+const FIRST_JOINED_AT_STORAGE_KEY = 'sitedrop_first_joined_at_v1';
+const SAVED_IDS_STORAGE_KEY = 'sitedrop_saved_ids_v1';
+const SAVED_PATHS_STORAGE_KEY = 'sitedrop_saved_paths_v1';
+const PC_READ_TIMESTAMPS_KEY = 'sitedrop_pc_read_timestamps_v1';
+const STAFF_PROFILE_SIG_PREFIX = 'sitedrop_staff_profile_sig_uid_v2_';
 
-interface CachedOfficeSession {
+export const BOOTSTRAPPED_ADMIN_EMAIL = 'shehzadrajri@gmail.com';
+export const MIN_PASSWORD_LENGTH = 8;
+export const PASSWORD_RESET_RESEND_SECONDS = 60;
+export const GENERIC_PASSWORD_RESET_SUCCESS_MESSAGE =
+  'If an account exists for that email, a password reset link has been sent. Please check your inbox and spam folder.';
+
+export interface CachedOfficeSession {
   verified: true;
   uid: string;
   email: string;
@@ -31,6 +52,47 @@ export interface CachedStaffSession {
   uid: string;
   email: string;
   verifiedAt: number;
+}
+
+export interface AccountPasswordCapability {
+  hasPasswordProvider: boolean;
+  hasGoogleProvider: boolean;
+  isGoogleOnly: boolean;
+  canChangePassword: boolean;
+  providerIds: string[];
+}
+
+export interface AuthUserLike {
+  uid?: string | null;
+  email?: string | null;
+  providerData?: ReadonlyArray<{ providerId?: string | null }> | null;
+}
+
+export interface PasswordResetDeps {
+  sendReset?: (email: string) => Promise<void>;
+}
+
+export interface ChangePasswordDeps {
+  createCredential?: (email: string, password: string) => AuthCredential;
+  reauthenticate?: (user: AuthUserLike, credential: AuthCredential) => Promise<unknown>;
+  updateUserPassword?: (user: AuthUserLike, newPassword: string) => Promise<void>;
+}
+
+function extractFirebaseErrorCode(error: unknown): string {
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    return String((error as { code?: unknown }).code || '').trim().toLowerCase();
+  }
+  if (error instanceof Error) {
+    const match = error.message.match(/auth\/[a-z0-9-]+/i);
+    if (match) return match[0].toLowerCase();
+  }
+  return '';
+}
+
+export function isValidEmailAddress(email: string): boolean {
+  const trimmed = email.trim();
+  if (!trimmed || trimmed.length > 254) return false;
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed);
 }
 
 export function isOfficeHashRoute(hash: string): boolean {
@@ -82,16 +144,26 @@ export function markOfficeSessionVerified(email?: string | null, uid?: string | 
   }
 }
 
-export function hasCachedOfficeSession(): boolean {
-  if (typeof window === 'undefined') return false;
+export function loadCachedOfficeSession(): CachedOfficeSession | null {
+  if (typeof window === 'undefined') return null;
   try {
     const raw = localStorage.getItem(OFFICE_SESSION_CACHE_KEY);
-    if (!raw) return false;
+    if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<CachedOfficeSession>;
-    return parsed?.verified === true;
+    if (parsed?.verified !== true) return null;
+    return {
+      verified: true,
+      uid: typeof parsed.uid === 'string' ? parsed.uid.trim() : '',
+      email: typeof parsed.email === 'string' ? parsed.email.trim() : '',
+      verifiedAt: typeof parsed.verifiedAt === 'number' ? parsed.verifiedAt : 0,
+    };
   } catch {
-    return false;
+    return null;
   }
+}
+
+export function hasCachedOfficeSession(): boolean {
+  return loadCachedOfficeSession() !== null;
 }
 
 export function clearCachedOfficeSession(): void {
@@ -154,6 +226,10 @@ export function isBootstrappedAdminUser(user: User | null | undefined): boolean 
  * Matches server-side Firestore rules:
  * - Bootstrapped verified admin email, OR
  * - Existing document at /office_operators/{uid} with active == true (and officeId == 'main-site-office').
+ *
+ * When the device is strictly offline AND Firebase Auth has already restored an authenticated
+ * `user` via browserLocalPersistence, falls back to checking whether that exact UID was
+ * previously verified as an Office Operator (never grants access without a Firebase Auth user).
  */
 export async function checkIsOfficeOperator(user: User | null | undefined): Promise<boolean> {
   if (!user || !isValidUid(user.uid)) return false;
@@ -165,8 +241,35 @@ export async function checkIsOfficeOperator(user: User | null | undefined): Prom
     const data = snap.data();
     return data?.active === true && (!data?.officeId || data.officeId === SHARED_OFFICE_ID);
   } catch {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      const cached = loadCachedOfficeSession();
+      if (cached && cached.uid && cached.uid === user.uid) {
+        return true;
+      }
+    }
     return false;
   }
+}
+
+export async function ensureAuthPersistence(): Promise<void> {
+  try {
+    await authPersistenceReady;
+    await setPersistence(auth, browserLocalPersistence);
+  } catch {
+    // Persistence may already be configured or restricted in private browsing
+  }
+}
+
+/**
+ * Waits for Firebase Auth persistence and initial auth-state restoration to settle
+ * before the UI decides whether to display the login screen.
+ */
+export async function waitForFirebaseAuthReady(): Promise<User | null> {
+  await authPersistenceReady;
+  if (typeof auth.authStateReady === 'function') {
+    await auth.authStateReady();
+  }
+  return auth.currentUser;
 }
 
 export async function getCurrentFirebaseIdToken(forceRefresh = false): Promise<string | null> {
@@ -200,44 +303,260 @@ export async function reconnectFirebaseInBackground(): Promise<void> {
   }
 }
 
-export async function signInOfficeWithEmail(email: string, password: string): Promise<User> {
-  try {
-    await setPersistence(auth, browserLocalPersistence);
-  } catch {
-    // Persistence may already be configured or restricted in private browsing
+/**
+ * Inspects a Firebase Auth user's linked providers to determine whether
+ * email/password changes are supported or if the account is managed by Google Sign-In.
+ */
+export function getAccountPasswordCapability(
+  user?: AuthUserLike | null
+): AccountPasswordCapability {
+  const target = user === undefined ? auth.currentUser : user;
+  const providerIds = (target?.providerData ?? [])
+    .map((p) => (typeof p?.providerId === 'string' ? p.providerId.trim().toLowerCase() : ''))
+    .filter(Boolean);
+
+  const hasPasswordProvider = providerIds.includes('password');
+  const hasGoogleProvider = providerIds.includes('google.com');
+  const isGoogleOnly = hasGoogleProvider && !hasPasswordProvider;
+  const canChangePassword = Boolean(target && target.email && hasPasswordProvider);
+
+  return {
+    hasPasswordProvider,
+    hasGoogleProvider,
+    isGoogleOnly,
+    canChangePassword,
+    providerIds,
+  };
+}
+
+/**
+ * Sends a Firebase password reset email without revealing whether an account exists
+ * (anti-enumeration: `auth/user-not-found` returns the exact same generic success message).
+ */
+export async function requestPasswordReset(
+  email: string,
+  deps?: PasswordResetDeps
+): Promise<{ message: string }> {
+  const normalized = email.trim();
+  if (!isValidEmailAddress(normalized)) {
+    throw new Error('Enter a valid email address.');
   }
+
+  const sendFn =
+    deps?.sendReset ?? ((targetEmail: string) => sendPasswordResetEmail(auth, targetEmail));
+
+  try {
+    await sendFn(normalized);
+    return { message: GENERIC_PASSWORD_RESET_SUCCESS_MESSAGE };
+  } catch (err) {
+    const code = extractFirebaseErrorCode(err);
+    // Anti-enumeration: never disclose whether the email is registered
+    if (code === 'auth/user-not-found') {
+      return { message: GENERIC_PASSWORD_RESET_SUCCESS_MESSAGE };
+    }
+    if (code === 'auth/invalid-email' || code === 'auth/missing-email') {
+      throw new Error('Enter a valid email address.');
+    }
+    if (code === 'auth/too-many-requests') {
+      throw new Error('Too many reset requests. Please wait a minute and try again.');
+    }
+    if (
+      code === 'auth/network-request-failed' ||
+      (typeof navigator !== 'undefined' && navigator.onLine === false)
+    ) {
+      throw new Error('No internet connection. Check Wi-Fi or mobile data and try again.');
+    }
+    throw new Error('Could not send reset email right now. Please try again shortly.');
+  }
+}
+
+export interface PasswordChangeInput {
+  currentPassword: string;
+  newPassword: string;
+  confirmPassword: string;
+}
+
+export function validatePasswordChangeInputs(input: PasswordChangeInput): string | null {
+  if (!input.currentPassword) {
+    return 'Enter your current password.';
+  }
+  if (!input.newPassword) {
+    return 'Enter a new password.';
+  }
+  if (input.newPassword.length < MIN_PASSWORD_LENGTH) {
+    return `New password must be at least ${MIN_PASSWORD_LENGTH} characters.`;
+  }
+  if (input.newPassword === input.currentPassword) {
+    return 'New password must be different from your current password.';
+  }
+  if (input.newPassword !== input.confirmPassword) {
+    return 'New password and confirmation do not match.';
+  }
+  return null;
+}
+
+/**
+ * Securely updates the signed-in user's password by reauthenticating with their
+ * current password via Firebase EmailAuthProvider BEFORE calling updatePassword().
+ */
+export async function changeCurrentUserPassword(
+  input: PasswordChangeInput,
+  options?: { user?: AuthUserLike | null; deps?: ChangePasswordDeps }
+): Promise<{ message: string }> {
+  const validationError = validatePasswordChangeInputs(input);
+  if (validationError) {
+    throw new Error(validationError);
+  }
+
+  const targetUser = options?.user !== undefined ? options.user : auth.currentUser;
+  if (!targetUser || !targetUser.email) {
+    throw new Error('Please sign in again before changing your password.');
+  }
+
+  const capability = getAccountPasswordCapability(targetUser);
+  if (capability.isGoogleOnly) {
+    throw new Error(
+      'This account uses Google Sign-In. Manage your password in your Google Account settings.'
+    );
+  }
+  if (!capability.hasPasswordProvider) {
+    throw new Error('Password changes are only available for email and password accounts.');
+  }
+
+  const createCred =
+    options?.deps?.createCredential ??
+    ((email: string, pw: string) => EmailAuthProvider.credential(email, pw));
+  const reauthFn =
+    options?.deps?.reauthenticate ??
+    ((u: AuthUserLike, cred: AuthCredential) => reauthenticateWithCredential(u as User, cred));
+  const updatePwFn =
+    options?.deps?.updateUserPassword ??
+    ((u: AuthUserLike, nextPw: string) => updatePassword(u as User, nextPw));
+
+  try {
+    const credential = createCred(targetUser.email, input.currentPassword);
+    await reauthFn(targetUser, credential);
+  } catch (err) {
+    const code = extractFirebaseErrorCode(err);
+    if (
+      code === 'auth/wrong-password' ||
+      code === 'auth/invalid-credential' ||
+      code === 'auth/invalid-login-credentials'
+    ) {
+      throw new Error('Current password is incorrect.');
+    }
+    if (code === 'auth/too-many-requests') {
+      throw new Error('Too many attempts. Please wait a minute and try again.');
+    }
+    if (
+      code === 'auth/network-request-failed' ||
+      (typeof navigator !== 'undefined' && navigator.onLine === false)
+    ) {
+      throw new Error('No internet connection. Check Wi-Fi or mobile data and try again.');
+    }
+    if (code === 'auth/requires-recent-login') {
+      throw new Error('For security, please sign out and sign back in before changing your password.');
+    }
+    throw new Error('Could not verify your current password. Please try again.');
+  }
+
+  try {
+    await updatePwFn(targetUser, input.newPassword);
+    return { message: 'Password updated successfully.' };
+  } catch (err) {
+    const code = extractFirebaseErrorCode(err);
+    if (code === 'auth/weak-password' || code === 'auth/password-does-not-meet-requirements') {
+      throw new Error(
+        `New password does not meet security requirements. Use at least ${MIN_PASSWORD_LENGTH} characters with letters and numbers.`
+      );
+    }
+    if (code === 'auth/requires-recent-login') {
+      throw new Error('For security, please sign out and sign back in before changing your password.');
+    }
+    if (code === 'auth/too-many-requests') {
+      throw new Error('Too many attempts. Please wait a minute and try again.');
+    }
+    if (
+      code === 'auth/network-request-failed' ||
+      (typeof navigator !== 'undefined' && navigator.onLine === false)
+    ) {
+      throw new Error('No internet connection. Check Wi-Fi or mobile data and try again.');
+    }
+    throw new Error('Could not update password. Please try again.');
+  }
+}
+
+/**
+ * Clears account-specific local caches and session metadata on logout or account switch
+ * so a subsequent account on the same device never sees previous user data.
+ * NEVER deletes cloud messages, cloud files, Firestore profiles, or Auto-Save files on disk.
+ */
+export function clearSensitiveAccountCaches(options?: {
+  uid?: string;
+  clearOfficeCaches?: boolean;
+}): void {
+  const uid = options?.uid || auth.currentUser?.uid || undefined;
+
+  clearCachedOfficeSession();
+  clearCachedStaffSession();
+  clearUserProfileCache(uid);
+  clearLocalSentStoreForUid(uid);
+  clearHiddenMessageIdsForUid(uid);
+
+  if (options?.clearOfficeCaches) {
+    clearOfficePcIdentity();
+    clearPcLocalHistoryStore();
+  }
+
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.removeItem(TARGET_PC_STORAGE_KEY);
+      localStorage.removeItem('sitedrop_first_joined_at');
+      localStorage.removeItem(FIRST_JOINED_AT_STORAGE_KEY);
+      if (uid && isValidUid(uid)) {
+        localStorage.removeItem(`${STAFF_PROFILE_SIG_PREFIX}${uid}`);
+      }
+      if (options?.clearOfficeCaches) {
+        localStorage.removeItem(SAVED_IDS_STORAGE_KEY);
+        localStorage.removeItem(SAVED_PATHS_STORAGE_KEY);
+        localStorage.removeItem(PC_READ_TIMESTAMPS_KEY);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  if (typeof sessionStorage !== 'undefined') {
+    try {
+      sessionStorage.clear();
+    } catch {
+      // Ignore sessionStorage errors
+    }
+  }
+}
+
+export async function signInOfficeWithEmail(email: string, password: string): Promise<User> {
+  await ensureAuthPersistence();
   const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
   return cred.user;
 }
 
 export async function signInStaffWithEmail(email: string, password: string): Promise<User> {
-  try {
-    await setPersistence(auth, browserLocalPersistence);
-  } catch {
-    // Ignore persistence fallback
-  }
+  await ensureAuthPersistence();
   const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
   markStaffSessionVerified(cred.user.uid, cred.user.email);
   return cred.user;
 }
 
 export async function registerStaffWithEmail(email: string, password: string): Promise<User> {
-  try {
-    await setPersistence(auth, browserLocalPersistence);
-  } catch {
-    // Ignore persistence fallback
-  }
+  await ensureAuthPersistence();
   const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
   markStaffSessionVerified(cred.user.uid, cred.user.email);
   return cred.user;
 }
 
 export async function signInStaffWithGoogle(): Promise<User> {
-  try {
-    await setPersistence(auth, browserLocalPersistence);
-  } catch {
-    // Ignore persistence fallback
-  }
+  await ensureAuthPersistence();
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
   const cred = await signInWithPopup(auth, provider);
@@ -246,9 +565,8 @@ export async function signInStaffWithGoogle(): Promise<User> {
 }
 
 export async function signOutOffice(): Promise<void> {
-  clearOfficePcIdentity();
-  clearCachedOfficeSession();
-  clearCachedStaffSession();
+  const uid = auth.currentUser?.uid;
+  clearSensitiveAccountCaches({ uid, clearOfficeCaches: true });
   await signOut(auth);
   if (typeof window !== 'undefined' && isOfficeHashRoute(window.location.hash)) {
     window.location.hash = '';
@@ -256,6 +574,7 @@ export async function signOutOffice(): Promise<void> {
 }
 
 export async function signOutStaff(): Promise<void> {
-  clearCachedStaffSession();
+  const uid = auth.currentUser?.uid;
+  clearSensitiveAccountCaches({ uid, clearOfficeCaches: false });
   await signOut(auth);
 }

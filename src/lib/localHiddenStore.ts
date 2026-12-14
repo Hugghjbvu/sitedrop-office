@@ -68,3 +68,15 @@ export function removeHiddenMessageIdsLocally(ids: readonly string[], uid?: stri
   }
   return existing;
 }
+
+export function clearHiddenMessageIdsForUid(uid?: string): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    if (uid && isValidUid(uid)) {
+      localStorage.removeItem(resolveKey(uid));
+    }
+    localStorage.removeItem(STORAGE_KEY_BASE);
+  } catch {
+    // Ignore storage errors
+  }
+}

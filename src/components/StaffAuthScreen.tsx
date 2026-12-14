@@ -9,6 +9,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import {
+  MIN_PASSWORD_LENGTH,
   registerStaffWithEmail,
   signInStaffWithEmail,
   signInStaffWithGoogle,
@@ -16,6 +17,7 @@ import {
 import { getFriendlyErrorMessage } from '../lib/friendlyErrors';
 import { isAndroidNativeApp } from '../lib/lanTransfer';
 import { ErrorBanner } from './ErrorBanner';
+import { ForgotPasswordModal } from './ForgotPasswordModal';
 
 interface StaffAuthScreenProps {
   existingLocalName?: string;
@@ -30,6 +32,7 @@ export function StaffAuthScreen({ existingLocalName }: StaffAuthScreenProps) {
   const [submitting, setSubmitting] = useState(false);
   const [googleSubmitting, setGoogleSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [forgotOpen, setForgotOpen] = useState(false);
 
   const isBusy = submitting || googleSubmitting;
   const showGoogleOption = !isAndroidNativeApp();
@@ -44,8 +47,8 @@ export function StaffAuthScreen({ existingLocalName }: StaffAuthScreenProps) {
       return;
     }
     if (mode === 'signup') {
-      if (password.length < 6) {
-        setErrorMsg('Password must be at least 6 characters.');
+      if (password.length < MIN_PASSWORD_LENGTH) {
+        setErrorMsg(`Password must be at least ${MIN_PASSWORD_LENGTH} characters.`);
         return;
       }
       if (password !== confirmPassword) {
@@ -69,8 +72,11 @@ export function StaffAuthScreen({ existingLocalName }: StaffAuthScreenProps) {
           : '';
       if (code.includes('email-already-in-use')) {
         setErrorMsg('An account with this email already exists. Switch to Sign In.');
-      } else if (code.includes('weak-password')) {
-        setErrorMsg('Password must be at least 6 characters.');
+      } else if (
+        code.includes('weak-password') ||
+        code.includes('password-does-not-meet-requirements')
+      ) {
+        setErrorMsg(`Password must be at least ${MIN_PASSWORD_LENGTH} characters and meet security requirements.`);
       } else {
         setErrorMsg(getFriendlyErrorMessage(err));
       }
@@ -211,13 +217,13 @@ export function StaffAuthScreen({ existingLocalName }: StaffAuthScreenProps) {
                 type={showPassword ? 'text' : 'password'}
                 autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
                 required
-                minLength={6}
+                minLength={mode === 'signup' ? MIN_PASSWORD_LENGTH : 1}
                 value={password}
                 onChange={(e) => {
                   setPassword(e.target.value);
                   if (errorMsg) setErrorMsg(null);
                 }}
-                placeholder="Password"
+                placeholder={mode === 'signup' ? `At least ${MIN_PASSWORD_LENGTH} characters` : 'Password'}
                 disabled={isBusy}
                 className="w-full h-11 pl-10 pr-10 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-slate-900 focus:outline-none transition-colors disabled:opacity-60"
               />
@@ -230,6 +236,18 @@ export function StaffAuthScreen({ existingLocalName }: StaffAuthScreenProps) {
                 {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
             </div>
+            {mode === 'signin' && (
+              <div className="flex justify-end pt-0.5">
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => setForgotOpen(true)}
+                  className="text-xs font-semibold text-orange-600 hover:text-orange-700 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  Forgot Password?
+                </button>
+              </div>
+            )}
           </div>
 
           {mode === 'signup' && (
@@ -247,7 +265,7 @@ export function StaffAuthScreen({ existingLocalName }: StaffAuthScreenProps) {
                   type={showPassword ? 'text' : 'password'}
                   autoComplete="new-password"
                   required
-                  minLength={6}
+                  minLength={MIN_PASSWORD_LENGTH}
                   value={confirmPassword}
                   onChange={(e) => {
                     setConfirmPassword(e.target.value);
@@ -302,6 +320,13 @@ export function StaffAuthScreen({ existingLocalName }: StaffAuthScreenProps) {
           </>
         )}
       </div>
+
+      <ForgotPasswordModal
+        open={forgotOpen}
+        initialEmail={email}
+        accent="orange"
+        onClose={() => setForgotOpen(false)}
+      />
     </div>
   );
 }

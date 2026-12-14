@@ -223,7 +223,18 @@ export function getFriendlyErrorMessage(error: unknown): string {
     return 'Files over 50 MB require Office Wi-Fi with the PC app open.';
   }
 
-  // 6. Login / Auth credential errors
+  // 6. Login / Auth credential & password policy errors
+  if (
+    combined.includes('requires-recent-login')
+  ) {
+    return 'For security, please sign out and sign back in before updating your password.';
+  }
+  if (
+    combined.includes('weak-password') ||
+    combined.includes('password-does-not-meet-requirements')
+  ) {
+    return 'Password must be at least 8 characters and meet security requirements.';
+  }
   if (
     combined.includes('invalid-credential') ||
     combined.includes('invalid-login-credentials') ||

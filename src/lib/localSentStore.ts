@@ -122,6 +122,30 @@ export function resetLocalSentStoreCacheForTests(): void {
   dirty = false;
 }
 
+/**
+ * Clears in-memory and localStorage sent-item caches for the signed-out account
+ * (and legacy un-scoped key) so another account on this device cannot view prior history.
+ */
+export function clearLocalSentStoreForUid(uid?: string): void {
+  if (flushTimer !== null) {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+  }
+  cachedItems = null;
+  dirty = false;
+  activeStorageKey = STORAGE_KEY_BASE;
+
+  if (typeof localStorage === 'undefined') return;
+  try {
+    if (uid && isValidUid(uid)) {
+      localStorage.removeItem(resolveStorageKey(uid));
+    }
+    localStorage.removeItem(STORAGE_KEY_BASE);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function loadLocalSentItems(uid?: string): LocalSentItem[] {
   if (uid !== undefined) {
     setLocalSentStoreUid(uid);

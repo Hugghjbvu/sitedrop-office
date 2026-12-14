@@ -401,6 +401,21 @@ export function resetPcLocalHistoryStoreCacheForTests(): void {
   pcMessagesDirty = false;
 }
 
+/**
+ * Clears in-memory and localStorage PC history caches on logout so a different
+ * operator logging in on the same machine starts cleanly. Never touches disk files or cloud data.
+ */
+export function clearPcLocalHistoryStore(): void {
+  resetPcLocalHistoryStoreCacheForTests();
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.removeItem(PC_TRANSFERS_HISTORY_KEY);
+    localStorage.removeItem(PC_DIRECT_MESSAGES_HISTORY_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 function mergeTransferRecord(prev: FileTransfer, incoming: FileTransfer): FileTransfer {
   return {
     ...prev,

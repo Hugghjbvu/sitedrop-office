@@ -1,11 +1,22 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
+import { browserLocalPersistence, getAuth, setPersistence } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+
+/**
+ * Configures persistent local auth storage once on startup so Android WebView,
+ * Windows Desktop EXE, PWA, and browsers keep users signed in across restarts.
+ */
+export const authPersistenceReady: Promise<void> =
+  typeof window !== 'undefined'
+    ? setPersistence(auth, browserLocalPersistence).catch(() => {
+        // Persistence may be restricted in private browsing modes; Firebase falls back safely.
+      })
+    : Promise.resolve();
 
 export enum OperationType {
   CREATE = 'create',

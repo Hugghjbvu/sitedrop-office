@@ -163,6 +163,7 @@ import {
   VoiceLockHintBadge,
   VoiceLockedRecordingRow,
 } from './VoiceRecordingControls';
+import type { AuthUserLike } from '../lib/officeAuth';
 import { MobileProfileSetupScreen } from './MobileProfileSetupScreen';
 import { ProfileModal } from './ProfileModal';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -246,7 +247,9 @@ interface ScreenWakeLockSentinel {
 interface MobileMessengerViewProps {
   currentUserUid: string;
   currentUserEmail?: string;
-  onSignOut?: () => void;
+  authUser?: AuthUserLike | null;
+  isFirebaseAuthed?: boolean;
+  onSignOut?: () => void | Promise<void>;
   officeReturns: OfficeReturn[];
   officePcNames?: readonly string[];
   officePcs?: readonly OfficePc[];
@@ -289,6 +292,8 @@ const EMPTY_OFFICE_PCS: readonly OfficePc[] = [];
 export function MobileMessengerView({
   currentUserUid,
   currentUserEmail,
+  authUser,
+  isFirebaseAuthed = true,
   onSignOut,
   officeReturns,
   officePcNames = DEFAULT_OFFICE_PC_NAMES,
@@ -301,6 +306,9 @@ export function MobileMessengerView({
   const [profile, setProfile] = useState<UserProfile>(() => loadUserProfile(currentUserUid));
   const [needsSetup, setNeedsSetup] = useState<boolean>(
     () => !hasCompletedProfileSetup(currentUserUid)
+  );
+  const [profileHydrating, setProfileHydrating] = useState<boolean>(
+    () => isFirebaseAuthed && !hasCompletedProfileSetup(currentUserUid)
   );
   const [profileOpen, setProfileOpen] = useState(false);
 
@@ -427,7 +435,7 @@ export function MobileMessengerView({
 
   // Chat history state (UID-scoped local sent items + live Firestore status receipts + UID-scoped hidden IDs)
   const [localSentItems, setLocalSentItems] = useState<LocalSentItem[]>(() =>
-    loadLocalSentItems()
+    loadLocalSentItems(currentUserUid)
   );
   const [pendingOutgoing, setPendingOutgoing] = useState<PendingOutgoingItem[]>([]);
   const [sessionPreviewUrls, setSessionPreviewUrls] = useState<Record<string, string>>({});
@@ -501,29 +509,38 @@ export function MobileMessengerView({
   // Hydrate UID-bound profile & UID-scoped local history when switching accounts or restoring after reinstall/update
   useEffect(() => {
     setLocalSentStoreUid(currentUserUid);
-    setLocalSentItems(loadLocalSentItems());
+    setLocalSentItems(loadLocalSentItems(currentUserUid));
     setHiddenIds(loadHiddenMessageIds(currentUserUid));
-    setProfile(loadUserProfile(currentUserUid));
-    setNeedsSetup(!hasCompletedProfileSetup(currentUserUid));
+    const localProfile = loadUserProfile(currentUserUid);
+    const localComplete = hasCompletedProfileSetup(currentUserUid);
+    setProfile(localProfile);
+    setNeedsSetup(!localComplete);
+    setProfileHydrating(isFirebaseAuthed && !localComplete);
 
     let cancelled = false;
-    void loadBoundStaffProfileFromFirestore(currentUserUid).then((remote) => {
-      if (cancelled || !remote || !remote.name.trim()) return;
-      const saved = saveUserProfile(
-        {
-          name: remote.name,
-          role: remote.role,
-          avatar: remote.avatar,
-        },
-        currentUserUid
-      );
-      setProfile(saved);
-      setNeedsSetup(false);
-    });
+    void loadBoundStaffProfileFromFirestore(currentUserUid)
+      .then((remote) => {
+        if (cancelled || !remote || !remote.name.trim()) return;
+        const saved = saveUserProfile(
+          {
+            name: remote.name,
+            role: remote.role,
+            avatar: remote.avatar,
+          },
+          currentUserUid
+        );
+        setProfile(saved);
+        setNeedsSetup(false);
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setProfileHydrating(false);
+        }
+      });
     return () => {
       cancelled = true;
     };
-  }, [currentUserUid]);
+  }, [currentUserUid, isFirebaseAuthed]);
 
   // Sync authenticated staff profile to Firestore `staff_profiles/{uid}` once (and on reconnect)
   // so Office PC Dashboard always resolves the user's identity and photo by verified Firebase UID.
@@ -1982,6 +1999,17 @@ export function MobileMessengerView({
 
   const displayName = profile.name.trim() || profile.role;
 
+  if (profileHydrating) {
+    return (
+      <div className="h-[100dvh] w-full bg-[#F1F5F9] flex items-center justify-center p-6">
+        <div className="flex flex-col items-center gap-3 text-slate-500">
+          <Loader2 className="w-6 h-6 animate-spin text-orange-600" />
+          <p className="text-xs font-medium">Loading your account...</p>
+        </div>
+      </div>
+    );
+  }
+
   if (needsSetup) {
     return (
       <MobileProfileSetupScreen
@@ -2767,12 +2795,15 @@ export function MobileMessengerView({
       </div>
       </main>
 
-      {/* Profile Modal */}
+      {/* Account Settings Modal (Profile, Change Password, Safe Logout) */}
       <ProfileModal
         open={profileOpen}
         profile={profile}
         userUid={currentUserUid}
         userEmail={currentUserEmail}
+        authUser={authUser}
+        isFirebaseAuthed={isFirebaseAuthed}
+        hasActiveTransfers={submitting || pendingOutgoing.length > 0}
         onSignOut={onSignOut}
         onSave={handleSaveProfile}
         onClose={() => setProfileOpen(false)}
