@@ -23,7 +23,7 @@ import {
   type TargetPc,
   type TaskTag,
 } from '../types';
-import { db } from './firebase';
+import { auth, db } from './firebase';
 import { saveLocalPcWifiMessage } from './localPcWifiStore';
 import { saveLocalWifiTransfer } from './localWifiStore';
 import {
@@ -46,6 +46,7 @@ import {
   sanitizeSenderName,
   sanitizeSenderRole,
   sanitizeTargetPc,
+  sanitizeUid,
 } from './validation';
 import { TransferCanceledError } from './lanTransfer';
 
@@ -92,6 +93,7 @@ export function getOrCreatePcSessionId(): string {
 export interface OnlineOfficePeer {
   sessionId: string;
   receivingPc: TargetPc;
+  operatorUid?: string;
   lastSeenAtMs: number;
 }
 
@@ -147,12 +149,15 @@ export function startOfficePresenceHeartbeat(
 
   const publish = async () => {
     if (stopped) return;
+    const operatorUid = sanitizeUid(auth.currentUser?.uid);
+    if (!operatorUid) return;
     try {
       await ensureOfficeReady();
       if (stopped) return;
       await setDoc(presenceRef, {
         officeId: SHARED_OFFICE_ID,
         sessionId,
+        operatorUid,
         receivingPc: currentPc,
         lastSeenAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -209,6 +214,7 @@ export function subscribeOnlineOfficePeers(
   interface TrackedPeer {
     sessionId: string;
     receivingPc: TargetPc;
+    operatorUid?: string;
     serverLastSeenMs: number;
     localObservedMs: number;
   }
@@ -227,6 +233,7 @@ export function subscribeOnlineOfficePeers(
         fresh.push({
           sessionId: peer.sessionId,
           receivingPc: peer.receivingPc,
+          operatorUid: peer.operatorUid,
           lastSeenAtMs: peer.localObservedMs,
         });
       }
@@ -270,6 +277,7 @@ export function subscribeOnlineOfficePeers(
         tracked.set(sessionId, {
           sessionId,
           receivingPc: sanitizeTargetPc(data.receivingPc),
+          operatorUid: sanitizeUid(data.operatorUid) || undefined,
           serverLastSeenMs,
           localObservedMs,
         });
@@ -325,6 +333,7 @@ export async function findOnlineTargetPeers(targetPc: TargetPc): Promise<OnlineO
           freshPeers.push({
             sessionId,
             receivingPc: sanitizeTargetPc(data.receivingPc),
+            operatorUid: sanitizeUid(data.operatorUid) || undefined,
             lastSeenAtMs,
           });
         }
@@ -343,6 +352,7 @@ interface WireMetaMessage {
   channelKind?: 'staff' | 'pc';
   fromPc?: OfficePcName;
   pairKey?: string;
+  senderUid?: string;
   senderRole: SenderRole;
   senderName: string;
   senderAvatar?: string;
@@ -479,7 +489,11 @@ export function startWebRtcReceiver(options: {
   const activeCleanups = new Set<() => void>();
   let stopped = false;
 
-  const handleOfferSignal = async (signalId: string, offerSdp: string) => {
+  const handleOfferSignal = async (
+    signalId: string,
+    offerSdp: string,
+    authenticatedSignalSenderUid: string
+  ) => {
     const signalRef = doc(db, 'offices', SHARED_OFFICE_ID, 'signals', signalId);
     const pc = new RTCPeerConnection(RTC_CONFIG);
 
@@ -643,6 +657,28 @@ export function startWebRtcReceiver(options: {
                 Boolean(safeToPc) &&
                 safeFromPc !== safeToPc;
 
+              // Bind WebRTC sender identity strictly to the authenticated Firestore signal UID
+              const claimedSenderUid = sanitizeUid(currentMeta.senderUid);
+              if (
+                authenticatedSignalSenderUid &&
+                claimedSenderUid &&
+                claimedSenderUid !== authenticatedSignalSenderUid
+              ) {
+                try {
+                  channel.send(
+                    JSON.stringify({
+                      type: 'error',
+                      transferId: currentMeta.transferId,
+                      message: 'Authenticated sender identity mismatch.',
+                    })
+                  );
+                } catch {
+                  // Ignore
+                }
+                return;
+              }
+              const verifiedSenderUid = authenticatedSignalSenderUid || claimedSenderUid;
+
               if (isPcChannel) {
                 const fromPc = safeFromPc;
                 const toPc = safeToPc;
@@ -656,6 +692,7 @@ export function startWebRtcReceiver(options: {
 
                 const pcMsg = await saveLocalPcWifiMessage({
                   id: currentMeta.transferId,
+                  senderUid: verifiedSenderUid || undefined,
                   pairKey,
                   fromPc,
                   toPc,
@@ -691,6 +728,7 @@ export function startWebRtcReceiver(options: {
 
                 const transfer = await saveLocalWifiTransfer({
                   id: currentMeta.transferId,
+                  senderUid: verifiedSenderUid || undefined,
                   senderRole,
                   senderName: sanitizeSenderName(currentMeta.senderName || ''),
                   senderAvatar: sanitizeSenderAvatar(currentMeta.senderAvatar),
@@ -854,8 +892,15 @@ export function startWebRtcReceiver(options: {
           }
         }
 
+        const authenticatedSenderUid = sanitizeUid(data.senderUid);
+        if (!authenticatedSenderUid) {
+          handledSignalIds.add(signalId);
+          void deleteSignalWithCandidates(signalId);
+          continue;
+        }
+
         handledSignalIds.add(signalId);
-        void handleOfferSignal(signalId, data.offerSdp);
+        void handleOfferSignal(signalId, data.offerSdp, authenticatedSenderUid);
       }
 
       isFirstSnapshot = false;
@@ -881,6 +926,7 @@ export interface DirectWifiFilePayload {
   channelKind?: 'staff' | 'pc';
   fromPc?: OfficePcName;
   pairKey?: string;
+  senderUid?: string;
   senderRole: SenderRole;
   senderName: string;
   senderAvatar?: string;
@@ -1013,6 +1059,7 @@ async function streamFileOverOpenChannel(
       channelKind: input.channelKind || 'staff',
       fromPc: input.fromPc,
       pairKey: input.pairKey,
+      senderUid: sanitizeUid(input.senderUid) || sanitizeUid(auth.currentUser?.uid),
       senderRole: input.senderRole,
       senderName: sanitizeSenderName(input.senderName),
       senderAvatar: sanitizeSenderAvatar(input.senderAvatar),
@@ -1609,8 +1656,15 @@ export class DirectWifiPreconnector {
           throw new Error('Invalid SDP offer');
         }
 
+        const myUid = sanitizeUid(auth.currentUser?.uid);
+        if (!myUid) {
+          throw new Error('Authentication required for Direct Wi-Fi signaling.');
+        }
+
         await setDoc(signalRef, {
           officeId: SHARED_OFFICE_ID,
+          senderUid: myUid,
+          recipientUid: sanitizeUid(peer.operatorUid),
           targetSessionId: peer.sessionId,
           transferId: generateShortId('pre'),
           status: 'offer',

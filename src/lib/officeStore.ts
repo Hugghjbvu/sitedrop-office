@@ -33,19 +33,20 @@ import {
   type VoiceNoteAttachment,
 } from '../types';
 import { reassembleChunksToBlob } from './fileChunks';
-import { db, handleFirestoreError, OperationType } from './firebase';
+import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import { isDirectWifiBlockedByNetwork } from './networkMode';
 import { getLocalPcWifiBlob } from './localPcWifiStore';
 import { deleteLocalWifiTransfer, getLocalWifiBlob } from './localWifiStore';
+import { getPrivateTransferThreadKey } from './privateChatModel';
 import {
-  buildStoragePath,
   collectDeletableSupabasePaths,
-  deleteFileFromSupabaseStorage,
   deleteFilesFromSupabaseStorage,
+  deletePrivateStorageObjects,
+  downloadPrivateFileBlob,
   fetchFileBlobFromUrl,
   isValidStorageFileUrl,
   sanitizeStoragePath,
-  uploadFileToSupabaseStorage,
+  uploadPrivateFileToStorage,
 } from './supabaseStorage';
 import {
   extractSafeExtension,
@@ -53,6 +54,7 @@ import {
   getOrCreateSenderDeviceId,
   inferExtensionFromMimeType,
   inferMimeTypeFromFile,
+  isValidUid,
   resolveSafeMimeType,
   resolveSchemaSafeFileMeta,
   sanitizeFileName,
@@ -64,6 +66,7 @@ import {
   sanitizeSenderRole,
   sanitizeTargetPc,
   sanitizeTransferMode,
+  sanitizeUid,
   validateCloudFileSize,
   validateSelectedFile,
 } from './validation';
@@ -152,6 +155,7 @@ export async function ensureSharedOffice(): Promise<Office> {
 export interface CreateTransferInput {
   file: File;
   transferId?: string;
+  senderUid?: string;
   senderRole: SenderRole;
   senderName: string;
   senderAvatar?: string;
@@ -162,10 +166,15 @@ export interface CreateTransferInput {
   knownPeers?: OnlineOfficePeer[];
   preconnector?: DirectWifiPreconnector | null;
   signal?: AbortSignal;
+  forwarded?: boolean;
+  preCopiedStorage?: { storagePath: string; storageAccess: 'private' };
+  fileSizeOverride?: number;
 }
 
 export interface CreateTextMessageInput {
   note: string;
+  transferId?: string;
+  senderUid?: string;
   senderRole: SenderRole;
   senderName: string;
   senderAvatar?: string;
@@ -174,11 +183,14 @@ export interface CreateTextMessageInput {
   voiceNote?: VoiceNoteAttachment | null;
   knownPeers?: OnlineOfficePeer[];
   preconnector?: DirectWifiPreconnector | null;
+  forwarded?: boolean;
 }
 
 export interface CreateVoiceNoteInput {
   voiceNote: VoiceNoteAttachment;
   note: string;
+  transferId?: string;
+  senderUid?: string;
   senderRole: SenderRole;
   senderName: string;
   senderAvatar?: string;
@@ -186,6 +198,7 @@ export interface CreateVoiceNoteInput {
   taskTag: TaskTag;
   knownPeers?: OnlineOfficePeer[];
   preconnector?: DirectWifiPreconnector | null;
+  forwarded?: boolean;
 }
 
 export interface UploadProgress {
@@ -201,10 +214,13 @@ export interface SendTransferResult {
   transferId: string;
   mode: TransferMode;
   fileUrl?: string;
+  storagePath?: string;
+  storageAccess?: 'private';
 }
 
 async function writeSentReceiptBestEffort(params: {
   transferId: string;
+  senderUid: string;
   senderDeviceId: string;
   senderRole: SenderRole;
   displayLabel: string;
@@ -212,12 +228,14 @@ async function writeSentReceiptBestEffort(params: {
   targetPc: TargetPc;
   mode: TransferMode;
 }): Promise<void> {
+  if (!isValidUid(params.senderUid)) return;
   try {
     await ensureSharedOffice();
     const receiptRef = doc(db, 'offices', SHARED_OFFICE_ID, 'sentReceipts', params.transferId);
     await setDoc(receiptRef, {
       officeId: SHARED_OFFICE_ID,
       transferId: params.transferId,
+      senderUid: params.senderUid,
       senderDeviceId: params.senderDeviceId,
       senderRole: params.senderRole,
       fileName: sanitizeFileName(params.displayLabel),
@@ -280,6 +298,8 @@ export async function sendVoiceNoteTransfer(
   return sendTransferCore(
     {
       file: voiceFile,
+      transferId: input.transferId,
+      senderUid: input.senderUid,
       senderRole: input.senderRole,
       senderName: input.senderName,
       senderAvatar: input.senderAvatar,
@@ -289,6 +309,7 @@ export async function sendVoiceNoteTransfer(
       voiceNote: input.voiceNote,
       knownPeers: input.knownPeers,
       preconnector: input.preconnector,
+      forwarded: input.forwarded,
     },
     'voice',
     displayLabel,
@@ -312,7 +333,7 @@ async function sendTransferCore(
   if (input.signal?.aborted) {
     throw new TransferCanceledError();
   }
-  if (kind === 'file') {
+  if (kind === 'file' && !input.preCopiedStorage) {
     const validationError = validateSelectedFile(input.file);
     if (validationError) {
       throw new Error(validationError);
@@ -337,6 +358,8 @@ async function sendTransferCore(
   const cleanTargetPc = sanitizeTargetPc(input.targetPc, DEFAULT_OFFICE_PC_NAMES[0]);
   const cleanNote = sanitizeNote(input.note);
   const senderDeviceId = getOrCreateSenderDeviceId();
+  const resolvedSenderUid =
+    sanitizeUid(auth.currentUser?.uid) || sanitizeUid(input.senderUid);
 
   const voiceData =
     input.voiceNote &&
@@ -382,6 +405,7 @@ async function sendTransferCore(
             {
               file: input.file,
               transferId,
+              senderUid: resolvedSenderUid,
               senderRole: cleanSenderRole,
               senderName: cleanSenderName,
               senderAvatar: cleanSenderAvatar,
@@ -413,15 +437,18 @@ async function sendTransferCore(
           }
 
           if (deliveredViaWifi) {
-            void writeSentReceiptBestEffort({
-              transferId,
-              senderDeviceId,
-              senderRole: cleanSenderRole,
-              displayLabel: receiptDisplayLabel,
-              taskTag: input.taskTag,
-              targetPc: cleanTargetPc,
-              mode: 'wifi',
-            });
+            if (resolvedSenderUid) {
+              void writeSentReceiptBestEffort({
+                transferId,
+                senderUid: resolvedSenderUid,
+                senderDeviceId,
+                senderRole: cleanSenderRole,
+                displayLabel: receiptDisplayLabel,
+                taskTag: input.taskTag,
+                targetPc: cleanTargetPc,
+                mode: 'wifi',
+              });
+            }
             return { transferId, mode: 'wifi' };
           }
         }
@@ -446,6 +473,7 @@ async function sendTransferCore(
           const delivered = await tempPool.sendFile({
             file: input.file,
             transferId,
+            senderUid: resolvedSenderUid,
             senderRole: cleanSenderRole,
             senderName: cleanSenderName,
             senderAvatar: cleanSenderAvatar,
@@ -471,15 +499,18 @@ async function sendTransferCore(
             throw new TransferCanceledError();
           }
           if (delivered) {
-            void writeSentReceiptBestEffort({
-              transferId,
-              senderDeviceId,
-              senderRole: cleanSenderRole,
-              displayLabel: receiptDisplayLabel,
-              taskTag: input.taskTag,
-              targetPc: cleanTargetPc,
-              mode: 'wifi',
-            });
+            if (resolvedSenderUid) {
+              void writeSentReceiptBestEffort({
+                transferId,
+                senderUid: resolvedSenderUid,
+                senderDeviceId,
+                senderRole: cleanSenderRole,
+                displayLabel: receiptDisplayLabel,
+                taskTag: input.taskTag,
+                targetPc: cleanTargetPc,
+                mode: 'wifi',
+              });
+            }
             return { transferId, mode: 'wifi' };
           }
         } finally {
@@ -493,10 +524,24 @@ async function sendTransferCore(
     throw new TransferCanceledError();
   }
 
-  // 2. Cloud Mode: Direct binary upload to Supabase Storage (max 50 MB, ZERO compression, NO Base64/chunking)
-  const cloudSizeError = validateCloudFileSize(input.file);
-  if (cloudSizeError) {
-    throw new Error(cloudSizeError);
+  // 2. Cloud Mode: Require authenticated Firebase UID + private signed storage upload (max 50 MB, ZERO compression)
+  const authenticatedUid = sanitizeUid(auth.currentUser?.uid);
+  if (!authenticatedUid) {
+    throw new Error('Please sign in to send files over Cloud.');
+  }
+
+  const effectiveFileSize =
+    typeof input.fileSizeOverride === 'number' && input.fileSizeOverride > 0
+      ? Math.min(BLUEPRINT_LIMITS.CLOUD_FILE_SIZE_MAX_BYTES, Math.round(input.fileSizeOverride))
+      : input.file.size;
+
+  if (!input.preCopiedStorage) {
+    const cloudSizeError = validateCloudFileSize(input.file);
+    if (cloudSizeError) {
+      throw new Error(cloudSizeError);
+    }
+  } else if (effectiveFileSize < 1 || effectiveFileSize > BLUEPRINT_LIMITS.CLOUD_FILE_SIZE_MAX_BYTES) {
+    throw new Error('Files over 50 MB require Office Wi-Fi with the PC app open.');
   }
 
   await ensureSharedOffice();
@@ -512,36 +557,49 @@ async function sendTransferCore(
     percent: 2,
   });
 
-  let uploadedFileUrl = '';
   let uploadedStoragePath = '';
 
   if (kind === 'file') {
-    const targetStoragePath = buildStoragePath('transfers', transferId, cleanFileName);
-    const uploaded = await uploadFileToSupabaseStorage(
-      input.file,
-      targetStoragePath,
-      cleanMimeType,
-      (percent, uploadedBytes) => {
-        onProgress?.({
-          mode: 'cloud',
-          stage: 'transferring',
-          completedChunks: 0,
-          totalChunks: 1,
-          percent: Math.min(96, Math.max(2, Math.round(percent * 0.96))),
-          uploadedBytes:
-            typeof uploadedBytes === 'number'
-              ? Math.min(input.file.size, uploadedBytes)
-              : Math.round((Math.min(96, percent) / 100) * input.file.size),
-        });
-      },
-      input.signal
-    );
-    if (input.signal?.aborted) {
-      void deleteFileFromSupabaseStorage(uploaded.storagePath);
-      throw new TransferCanceledError();
+    if (input.preCopiedStorage?.storagePath) {
+      uploadedStoragePath = input.preCopiedStorage.storagePath;
+      onProgress?.({
+        mode: 'cloud',
+        stage: 'transferring',
+        completedChunks: 0,
+        totalChunks: 1,
+        percent: 90,
+        uploadedBytes: effectiveFileSize,
+      });
+    } else {
+      const uploaded = await uploadPrivateFileToStorage({
+        file: input.file,
+        kind: 'transfer',
+        resourceId: transferId,
+        fileName: cleanFileName,
+        mimeType: cleanMimeType,
+        onProgress: (percent, uploadedBytes) => {
+          onProgress?.({
+            mode: 'cloud',
+            stage: 'transferring',
+            completedChunks: 0,
+            totalChunks: 1,
+            percent: Math.min(96, Math.max(2, Math.round(percent * 0.96))),
+            uploadedBytes:
+              typeof uploadedBytes === 'number'
+                ? Math.min(input.file.size, uploadedBytes)
+                : Math.round((Math.min(96, percent) / 100) * input.file.size),
+          });
+        },
+        signal: input.signal,
+      });
+      if (input.signal?.aborted) {
+        void deletePrivateStorageObjects([
+          { kind: 'transfer', resourceId: transferId, storagePath: uploaded.storagePath },
+        ]);
+        throw new TransferCanceledError();
+      }
+      uploadedStoragePath = uploaded.storagePath;
     }
-    uploadedFileUrl = uploaded.fileUrl;
-    uploadedStoragePath = uploaded.storagePath;
   }
 
   const transferPath = `offices/${SHARED_OFFICE_ID}/transfers/${transferId}`;
@@ -549,13 +607,15 @@ async function sendTransferCore(
 
   const transferPayload: Record<string, unknown> = {
     officeId: SHARED_OFFICE_ID,
+    senderUid: authenticatedUid,
     senderRole: cleanSenderRole,
     senderName: cleanSenderName,
     senderDeviceId,
+    visibility: 'private',
     fileName: cleanFileName,
     fileExt: cleanFileExt,
     mimeType: cleanMimeType,
-    fileSize: input.file.size,
+    fileSize: Math.max(1, effectiveFileSize),
     chunkCount: 0,
     taskTag: input.taskTag,
     note: cleanNote,
@@ -567,9 +627,13 @@ async function sendTransferCore(
     updatedAt: serverTimestamp(),
   };
 
-  if (uploadedFileUrl && uploadedStoragePath) {
-    transferPayload.fileUrl = uploadedFileUrl;
+  if (input.forwarded === true) {
+    transferPayload.forwarded = true;
+  }
+
+  if (uploadedStoragePath) {
     transferPayload.storagePath = uploadedStoragePath;
+    transferPayload.storageAccess = 'private';
   }
 
   if (cleanSenderAvatar) {
@@ -586,13 +650,16 @@ async function sendTransferCore(
     await setDoc(transferRef, transferPayload);
   } catch (error) {
     if (uploadedStoragePath) {
-      void deleteFileFromSupabaseStorage(uploadedStoragePath);
+      void deletePrivateStorageObjects([
+        { kind: 'transfer', resourceId: transferId, storagePath: uploadedStoragePath },
+      ]);
     }
     handleFirestoreError(error, OperationType.CREATE, transferPath);
   }
 
   void writeSentReceiptBestEffort({
     transferId,
+    senderUid: authenticatedUid,
     senderDeviceId,
     senderRole: cleanSenderRole,
     displayLabel: receiptDisplayLabel,
@@ -611,7 +678,8 @@ async function sendTransferCore(
   return {
     transferId,
     mode: 'cloud',
-    fileUrl: uploadedFileUrl || undefined,
+    storagePath: uploadedStoragePath || undefined,
+    storageAccess: uploadedStoragePath ? 'private' : undefined,
   };
 }
 
@@ -631,7 +699,21 @@ export async function downloadTransferBlob(
     throw new Error('This Direct Wi-Fi file is no longer in local browser storage.');
   }
 
-  // Primary path: direct binary download from Supabase Storage public URL
+  // Primary path: authenticated private storage download (short-lived signed URL)
+  if (
+    transfer.storagePath &&
+    (transfer.storageAccess === 'private' || !transfer.fileUrl)
+  ) {
+    onStatus?.('Downloading private file...');
+    return downloadPrivateFileBlob({
+      kind: 'transfer',
+      resourceId: transfer.id,
+      storagePath: transfer.storagePath,
+      fallbackMimeType: transfer.mimeType,
+    });
+  }
+
+  // Legacy fallback: pre-upgrade transfers stored with direct URL
   if (transfer.fileUrl && isValidStorageFileUrl(transfer.fileUrl)) {
     onStatus?.('Downloading file from Cloud...');
     return fetchFileBlobFromUrl(transfer.fileUrl, transfer.mimeType);
@@ -830,22 +912,28 @@ async function commitChunkedFirestoreDeletes(
 }
 
 export function getStaffSenderThreadKey(item: {
+  senderUid?: string;
   senderRole: SenderRole;
   senderName?: string;
   senderDeviceId?: string;
 }): string {
-  const cleanName = (item.senderName || '').trim().toLowerCase();
-  if (cleanName) return `${item.senderRole}:${cleanName}`;
-  if (item.senderDeviceId) return `${item.senderRole}:${item.senderDeviceId}`;
-  return `${item.senderRole}:unnamed`;
+  return getPrivateTransferThreadKey({
+    senderUid: item.senderUid,
+    senderRole: item.senderRole,
+    senderName: item.senderName || '',
+  });
 }
 
 export interface ClearStaffChatScope {
   receivingPc: string;
-  /** Either 'ALL' (All Inbox) or a specific staff thread key from getStaffSenderThreadKey */
+  /** Either 'ALL' (All Inbox) or a specific thread key from getPrivateTransferThreadKey */
   threadKey: string;
-  /** Optional senderRole when clearing a specific staff thread so matching officeReturns are cleaned */
+  /** Authenticated recipient UID when clearing a private user thread */
+  recipientUid?: string;
+  /** Optional senderRole when clearing a legacy shared thread */
   senderRole?: SenderRole;
+  /** True when clearing a legacy shared thread (never touches private UID threads) */
+  isLegacyThread?: boolean;
   /** Set true when the live transfers listener hit its limit(100) window */
   maybeTruncatedTransfers?: boolean;
   /** Set true when the live returns listener hit its limit(50) window */
@@ -855,7 +943,7 @@ export interface ClearStaffChatScope {
 /**
  * Permanently deletes one or more Staff transfers and/or Office PC returns from Firestore
  * (using deleteDoc / writeBatch in chunks of up to 400), removes associated Cloud files
- * from Supabase Storage bucket "files" (strictly skipping "avatars/"), and cleans browser
+ * from private/legacy storage (strictly skipping "avatars/"), and cleans browser
  * IndexedDB for Direct Wi-Fi transfers.
  * NEVER touches any files saved in the PC's local Auto-Save folder (D:\Site Drop).
  */
@@ -874,8 +962,6 @@ export async function permanentlyDeleteStaffMessages(params: {
     if (r?.id) returnsById.set(r.id, r);
   }
 
-  // If clearing a large conversation (100+ messages) where the live snapshot window may have truncated
-  // older docs, perform a bounded one-time query so all matching Firestore docs & Cloud files are purged.
   if (params.clearScope?.maybeTruncatedTransfers) {
     try {
       const olderTransfersSnap = await getDocs(
@@ -896,13 +982,14 @@ export async function permanentlyDeleteStaffMessages(params: {
           continue;
         }
 
+        const senderUid = sanitizeUid(data.senderUid) || undefined;
         const senderRole = sanitizeSenderRole(data.senderRole);
         const senderName = String(data.senderName || '');
         const senderDeviceId =
           typeof data.senderDeviceId === 'string' ? data.senderDeviceId : undefined;
         if (
           params.clearScope.threadKey !== 'ALL' &&
-          getStaffSenderThreadKey({ senderRole, senderName, senderDeviceId }) !==
+          getPrivateTransferThreadKey({ senderUid, senderRole, senderName }) !==
             params.clearScope.threadKey
         ) {
           continue;
@@ -911,6 +998,7 @@ export async function permanentlyDeleteStaffMessages(params: {
         transfersById.set(docSnap.id, {
           id: docSnap.id,
           officeId: SHARED_OFFICE_ID,
+          senderUid,
           senderRole,
           senderName,
           senderDeviceId,
@@ -921,6 +1009,7 @@ export async function permanentlyDeleteStaffMessages(params: {
           chunkCount: typeof data.chunkCount === 'number' ? data.chunkCount : 0,
           fileUrl: isValidStorageFileUrl(data.fileUrl) ? data.fileUrl : undefined,
           storagePath: sanitizeStoragePath(data.storagePath),
+          storageAccess: data.storageAccess === 'private' ? 'private' : undefined,
           taskTag:
             data.taskTag === 'Print' || data.taskTag === 'Email' ? data.taskTag : 'Save',
           note: String(data.note || ''),
@@ -948,22 +1037,31 @@ export async function permanentlyDeleteStaffMessages(params: {
       for (const docSnap of allReturnsSnap.docs) {
         if (returnsById.has(docSnap.id)) continue;
         const data = docSnap.data();
-        const rawRole =
-          typeof data.recipientRole === 'string' ? data.recipientRole.trim().toLowerCase() : '';
+        const recipientUid = sanitizeUid(data.recipientUid) || undefined;
         const recipientRole = sanitizeRecipientRole(data.recipientRole);
-        const isLegacyBroadcast = rawRole === 'all';
-        if (
-          params.clearScope.threadKey !== 'ALL' &&
-          !isLegacyBroadcast &&
-          (!params.clearScope.senderRole || recipientRole !== params.clearScope.senderRole)
-        ) {
-          continue;
+
+        if (params.clearScope.threadKey !== 'ALL') {
+          if (params.clearScope.recipientUid) {
+            if (recipientUid !== params.clearScope.recipientUid) continue;
+          } else if (params.clearScope.isLegacyThread) {
+            if (recipientUid) continue;
+            if (params.clearScope.senderRole && recipientRole !== params.clearScope.senderRole) {
+              continue;
+            }
+          } else {
+            continue;
+          }
         }
+
         returnsById.set(docSnap.id, {
           id: docSnap.id,
           officeId: SHARED_OFFICE_ID,
           fromPc: sanitizeTargetPc(data.fromPc),
+          senderUid: sanitizeUid(data.senderUid) || undefined,
+          recipientUid,
+          recipientName: typeof data.recipientName === 'string' ? data.recipientName : undefined,
           recipientRole,
+          visibility: data.visibility === 'private' ? 'private' : undefined,
           fileName: String(data.fileName || 'File'),
           fileExt: String(data.fileExt || 'bin'),
           mimeType: String(data.mimeType || 'application/octet-stream'),
@@ -971,6 +1069,7 @@ export async function permanentlyDeleteStaffMessages(params: {
           chunkCount: typeof data.chunkCount === 'number' ? data.chunkCount : 0,
           fileUrl: isValidStorageFileUrl(data.fileUrl) ? data.fileUrl : undefined,
           storagePath: sanitizeStoragePath(data.storagePath),
+          storageAccess: data.storageAccess === 'private' ? 'private' : undefined,
           note: String(data.note || ''),
           createdAt: data.createdAt ?? null,
           updatedAt: data.updatedAt ?? null,
@@ -984,8 +1083,37 @@ export async function permanentlyDeleteStaffMessages(params: {
   const allTransfers = Array.from(transfersById.values());
   const allReturns = Array.from(returnsById.values());
 
-  // 1. Collect all Supabase Cloud storage paths (strictly skipping "avatars/" and Fast LAN URLs)
-  const supabasePaths = collectDeletableSupabasePaths([...allTransfers, ...allReturns]);
+  // 1. Collect private storage entries and legacy public paths separately (strictly skipping "avatars/")
+  const privateStorageEntries: Array<{
+    kind: 'transfer' | 'office-return';
+    resourceId: string;
+    storagePath: string;
+  }> = [];
+  const legacyItems: Array<{ storagePath?: string; fileUrl?: string }> = [];
+
+  for (const t of allTransfers) {
+    if (t.storagePath && (t.storageAccess === 'private' || !t.fileUrl)) {
+      privateStorageEntries.push({
+        kind: 'transfer',
+        resourceId: t.id,
+        storagePath: t.storagePath,
+      });
+    } else if (t.storagePath || t.fileUrl) {
+      legacyItems.push(t);
+    }
+  }
+  for (const r of allReturns) {
+    if (r.storagePath && (r.storageAccess === 'private' || !r.fileUrl)) {
+      privateStorageEntries.push({
+        kind: 'office-return',
+        resourceId: r.id,
+        storagePath: r.storagePath,
+      });
+    } else if (r.storagePath || r.fileUrl) {
+      legacyItems.push(r);
+    }
+  }
+  const legacySupabasePaths = collectDeletableSupabasePaths(legacyItems);
 
   // 2. Clean browser IndexedDB blobs for any Direct Wi-Fi transfers (never touches D:\Site Drop)
   const wifiDeleteTasks: Promise<void>[] = [];
@@ -1021,7 +1149,6 @@ export async function permanentlyDeleteStaffMessages(params: {
         );
       }
     }
-    // Clean up matching sentReceipts doc (safe no-op if absent)
     refsToDelete.push(doc(db, 'offices', SHARED_OFFICE_ID, 'sentReceipts', t.id));
   }
 
@@ -1051,13 +1178,19 @@ export async function permanentlyDeleteStaffMessages(params: {
     await Promise.allSettled(legacyChunkFetches);
   }
 
-  // 4. Execute Firestore chunked deletions (up to 400 per writeBatch), Supabase bucket removal, and IndexedDB cleanup
-  const storagePromise =
-    supabasePaths.length > 0
-      ? deleteFilesFromSupabaseStorage(supabasePaths)
+  // 4. Delete private storage BEFORE deleting Firestore docs (so server-side auth check can still read metadata)
+  const privateStoragePromise =
+    privateStorageEntries.length > 0
+      ? deletePrivateStorageObjects(privateStorageEntries)
+      : Promise.resolve();
+  const legacyStoragePromise =
+    legacySupabasePaths.length > 0
+      ? deleteFilesFromSupabaseStorage(legacySupabasePaths)
       : Promise.resolve();
   const wifiPromise =
     wifiDeleteTasks.length > 0 ? Promise.allSettled(wifiDeleteTasks) : Promise.resolve();
+
+  await Promise.allSettled([privateStoragePromise]);
 
   try {
     await commitChunkedFirestoreDeletes(
@@ -1065,20 +1198,26 @@ export async function permanentlyDeleteStaffMessages(params: {
       `offices/${SHARED_OFFICE_ID}/transfers`
     );
   } finally {
-    await Promise.allSettled([storagePromise, wifiPromise]);
+    await Promise.allSettled([legacyStoragePromise, wifiPromise]);
   }
 }
 
-
 /**
  * Zero-storage relay cleanup: called ONLY AFTER a Cloud transfer addressed to the active
- * Office PC has been saved safely to local disk (or immediately for text/voice messages
- * with no external file) and persisted into the PC's localStorage chat history.
- * Deletes the Firestore transfer document (plus any legacy chunks) and removes the file
- * from Supabase Storage bucket "files" (strictly skipping "avatars/").
+ * Office PC has been saved safely to local disk and persisted into the PC's localStorage chat history.
  */
 export async function relayDeleteDeliveredTransfer(transfer: FileTransfer): Promise<void> {
   if (!transfer?.id || !isSafeFirestoreDocId(transfer.id)) return;
+
+  if (transfer.storagePath && (transfer.storageAccess === 'private' || !transfer.fileUrl)) {
+    await deletePrivateStorageObjects([
+      {
+        kind: 'transfer',
+        resourceId: transfer.id,
+        storagePath: transfer.storagePath,
+      },
+    ]);
+  }
 
   const refsToDelete: DocumentReference[] = [
     doc(db, 'offices', SHARED_OFFICE_ID, 'transfers', transfer.id),
@@ -1101,33 +1240,38 @@ export async function relayDeleteDeliveredTransfer(transfer: FileTransfer): Prom
     }
   }
 
-  const supabasePaths = collectDeletableSupabasePaths([transfer]);
+  const legacyPaths =
+    transfer.storageAccess === 'private' ? [] : collectDeletableSupabasePaths([transfer]);
 
   await commitChunkedFirestoreDeletes(
     refsToDelete,
     `offices/${SHARED_OFFICE_ID}/transfers/${transfer.id}`
   );
 
-  if (supabasePaths.length > 0) {
-    await deleteFilesFromSupabaseStorage(supabasePaths);
+  if (legacyPaths.length > 0) {
+    await deleteFilesFromSupabaseStorage(legacyPaths);
   }
 }
-
 
 const SENT_RECEIPT_PRUNE_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 /**
- * Subscribes a mobile device to its own sent items with live Pending/Done status & PC quick replies.
- * Uses a single-field where('senderDeviceId', '==', ...) query (no composite index required),
- * prioritizes newest receipts client-side, and auto-prunes delivered receipts older than 7 days once per session.
+ * Subscribes an authenticated mobile user strictly to their own sent receipts
+ * via where('senderUid', '==', senderUid) (enforced server-side by firestore.rules).
  */
 export function subscribeMySentReceipts(
-  senderDeviceId: string,
+  senderUid: string,
   onChange: (receipts: SentReceipt[]) => void
 ): () => void {
+  const cleanUid = sanitizeUid(senderUid);
+  if (!cleanUid) {
+    onChange([]);
+    return () => {};
+  }
+
   const receiptsQuery = query(
     collection(db, 'offices', SHARED_OFFICE_ID, 'sentReceipts'),
-    where('senderDeviceId', '==', senderDeviceId)
+    where('senderUid', '==', cleanUid)
   );
 
   let hasPrunedOldReceipts = false;
@@ -1157,6 +1301,7 @@ export function subscribeMySentReceipts(
           id: docSnap.id,
           officeId: String(data.officeId || SHARED_OFFICE_ID),
           transferId: String(data.transferId || docSnap.id),
+          senderUid: sanitizeUid(data.senderUid) || cleanUid,
           senderDeviceId: String(data.senderDeviceId || ''),
           senderRole,
           fileName: String(data.fileName || 'Item'),
@@ -1198,15 +1343,22 @@ export function subscribeMySentReceipts(
 }
 
 // =============================================================================
-// PC -> Mobile Reverse File Send (OfficeReturns)
+// PC -> Mobile Private 1-to-1 Delivery (OfficeReturns)
 // =============================================================================
 
 export interface SendOfficeReturnInput {
   file: File;
+  returnId?: string;
   fromPc: TargetPc;
+  recipientUid: string;
+  recipientName: string;
   recipientRole: OfficeReturnRecipient;
   note: string;
+  voiceNote?: VoiceNoteAttachment | null;
   signal?: AbortSignal;
+  forwarded?: boolean;
+  preCopiedStorage?: { storagePath: string; storageAccess: 'private' };
+  fileSizeOverride?: number;
 }
 
 export function parseVoiceDurationFromFileName(fileName: string): number {
@@ -1217,37 +1369,51 @@ export function parseVoiceDurationFromFileName(fileName: string): number {
 }
 
 export async function sendOfficeReturnVoiceNote(input: {
+  returnId?: string;
   fromPc: TargetPc;
+  recipientUid: string;
+  recipientName: string;
   recipientRole: OfficeReturnRecipient;
   voiceNote: VoiceNoteAttachment;
+  note?: string;
+  forwarded?: boolean;
 }): Promise<string> {
   const ext = getAudioExtForMime(input.voiceNote.mimeType);
   const durationSec = Math.max(1, Math.min(35, Math.round(input.voiceNote.durationSec)));
   const stamp = new Date().toTimeString().slice(0, 8).replace(/:/g, '');
-  const binary = atob(input.voiceNote.data);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  const voiceFile = new File([bytes], `Voice_Note_${durationSec}s_${stamp}.${ext}`, {
-    type: input.voiceNote.mimeType || 'audio/webm',
-    lastModified: Date.now(),
-  });
+  const approxBytes = Math.max(1, Math.round((input.voiceNote.data.length * 3) / 4));
+  const voiceFile = new File(
+    [new Uint8Array(Math.min(16, approxBytes))],
+    `Voice_Note_${durationSec}s_${stamp}.${ext}`,
+    {
+      type: input.voiceNote.mimeType || 'audio/webm',
+      lastModified: Date.now(),
+    }
+  );
   return sendOfficeReturnCore(
     {
       file: voiceFile,
+      returnId: input.returnId,
       fromPc: input.fromPc,
+      recipientUid: input.recipientUid,
+      recipientName: input.recipientName,
       recipientRole: input.recipientRole,
-      note: '',
+      note: input.note || '',
+      voiceNote: input.voiceNote,
+      forwarded: input.forwarded,
     },
     'voice'
   );
 }
 
 export async function sendOfficeReturnTextMessage(input: {
+  returnId?: string;
   fromPc: TargetPc;
+  recipientUid: string;
+  recipientName: string;
   recipientRole: OfficeReturnRecipient;
   note: string;
+  forwarded?: boolean;
 }): Promise<string> {
   const cleanNote = sanitizeNote(input.note);
   if (!cleanNote) {
@@ -1260,9 +1426,13 @@ export async function sendOfficeReturnTextMessage(input: {
   return sendOfficeReturnCore(
     {
       file: textFile,
+      returnId: input.returnId,
       fromPc: input.fromPc,
+      recipientUid: input.recipientUid,
+      recipientName: input.recipientName,
       recipientRole: input.recipientRole,
       note: cleanNote,
+      forwarded: input.forwarded,
     },
     'text'
   );
@@ -1283,7 +1453,26 @@ async function sendOfficeReturnCore(
   if (input.signal?.aborted) {
     throw new TransferCanceledError();
   }
-  if (kind === 'file') {
+
+  const senderUid = sanitizeUid(auth.currentUser?.uid);
+  if (!senderUid) {
+    throw new Error('Office operator sign-in is required to send private replies.');
+  }
+
+  const cleanRecipientUid = sanitizeUid(input.recipientUid);
+  if (!cleanRecipientUid || cleanRecipientUid.toLowerCase() === 'all') {
+    throw new Error('Select a specific person first before sending privately.');
+  }
+
+  const cleanRecipientName = sanitizeSenderName(input.recipientName);
+  const cleanRecipientRole = sanitizeRecipientRole(input.recipientRole);
+
+  const effectiveFileSize =
+    typeof input.fileSizeOverride === 'number' && input.fileSizeOverride > 0
+      ? Math.min(BLUEPRINT_LIMITS.CLOUD_FILE_SIZE_MAX_BYTES, Math.round(input.fileSizeOverride))
+      : input.file.size;
+
+  if (kind === 'file' && !input.preCopiedStorage) {
     const validationError = validateSelectedFile(input.file, {
       allowAnyDesktopFile: true,
       maxBytes: BLUEPRINT_LIMITS.CLOUD_FILE_SIZE_MAX_BYTES,
@@ -1291,11 +1480,33 @@ async function sendOfficeReturnCore(
     if (validationError) {
       throw new Error(validationError);
     }
-  }
-  const cloudSizeError = validateCloudFileSize(input.file);
-  if (cloudSizeError) {
+    const cloudSizeError = validateCloudFileSize(input.file);
+    if (cloudSizeError) {
+      throw new Error('Files sent to mobile via Cloud can be up to 50 MB.');
+    }
+  } else if (
+    kind === 'file' &&
+    (effectiveFileSize < 1 || effectiveFileSize > BLUEPRINT_LIMITS.CLOUD_FILE_SIZE_MAX_BYTES)
+  ) {
     throw new Error('Files sent to mobile via Cloud can be up to 50 MB.');
   }
+
+  const voiceData =
+    kind === 'voice' &&
+    input.voiceNote &&
+    input.voiceNote.data.length > 0 &&
+    input.voiceNote.data.length <= BLUEPRINT_LIMITS.VOICE_NOTE_MAX_BASE64_LENGTH
+      ? input.voiceNote.data
+      : '';
+  if (kind === 'voice' && !voiceData) {
+    throw new Error('Voice note is empty or too long. Please record a shorter message.');
+  }
+  const voiceMime = voiceData
+    ? (input.voiceNote?.mimeType || 'audio/webm').slice(0, BLUEPRINT_LIMITS.VOICE_NOTE_MIME_MAX_LENGTH)
+    : '';
+  const voiceDurationSec = voiceData
+    ? Math.max(1, Math.min(35, Math.round(input.voiceNote?.durationSec || 1)))
+    : 0;
 
   await ensureSharedOffice();
   if (input.signal?.aborted) {
@@ -1317,8 +1528,8 @@ async function sendOfficeReturnCore(
     cleanMimeType = 'text/plain';
   } else {
     cleanFileName = sanitizeFileName(input.file.name);
-    cleanFileExt = getAudioExtForMime(input.file.type || 'audio/webm');
-    cleanMimeType = resolveSafeMimeType(cleanFileExt).slice(
+    cleanFileExt = getAudioExtForMime(voiceMime || 'audio/webm');
+    cleanMimeType = (voiceMime || resolveSafeMimeType(cleanFileExt)).slice(
       0,
       BLUEPRINT_LIMITS.MIME_TYPE_MAX_LENGTH
     );
@@ -1326,58 +1537,88 @@ async function sendOfficeReturnCore(
   const cleanNote = sanitizeNote(input.note);
   const cleanFromPc = sanitizeTargetPc(input.fromPc, DEFAULT_OFFICE_PC_NAMES[0]);
 
-  const returnId = generateTransferDocId();
+  const returnId =
+    typeof input.returnId === 'string' && isSafeFirestoreDocId(input.returnId.trim())
+      ? input.returnId.trim()
+      : generateTransferDocId();
   const returnPath = `offices/${SHARED_OFFICE_ID}/officeReturns/${returnId}`;
   const returnRef = doc(db, 'offices', SHARED_OFFICE_ID, 'officeReturns', returnId);
 
   onProgress?.(2);
 
-  let uploadedFileUrl = '';
   let uploadedStoragePath = '';
 
-  if (kind !== 'text') {
-    const targetStoragePath = buildStoragePath('returns', returnId, cleanFileName);
-    const uploaded = await uploadFileToSupabaseStorage(
-      input.file,
-      targetStoragePath,
-      cleanMimeType,
-      (percent) => {
-        onProgress?.(Math.min(96, Math.max(2, Math.round(percent * 0.96))));
-      },
-      input.signal
-    );
-    if (input.signal?.aborted) {
-      void deleteFileFromSupabaseStorage(uploaded.storagePath);
-      throw new TransferCanceledError();
+  // Only binary file attachments go to private storage; voice notes are stored privately inside Firestore
+  if (kind === 'file') {
+    if (input.preCopiedStorage?.storagePath) {
+      uploadedStoragePath = input.preCopiedStorage.storagePath;
+      onProgress?.(92);
+    } else {
+      const uploaded = await uploadPrivateFileToStorage({
+        file: input.file,
+        kind: 'office-return',
+        resourceId: returnId,
+        fileName: cleanFileName,
+        mimeType: cleanMimeType,
+        recipientUid: cleanRecipientUid,
+        onProgress: (percent) => {
+          onProgress?.(Math.min(96, Math.max(2, Math.round(percent * 0.96))));
+        },
+        signal: input.signal,
+      });
+      if (input.signal?.aborted) {
+        void deletePrivateStorageObjects([
+          { kind: 'office-return', resourceId: returnId, storagePath: uploaded.storagePath },
+        ]);
+        throw new TransferCanceledError();
+      }
+      uploadedStoragePath = uploaded.storagePath;
     }
-    uploadedFileUrl = uploaded.fileUrl;
-    uploadedStoragePath = uploaded.storagePath;
   }
 
   const returnPayload: Record<string, unknown> = {
     officeId: SHARED_OFFICE_ID,
     fromPc: cleanFromPc,
-    recipientRole: sanitizeRecipientRole(input.recipientRole),
+    senderUid,
+    recipientUid: cleanRecipientUid,
+    recipientName: cleanRecipientName,
+    recipientRole: cleanRecipientRole,
+    visibility: 'private',
     fileName: cleanFileName,
     fileExt: cleanFileExt,
     mimeType: cleanMimeType,
-    fileSize: input.file.size,
+    fileSize:
+      kind === 'voice'
+        ? Math.max(1, Math.round((voiceData.length * 3) / 4))
+        : Math.max(1, effectiveFileSize),
     chunkCount: 0,
     note: cleanNote,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
 
-  if (uploadedFileUrl && uploadedStoragePath) {
-    returnPayload.fileUrl = uploadedFileUrl;
+  if (input.forwarded === true) {
+    returnPayload.forwarded = true;
+  }
+
+  if (uploadedStoragePath) {
     returnPayload.storagePath = uploadedStoragePath;
+    returnPayload.storageAccess = 'private';
+  }
+
+  if (voiceData) {
+    returnPayload.voiceNoteData = voiceData;
+    returnPayload.voiceNoteMimeType = voiceMime;
+    returnPayload.voiceNoteDurationSec = voiceDurationSec;
   }
 
   try {
     await setDoc(returnRef, returnPayload);
   } catch (error) {
     if (uploadedStoragePath) {
-      void deleteFileFromSupabaseStorage(uploadedStoragePath);
+      void deletePrivateStorageObjects([
+        { kind: 'office-return', resourceId: returnId, storagePath: uploadedStoragePath },
+      ]);
     }
     handleFirestoreError(error, OperationType.CREATE, returnPath);
   }
@@ -1386,46 +1627,107 @@ async function sendOfficeReturnCore(
   return returnId;
 }
 
+function mapOfficeReturnDoc(docSnap: { id: string; data: () => Record<string, unknown> }): OfficeReturn {
+  const data = docSnap.data();
+  const role = sanitizeRecipientRole(data.recipientRole);
+  return {
+    id: docSnap.id,
+    officeId: String(data.officeId || SHARED_OFFICE_ID),
+    fromPc: sanitizeTargetPc(data.fromPc),
+    senderUid: sanitizeUid(data.senderUid) || undefined,
+    recipientUid: sanitizeUid(data.recipientUid) || undefined,
+    recipientName:
+      typeof data.recipientName === 'string' && data.recipientName.trim().length > 0
+        ? data.recipientName.trim()
+        : undefined,
+    recipientRole: role,
+    visibility: data.visibility === 'private' ? 'private' : undefined,
+    fileName: String(data.fileName || 'File'),
+    fileExt: String(data.fileExt || 'bin'),
+    mimeType: String(data.mimeType || 'application/octet-stream'),
+    fileSize: typeof data.fileSize === 'number' ? data.fileSize : 0,
+    chunkCount: typeof data.chunkCount === 'number' ? data.chunkCount : 0,
+    fileUrl: isValidStorageFileUrl(data.fileUrl) ? data.fileUrl : undefined,
+    storagePath: sanitizeStoragePath(data.storagePath),
+    storageAccess: data.storageAccess === 'private' ? 'private' : undefined,
+    voiceNoteData:
+      typeof data.voiceNoteData === 'string' && data.voiceNoteData.length > 0
+        ? data.voiceNoteData
+        : undefined,
+    voiceNoteMimeType:
+      typeof data.voiceNoteMimeType === 'string' && data.voiceNoteMimeType.length > 0
+        ? data.voiceNoteMimeType
+        : undefined,
+    voiceNoteDurationSec:
+      typeof data.voiceNoteDurationSec === 'number' ? data.voiceNoteDurationSec : undefined,
+    note: String(data.note || ''),
+    forwarded: data.forwarded === true ? true : undefined,
+    createdAt: (data.createdAt as OfficeReturn['createdAt']) ?? null,
+    updatedAt: (data.updatedAt as OfficeReturn['updatedAt']) ?? null,
+  };
+}
+
+/**
+ * Office PC operator subscription to all office returns (protected by isOfficeOperator() in firestore.rules).
+ */
 export function subscribeOfficeReturns(
   onChange: (items: OfficeReturn[]) => void
 ): () => void {
   const returnsQuery = query(
     collection(db, 'offices', SHARED_OFFICE_ID, 'officeReturns'),
     orderBy('createdAt', 'desc'),
-    limit(50)
+    limit(100)
   );
 
   return onSnapshot(
     returnsQuery,
     (snapshot) => {
-      const list: OfficeReturn[] = snapshot.docs.map((docSnap) => {
-        const data = docSnap.data();
-        const role = sanitizeRecipientRole(data.recipientRole);
-        return {
-          id: docSnap.id,
-          officeId: String(data.officeId || SHARED_OFFICE_ID),
-          fromPc: sanitizeTargetPc(data.fromPc),
-          recipientRole: role,
-          fileName: String(data.fileName || 'File'),
-          fileExt: String(data.fileExt || 'bin'),
-          mimeType: String(data.mimeType || 'application/octet-stream'),
-          fileSize: typeof data.fileSize === 'number' ? data.fileSize : 0,
-          chunkCount: typeof data.chunkCount === 'number' ? data.chunkCount : 0,
-          fileUrl: isValidStorageFileUrl(data.fileUrl) ? data.fileUrl : undefined,
-          storagePath: sanitizeStoragePath(data.storagePath),
-          note: String(data.note || ''),
-          createdAt: data.createdAt ?? null,
-          updatedAt: data.updatedAt ?? null,
-        };
-      });
-
+      const list = snapshot.docs.map((docSnap) => mapOfficeReturnDoc(docSnap));
       list.sort((a, b) => {
         const timeA = a.createdAt ? a.createdAt.toMillis() : Number.MAX_SAFE_INTEGER;
         const timeB = b.createdAt ? b.createdAt.toMillis() : Number.MAX_SAFE_INTEGER;
         if (timeB !== timeA) return timeB - timeA;
         return a.id.localeCompare(b.id);
       });
+      onChange(list);
+    },
+    () => {
+      // Non-fatal
+    }
+  );
+}
 
+/**
+ * Authenticated mobile staff subscription to ONLY their own private office returns
+ * via where('recipientUid', '==', myUid) (enforced server-side by firestore.rules).
+ */
+export function subscribeMyPrivateOfficeReturns(
+  recipientUid: string,
+  onChange: (items: OfficeReturn[]) => void
+): () => void {
+  const cleanUid = sanitizeUid(recipientUid);
+  if (!cleanUid) {
+    onChange([]);
+    return () => {};
+  }
+
+  const returnsQuery = query(
+    collection(db, 'offices', SHARED_OFFICE_ID, 'officeReturns'),
+    where('recipientUid', '==', cleanUid)
+  );
+
+  return onSnapshot(
+    returnsQuery,
+    (snapshot) => {
+      const list = snapshot.docs
+        .map((docSnap) => mapOfficeReturnDoc(docSnap))
+        .filter((item) => item.recipientUid === cleanUid);
+      list.sort((a, b) => {
+        const timeA = a.createdAt ? a.createdAt.toMillis() : Number.MAX_SAFE_INTEGER;
+        const timeB = b.createdAt ? b.createdAt.toMillis() : Number.MAX_SAFE_INTEGER;
+        if (timeB !== timeA) return timeB - timeA;
+        return a.id.localeCompare(b.id);
+      });
       onChange(list);
     },
     () => {
@@ -1435,7 +1737,27 @@ export function subscribeOfficeReturns(
 }
 
 export async function downloadOfficeReturnBlob(item: OfficeReturn): Promise<Blob> {
-  // Primary path: direct binary download from Supabase Storage public URL
+  // Primary path: authenticated private storage download (short-lived signed URL)
+  if (item.storagePath && (item.storageAccess === 'private' || !item.fileUrl)) {
+    return downloadPrivateFileBlob({
+      kind: 'office-return',
+      resourceId: item.id,
+      storagePath: item.storagePath,
+      fallbackMimeType: item.mimeType,
+    });
+  }
+
+  // Private inline voice note stored in Firestore
+  if (item.voiceNoteData && item.voiceNoteData.length > 0) {
+    const binary = atob(item.voiceNoteData);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: item.voiceNoteMimeType || item.mimeType || 'audio/webm' });
+  }
+
+  // Legacy fallback: pre-upgrade office returns stored with direct URL
   if (item.fileUrl && isValidStorageFileUrl(item.fileUrl)) {
     return fetchFileBlobFromUrl(item.fileUrl, item.mimeType);
   }

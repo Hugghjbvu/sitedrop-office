@@ -12,6 +12,7 @@ const DB_VERSION = 1;
 interface StoredPcWifiMessage {
   id: string;
   officeId: string;
+  senderUid?: string;
   pairKey: string;
   fromPc: OfficePcName;
   toPc: OfficePcName;
@@ -53,6 +54,7 @@ function toPcDirectMessage(rec: StoredPcWifiMessage): PcDirectMessage {
   return {
     id: rec.id,
     officeId: rec.officeId || SHARED_OFFICE_ID,
+    senderUid: rec.senderUid || undefined,
     pairKey: rec.pairKey,
     fromPc: rec.fromPc,
     toPc: rec.toPc,
@@ -72,6 +74,7 @@ function toPcDirectMessage(rec: StoredPcWifiMessage): PcDirectMessage {
 
 export interface NewLocalPcWifiMessage {
   id: string;
+  senderUid?: string;
   pairKey: string;
   fromPc: OfficePcName;
   toPc: OfficePcName;
@@ -93,6 +96,7 @@ export async function saveLocalPcWifiMessage(
   const record: StoredPcWifiMessage = {
     id: input.id,
     officeId: SHARED_OFFICE_ID,
+    senderUid: input.senderUid || '',
     pairKey: input.pairKey,
     fromPc: input.fromPc,
     toPc: input.toPc,

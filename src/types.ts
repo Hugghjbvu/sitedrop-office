@@ -53,9 +53,22 @@ export interface VoiceNoteAttachment {
   durationSec: number;
 }
 
+export type StorageAccessMode = 'private' | 'legacy-public';
+export type MessageVisibility = 'private' | 'legacy-shared';
+
+export interface OfficeOperator {
+  uid: string;
+  officeId: string;
+  active: boolean;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
 export interface FileTransfer {
   id: string;
   officeId: string;
+  senderUid?: string;
+  recipientUid?: string;
   senderRole: SenderRole;
   senderName: string;
   senderAvatar?: string;
@@ -65,8 +78,9 @@ export interface FileTransfer {
   mimeType: string;
   fileSize: number;
   chunkCount: number;
-  fileUrl?: string;
-  storagePath?: string;
+  fileUrl?: string; // Legacy public URL or local desktop file:// URL; omitted for private cloud files
+  storagePath?: string; // Private storage object key for authenticated download & cleanup
+  storageAccess?: StorageAccessMode;
   savedPath?: string;
   savedLocally?: boolean;
   isLanDirect?: boolean;
@@ -79,6 +93,7 @@ export interface FileTransfer {
   voiceNoteMimeType?: string;
   voiceNoteDurationSec?: number;
   pcReply?: string;
+  forwarded?: boolean;
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
 }
@@ -89,35 +104,41 @@ export interface PcDirectMessage {
   pairKey: string;
   fromPc: OfficePcName;
   toPc: OfficePcName;
+  senderUid?: string;
   fileName: string;
   fileExt: string;
   mimeType: string;
   fileSize: number;
-  fileUrl?: string;
+  fileUrl?: string; // Legacy public URL or local desktop file:// URL; omitted for private cloud files
   storagePath?: string;
+  storageAccess?: StorageAccessMode;
   savedPath?: string;
   note: string;
   transferMode: TransferMode;
   voiceNoteData?: string;
   voiceNoteMimeType?: string;
   voiceNoteDurationSec?: number;
+  forwarded?: boolean;
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
 }
 
 export interface StaffProfile {
   id: string;
-  officeId: string;
+  uid: string;
+  officeId?: string;
   name: string;
   normalizedName: string;
   role: SenderRole;
-  avatarDataUrl: string;
-  avatarUrl: string;
-  createdAt: Timestamp | null;
+  avatar: string;
+  avatarDataUrl?: string;
+  avatarUrl?: string;
+  createdAt?: Timestamp | null;
   updatedAt: Timestamp | null;
 }
 
 export interface UserProfile {
+  uid?: string;
   role: SenderRole;
   name: string;
   avatar: string; // Crisp 400x400 data URL stored in localStorage & synced to Firestore
@@ -125,8 +146,10 @@ export interface UserProfile {
 
 export interface LocalSentItem {
   id: string;
+  senderUid?: string;
   fileName: string;
   fileExt: string;
+  mimeType?: string;
   fileSize: number;
   note: string;
   taskTag: TaskTag;
@@ -134,7 +157,10 @@ export interface LocalSentItem {
   transferMode: TransferMode;
   isTextOnly?: boolean;
   isVoiceOnly?: boolean;
+  forwarded?: boolean;
   fileUrl?: string;
+  storagePath?: string;
+  storageAccess?: StorageAccessMode;
   imageThumbDataUrl?: string;
   voiceNoteData?: string;
   voiceNoteMimeType?: string;
@@ -146,6 +172,7 @@ export interface SentReceipt {
   id: string; // same as transferId
   officeId: string;
   transferId: string;
+  senderUid?: string;
   senderDeviceId: string;
   senderRole: SenderRole;
   fileName: string;
@@ -162,15 +189,24 @@ export interface OfficeReturn {
   id: string;
   officeId: string;
   fromPc: TargetPc;
+  senderUid?: string;
+  recipientUid?: string;
+  recipientName?: string;
   recipientRole: OfficeReturnRecipient;
+  visibility?: MessageVisibility;
   fileName: string;
   fileExt: string;
   mimeType: string;
   fileSize: number;
   chunkCount: number;
-  fileUrl?: string;
+  fileUrl?: string; // Legacy public URL only; omitted for private cloud files
   storagePath?: string;
+  storageAccess?: StorageAccessMode;
   note: string;
+  voiceNoteData?: string;
+  voiceNoteMimeType?: string;
+  voiceNoteDurationSec?: number;
+  forwarded?: boolean;
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
 }
@@ -178,6 +214,8 @@ export interface OfficeReturn {
 export const BLUEPRINT_LIMITS = {
   ID_PATTERN: /^[a-zA-Z0-9_-]+$/,
   ID_MAX_LENGTH: 128,
+  UID_PATTERN: /^[a-zA-Z0-9_-]{6,128}$/,
+  UID_MAX_LENGTH: 128,
   PAIR_KEY_PATTERN: /^[a-z0-9_-]+$/,
   PAIR_KEY_MAX_LENGTH: 80,
   OFFICE_NAME_MAX_LENGTH: 80,

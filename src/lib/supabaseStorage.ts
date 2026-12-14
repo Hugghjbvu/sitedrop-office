@@ -1,452 +1,552 @@
-/**
- * Direct binary Supabase Storage REST client for SiteDrop Cloud Mode.
- * Uploads original uncompressed files (up to 50 MB) directly to bucket "files"
- * with real-time XMLHttpRequest upload progress and supports clean deletion.
- */
+import { BLUEPRINT_LIMITS } from '../types';
+import { getCurrentFirebaseIdToken } from './officeAuth';
+import { NativeShareUnavailableError, TransferCanceledError } from './lanTransfer';
+import { isValidUid } from './validation';
+import type { PrivateStorageResourceKind } from './privateStorageAuth';
 
-import {
-  DEFAULT_XHR_INACTIVITY_TIMEOUT_MS,
-  NativeShareUnavailableError,
-  TransferCanceledError,
-  TransferTimeoutError,
-} from './lanTransfer';
-
-const DEFAULT_SUPABASE_URL = 'https://xgnlaagceqliflzvhhge.supabase.co';
-const DEFAULT_SUPABASE_PUBLISHABLE_KEY =
-  'sb_publishable_aCwjqCEv6DHOw-xll5ttqg_nL3bNX8q';
+const DEFAULT_SUPABASE_URL = 'https://fdtkujozxpmggojrmgfn.supabase.co';
 const DEFAULT_SUPABASE_BUCKET = 'files';
 
-function readEnvOrDefault(raw: unknown, fallback: string): string {
-  if (typeof raw === 'string' && raw.trim().length > 0) {
-    return raw.trim();
-  }
-  return fallback;
+function readEnv(key: string): string {
+  const meta = import.meta as unknown as { env?: Record<string, string | undefined> };
+  return (meta?.env?.[key] ?? '').trim();
 }
 
-export const SUPABASE_URL = readEnvOrDefault(
-  import.meta.env?.VITE_SUPABASE_URL,
-  DEFAULT_SUPABASE_URL
-).replace(/\/+$/, '');
+export function getSupabaseConfig(): {
+  url: string;
+  publishableKey: string;
+  bucket: string;
+  privateStorageEndpoint: string;
+} {
+  const url = (readEnv('VITE_SUPABASE_URL') || DEFAULT_SUPABASE_URL).replace(/\/+$/, '');
+  const publishableKey = readEnv('VITE_SUPABASE_ANON_KEY') || '';
+  const bucket = readEnv('VITE_SUPABASE_BUCKET') || DEFAULT_SUPABASE_BUCKET;
+  const privateStorageEndpoint = readEnv('VITE_PRIVATE_STORAGE_ENDPOINT').replace(/\/+$/, '');
+  return { url, publishableKey, bucket, privateStorageEndpoint };
+}
 
-export const SUPABASE_KEY = readEnvOrDefault(
-  import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY || import.meta.env?.VITE_SUPABASE_ANON_KEY,
-  DEFAULT_SUPABASE_PUBLISHABLE_KEY
-);
+export function isPrivateStorageBackendConfigured(): boolean {
+  const { privateStorageEndpoint } = getSupabaseConfig();
+  return /^https?:\/\//i.test(privateStorageEndpoint);
+}
 
-export const SUPABASE_STORAGE_BUCKET = readEnvOrDefault(
-  import.meta.env?.VITE_SUPABASE_STORAGE_BUCKET,
-  DEFAULT_SUPABASE_BUCKET
-);
+export class PrivateStorageNotConfiguredError extends Error {
+  constructor(
+    message = 'Private cloud file storage is not configured yet. Deploy the private-storage Edge Function and set VITE_PRIVATE_STORAGE_ENDPOINT.'
+  ) {
+    super(message);
+    this.name = 'PrivateStorageNotConfiguredError';
+  }
+}
 
-/**
- * Legacy JWT anon keys ("eyJ...") require both `apikey` and `Authorization: Bearer`.
- * Modern `sb_publishable_*` keys must be sent in `apikey` only (sending a non-JWT
- * publishable key in `Authorization: Bearer` can be rejected by the Storage gateway).
- */
-function isLegacyJwtKey(key: string): boolean {
-  return key.startsWith('eyJ') && key.split('.').length === 3;
+export class PrivateStorageAccessDeniedError extends Error {
+  readonly status: number;
+
+  constructor(message = 'You are not authorized to access this private file.', status = 403) {
+    super(message);
+    this.name = 'PrivateStorageAccessDeniedError';
+    this.status = status;
+  }
+}
+
+export function isPublicSupabaseUrl(url: unknown): boolean {
+  if (typeof url !== 'string') return false;
+  return /\/storage\/v1\/object\/public\//i.test(url.trim());
 }
 
 function encodeStoragePath(storagePath: string): string {
   return storagePath
     .split('/')
-    .filter((segment) => segment.length > 0 && segment !== '.' && segment !== '..')
+    .filter((segment) => segment.length > 0)
     .map((segment) => encodeURIComponent(segment))
     .join('/');
 }
 
-export function buildStoragePath(
-  folder: 'transfers' | 'returns' | 'pc-messages',
-  docId: string,
-  safeFileName: string
-): string {
-  // Keep path URL-safe and strictly free of spaces/special chars that trigger invalidKey
-  const asciiName = safeFileName
+function sanitizePathSegment(raw: string): string {
+  const cleaned = raw
     .replace(/[^a-zA-Z0-9._-]+/g, '_')
-    .replace(/^_+|_+$/g, '')
+    .replace(/_+/g, '_')
+    .replace(/^[._]+/, '')
     .slice(0, 120);
-  const finalName = asciiName || 'file';
-  return `${folder}/${docId}_${finalName}`;
+  return cleaned.length > 0 ? cleaned : 'file';
 }
 
-export function getPublicFileUrl(storagePath: string): string {
-  const encoded = encodeStoragePath(storagePath);
-  return `${SUPABASE_URL}/storage/v1/object/public/${SUPABASE_STORAGE_BUCKET}/${encoded}`;
+export function buildStoragePath(
+  folder: 'transfers' | 'returns' | 'pc-messages' | 'avatars',
+  docId: string,
+  fileName: string
+): string {
+  const safeId = sanitizePathSegment(docId);
+  const safeName = sanitizePathSegment(fileName);
+  return `${folder}/${safeId}_${safeName}`;
+}
+
+export function sanitizeStoragePath(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw.trim().replace(/^\/+/, '');
+  if (!cleaned || cleaned.length > BLUEPRINT_LIMITS.STORAGE_PATH_MAX_LENGTH) {
+    return undefined;
+  }
+  if (cleaned.includes('..')) return undefined;
+  return cleaned;
+}
+
+export function extractSupabaseStoragePathFromUrl(rawUrl: unknown): string | undefined {
+  if (typeof rawUrl !== 'string') return undefined;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return undefined;
+  const { bucket } = getSupabaseConfig();
+  try {
+    const parsed = new URL(trimmed);
+    const prefixes = [
+      `/storage/v1/object/public/${bucket}/`,
+      `/storage/v1/object/sign/${bucket}/`,
+      `/storage/v1/object/${bucket}/`,
+    ];
+    for (const prefix of prefixes) {
+      const idx = parsed.pathname.indexOf(prefix);
+      if (idx !== -1) {
+        const encoded = parsed.pathname.slice(idx + prefix.length);
+        const decoded = encoded
+          .split('/')
+          .filter((seg) => seg.length > 0)
+          .map((seg) => {
+            try {
+              return decodeURIComponent(seg);
+            } catch {
+              return seg;
+            }
+          })
+          .join('/');
+        return sanitizeStoragePath(decoded);
+      }
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
 }
 
 export function isValidStorageFileUrl(raw: unknown): raw is string {
   if (typeof raw !== 'string') return false;
   const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 2048) return false;
+  if (trimmed.length < 10 || trimmed.length > BLUEPRINT_LIMITS.FILE_URL_MAX_LENGTH) {
+    return false;
+  }
   try {
     const parsed = new URL(trimmed);
-    return parsed.protocol === 'https:';
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
   } catch {
     return false;
   }
 }
 
-export function sanitizeStoragePath(raw: unknown): string | undefined {
-  if (typeof raw !== 'string') return undefined;
-  const trimmed = raw.trim().replace(/^\/+/, '');
-  if (!trimmed || trimmed.length > 512 || trimmed.includes('..')) return undefined;
-  return trimmed;
-}
-
-export interface SupabaseUploadResult {
+export interface PrivateUploadResult {
   storagePath: string;
-  fileUrl: string;
+  storageAccess: 'private';
 }
 
-function extractSupabaseErrorMessage(status: number, responseText: string): string {
-  try {
-    const parsed = JSON.parse(responseText) as {
-      message?: string;
-      error?: string;
-      statusCode?: string | number;
-    };
-    const detail = parsed.message || parsed.error;
-    if (detail) return `Cloud upload failed (${status}): ${detail}`;
-  } catch {
-    // Non-JSON response
+async function callPrivateStorageEndpoint<T>(
+  body: Record<string, unknown>,
+  signal?: AbortSignal
+): Promise<T> {
+  const { privateStorageEndpoint } = getSupabaseConfig();
+  if (!isPrivateStorageBackendConfigured()) {
+    throw new PrivateStorageNotConfiguredError();
   }
-  return `Cloud upload failed (HTTP ${status}).`;
+
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!idToken) {
+    throw new PrivateStorageAccessDeniedError('Please sign in to access private files.', 401);
+  }
+
+  const response = await fetch(privateStorageEndpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify(body),
+    signal,
+  });
+
+  if (response.status === 401 || response.status === 403) {
+    let reason = 'You are not authorized to access this private file.';
+    try {
+      const errJson = (await response.json()) as { error?: string; reason?: string };
+      if (errJson?.error || errJson?.reason) {
+        reason = errJson.error || errJson.reason || reason;
+      }
+    } catch {
+      // Ignore parse error
+    }
+    throw new PrivateStorageAccessDeniedError(reason, response.status);
+  }
+
+  if (!response.ok) {
+    throw new Error(`Private storage request failed (${response.status}).`);
+  }
+
+  return (await response.json()) as T;
 }
 
 /**
- * Uploads an original binary File directly to Supabase Storage with live progress (0-100).
- * No Base64 encoding, no compression, no Firestore chunking.
+ * Uploads an uncompressed raw file to PRIVATE storage via a short-lived signed upload URL
+ * minted ONLY after verifying the caller's Firebase ID token.
+ * NEVER produces or stores a permanent public file URL.
  */
-export function uploadFileToSupabaseStorage(
-  file: File,
-  storagePath: string,
-  mimeType: string,
+export async function uploadPrivateFileToStorage(params: {
+  file: Blob;
+  kind: PrivateStorageResourceKind;
+  resourceId: string;
+  fileName: string;
+  mimeType: string;
+  recipientUid?: string;
+  onProgress?: (percent: number, uploadedBytes?: number) => void;
+  signal?: AbortSignal;
+}): Promise<PrivateUploadResult> {
+  if (params.signal?.aborted) {
+    throw new TransferCanceledError();
+  }
+  const maybeNativeShareId = (params.file as { __nativeShareId?: string }).__nativeShareId;
+  if (typeof maybeNativeShareId === 'string' && maybeNativeShareId.trim().length > 0) {
+    throw new NativeShareUnavailableError(
+      'Shared file is no longer accessible from Android. Please share it again.'
+    );
+  }
+  if (params.file.size < 1) {
+    throw new Error('Selected file is empty.');
+  }
+  if (params.file.size > BLUEPRINT_LIMITS.CLOUD_FILE_SIZE_MAX_BYTES) {
+    throw new Error('Files over 50 MB require Office Wi-Fi with the PC app open.');
+  }
+  if (params.kind === 'office-return' && !isValidUid(params.recipientUid)) {
+    throw new Error('Private recipient identity is missing.');
+  }
+
+  const safeContentType =
+    params.mimeType && params.mimeType.trim().length > 0
+      ? params.mimeType.trim()
+      : 'application/octet-stream';
+
+  const signed = await callPrivateStorageEndpoint<{
+    signedUploadUrl: string;
+    storagePath: string;
+  }>(
+    {
+      action: 'sign-upload',
+      kind: params.kind,
+      resourceId: params.resourceId,
+      fileName: params.fileName,
+      mimeType: safeContentType,
+      fileSize: params.file.size,
+      ...(params.recipientUid ? { recipientUid: params.recipientUid } : {}),
+    },
+    params.signal
+  );
+
+  if (!signed?.signedUploadUrl || !signed?.storagePath) {
+    throw new Error('Private storage backend returned an invalid upload response.');
+  }
+
+  const storagePath = sanitizeStoragePath(signed.storagePath);
+  if (!storagePath) {
+    throw new Error('Private storage backend returned an invalid storagePath.');
+  }
+
+  await uploadBlobToSignedUrl(
+    params.file,
+    signed.signedUploadUrl,
+    safeContentType,
+    params.onProgress,
+    params.signal
+  );
+
+  return {
+    storagePath,
+    storageAccess: 'private',
+  };
+}
+
+function uploadBlobToSignedUrl(
+  file: Blob,
+  signedUploadUrl: string,
+  contentType: string,
   onProgress?: (percent: number, uploadedBytes?: number) => void,
-  signal?: AbortSignal,
-  inactivityTimeoutMs = DEFAULT_XHR_INACTIVITY_TIMEOUT_MS
-): Promise<SupabaseUploadResult> {
+  signal?: AbortSignal
+): Promise<void> {
   if (signal?.aborted) {
     return Promise.reject(new TransferCanceledError());
   }
 
-  // Never upload an unhydrated zero-byte native placeholder to Cloud storage
-  const nativeMeta = file as File & { __nativeShareId?: string };
-  if (nativeMeta.__nativeShareId) {
-    return Promise.reject(
-      new NativeShareUnavailableError('Shared file must be read from device before Cloud upload.')
-    );
-  }
-
-  const encodedPath = encodeStoragePath(storagePath);
-  const endpoint = `${SUPABASE_URL}/storage/v1/object/${SUPABASE_STORAGE_BUCKET}/${encodedPath}`;
-  const contentType = mimeType || file.type || 'application/octet-stream';
-
-  return new Promise<SupabaseUploadResult>((resolve, reject) => {
+  return new Promise<void>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', endpoint, true);
-    // Never impose a fixed total duration on a progressing upload
-    xhr.timeout = 0;
-    xhr.setRequestHeader('apikey', SUPABASE_KEY);
-    if (isLegacyJwtKey(SUPABASE_KEY)) {
-      xhr.setRequestHeader('Authorization', `Bearer ${SUPABASE_KEY}`);
-    }
-    xhr.setRequestHeader('Content-Type', contentType);
-    xhr.setRequestHeader('x-upsert', 'true');
-    xhr.setRequestHeader('cache-control', '3600');
-
     let settled = false;
-    let abortedByWatchdog = false;
-    let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
-    const timeoutMs =
-      typeof inactivityTimeoutMs === 'number' && inactivityTimeoutMs > 0
-        ? inactivityTimeoutMs
-        : DEFAULT_XHR_INACTIVITY_TIMEOUT_MS;
-
-    const clearWatchdog = () => {
-      if (watchdogTimer !== null) {
-        clearTimeout(watchdogTimer);
-        watchdogTimer = null;
-      }
-    };
-
-    const armWatchdog = () => {
-      clearWatchdog();
-      watchdogTimer = setTimeout(() => {
-        if (settled) return;
-        abortedByWatchdog = true;
-        try {
-          xhr.abort();
-        } catch {
-          // Ignore abort error
-        }
-        settleError(new TransferTimeoutError('Cloud upload stalled due to network inactivity.'));
-      }, timeoutMs);
-    };
 
     const onAbort = () => {
       if (settled) return;
-      abortedByWatchdog = false;
+      settled = true;
       try {
         xhr.abort();
       } catch {
         // Ignore abort error
       }
-      settleError(new TransferCanceledError());
+      reject(new TransferCanceledError());
     };
 
     const cleanup = () => {
-      clearWatchdog();
       signal?.removeEventListener('abort', onAbort);
-    };
-
-    const settleOk = (result: SupabaseUploadResult) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      onProgress?.(100, file.size);
-      resolve(result);
-    };
-
-    const settleError = (err: Error) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(err);
     };
 
     signal?.addEventListener('abort', onAbort, { once: true });
 
+    xhr.open('PUT', signedUploadUrl, true);
+    xhr.setRequestHeader('Content-Type', contentType);
+    xhr.setRequestHeader('x-upsert', 'true');
+
     xhr.upload.onprogress = (event) => {
-      armWatchdog();
-      if (!event.lengthComputable || event.total <= 0) return;
-      const pct = Math.max(1, Math.min(99, Math.round((event.loaded / event.total) * 100)));
-      onProgress?.(pct, event.loaded);
+      if (settled) return;
+      if (event.lengthComputable && event.total > 0) {
+        const pct = Math.min(99, Math.max(1, Math.round((event.loaded / event.total) * 100)));
+        onProgress?.(pct, event.loaded);
+      }
     };
 
     xhr.onload = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
       if (xhr.status >= 200 && xhr.status < 300) {
-        settleOk({
-          storagePath,
-          fileUrl: getPublicFileUrl(storagePath),
-        });
-      } else {
-        settleError(new Error(extractSupabaseErrorMessage(xhr.status, xhr.responseText || '')));
+        onProgress?.(100, file.size);
+        resolve();
+        return;
       }
+      reject(new Error(`Private cloud upload failed (${xhr.status}).`));
     };
 
     xhr.onerror = () => {
-      settleError(new Error('Network error while uploading file to Cloud storage.'));
-    };
-
-    xhr.ontimeout = () => {
-      settleError(new TransferTimeoutError('Cloud upload timed out.'));
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error('Network error while uploading private file.'));
     };
 
     xhr.onabort = () => {
-      if (abortedByWatchdog) {
-        settleError(new TransferTimeoutError('Cloud upload stalled due to network inactivity.'));
-      } else {
-        settleError(new TransferCanceledError());
-      }
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new TransferCanceledError());
     };
 
-    armWatchdog();
     xhr.send(file);
   });
 }
 
 /**
- * Fetches a file directly from its public Supabase Storage URL as a Blob.
+ * Requests a short-lived signed download URL (60s TTL) from the Private Storage backend
+ * after verifying the caller's Firebase ID Token and Firestore document ownership/recipientUid.
  */
-export async function fetchFileBlobFromUrl(fileUrl: string, fallbackMimeType: string): Promise<Blob> {
-  const response = await fetch(fileUrl, {
-    method: 'GET',
-    mode: 'cors',
-    credentials: 'omit',
-  });
-
-  if (!response.ok) {
-    if (response.status === 404) {
-      throw new Error('This file is no longer available in Cloud storage.');
-    }
-    throw new Error(`Could not download file from Cloud storage (HTTP ${response.status}).`);
+export async function requestPrivateSignedDownloadUrl(params: {
+  kind: PrivateStorageResourceKind;
+  resourceId: string;
+  storagePath: string;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const cleanPath = sanitizeStoragePath(params.storagePath);
+  if (!cleanPath) {
+    throw new Error('Invalid private storage path.');
   }
 
-  const blob = await response.blob();
-  if (
-    fallbackMimeType &&
-    (!blob.type || blob.type === 'application/octet-stream') &&
-    fallbackMimeType !== 'application/octet-stream'
-  ) {
-    return new Blob([blob], { type: fallbackMimeType });
+  const res = await callPrivateStorageEndpoint<{ signedDownloadUrl: string }>(
+    {
+      action: 'sign-download',
+      kind: params.kind,
+      resourceId: params.resourceId,
+      storagePath: cleanPath,
+    },
+    params.signal
+  );
+
+  if (!res?.signedDownloadUrl || !isValidStorageFileUrl(res.signedDownloadUrl)) {
+    throw new Error('Could not obtain authorized download URL.');
   }
-  return blob;
+  return res.signedDownloadUrl;
 }
 
-const PUBLIC_FILES_MARKER_DEFAULT = '/storage/v1/object/public/files/';
-const SUPABASE_REMOVE_BATCH_SIZE = 100;
-
-/**
- * Protects staff profile avatars stored under "avatars/" in Supabase bucket "files"
- * so deleting chat messages or clearing a conversation never removes profile photos.
- */
-export function isProtectedAvatarStoragePath(storagePath: string): boolean {
-  const normalized = storagePath.trim().replace(/^\/+/, '').toLowerCase();
-  return normalized === 'avatars' || normalized.startsWith('avatars/');
-}
-
-/**
- * Extracts the relative storage path inside bucket "files" from a Supabase Cloud public URL
- * containing "/storage/v1/object/public/files/" (or the configured bucket).
- * Always returns undefined for non-Supabase URLs (e.g., Fast LAN URLs) and for anything under "avatars/".
- */
-export function extractSupabaseStoragePathFromUrl(fileUrl: unknown): string | undefined {
-  if (typeof fileUrl !== 'string') return undefined;
-  const trimmed = fileUrl.trim();
-  if (!trimmed) return undefined;
-
-  const bucketMarker = `/storage/v1/object/public/${SUPABASE_STORAGE_BUCKET}/`;
-  const markers =
-    bucketMarker === PUBLIC_FILES_MARKER_DEFAULT
-      ? [bucketMarker]
-      : [bucketMarker, PUBLIC_FILES_MARKER_DEFAULT];
-
-  let rawRelative = '';
-  for (const marker of markers) {
-    const idx = trimmed.indexOf(marker);
-    if (idx !== -1) {
-      rawRelative = trimmed.slice(idx + marker.length);
-      break;
-    }
-  }
-  if (!rawRelative) return undefined;
-
-  // Strip query string and hash fragment if present
-  const withoutQuery = rawRelative.split(/[?#]/, 1)[0] || '';
-  if (!withoutQuery) return undefined;
-
-  // Safely URI-decode each path segment
-  const decodedSegments: string[] = [];
-  for (const seg of withoutQuery.split('/')) {
-    if (!seg) continue;
-    try {
-      decodedSegments.push(decodeURIComponent(seg));
-    } catch {
-      decodedSegments.push(seg);
-    }
-  }
-
-  const clean = sanitizeStoragePath(decodedSegments.join('/'));
-  if (!clean || isProtectedAvatarStoragePath(clean)) return undefined;
-  return clean;
+export async function downloadPrivateFileBlob(params: {
+  kind: PrivateStorageResourceKind;
+  resourceId: string;
+  storagePath: string;
+  fallbackMimeType?: string;
+  signal?: AbortSignal;
+}): Promise<Blob> {
+  const signedUrl = await requestPrivateSignedDownloadUrl(params);
+  return fetchFileBlobFromUrl(signedUrl, params.fallbackMimeType);
 }
 
 /**
- * Collects unique, non-avatar relative Supabase storage paths from a list of messages/transfers.
- * Extracts paths from Supabase public file URLs first, falling back to stored `storagePath` metadata.
+ * Performs an authorized server-side copy inside the PRIVATE storage bucket so forwarded
+ * files get brand-new independent storage paths and access permissions without loading
+ * bytes into browser RAM or exposing original private storage URLs.
  */
-export function collectDeletableSupabasePaths(
-  items: ReadonlyArray<{ fileUrl?: string | null; storagePath?: string | null }>
-): string[] {
-  const uniquePaths = new Set<string>();
-  for (const item of items) {
-    const fromUrl = extractSupabaseStoragePathFromUrl(item.fileUrl);
-    if (fromUrl) {
-      uniquePaths.add(fromUrl);
-      continue;
-    }
-    const fallback = sanitizeStoragePath(item.storagePath);
-    if (fallback && !isProtectedAvatarStoragePath(fallback)) {
-      uniquePaths.add(fallback);
-    }
+export async function copyPrivateFileForForward(params: {
+  sourceKind: PrivateStorageResourceKind;
+  sourceResourceId: string;
+  sourceStoragePath: string;
+  targetKind: PrivateStorageResourceKind;
+  targetResourceId: string;
+  targetRecipientUid?: string;
+  fileName: string;
+  signal?: AbortSignal;
+}): Promise<PrivateUploadResult> {
+  if (params.signal?.aborted) {
+    throw new TransferCanceledError();
   }
-  return Array.from(uniquePaths);
+  const cleanSourcePath = sanitizeStoragePath(params.sourceStoragePath);
+  if (!cleanSourcePath) {
+    throw new Error('Original file storage reference is missing or unavailable.');
+  }
+  if (params.targetKind === 'office-return' && !isValidUid(params.targetRecipientUid)) {
+    throw new Error('Private recipient identity is missing.');
+  }
+
+  const res = await callPrivateStorageEndpoint<{
+    storagePath: string;
+    storageAccess?: string;
+  }>(
+    {
+      action: 'copy-forward',
+      sourceKind: params.sourceKind,
+      sourceResourceId: params.sourceResourceId,
+      sourceStoragePath: cleanSourcePath,
+      targetKind: params.targetKind,
+      targetResourceId: params.targetResourceId,
+      fileName: params.fileName,
+      ...(params.targetRecipientUid ? { targetRecipientUid: params.targetRecipientUid } : {}),
+    },
+    params.signal
+  );
+
+  const destPath = sanitizeStoragePath(res?.storagePath);
+  if (!destPath) {
+    throw new Error('Private storage backend returned an invalid forwarded storagePath.');
+  }
+  return {
+    storagePath: destPath,
+    storageAccess: 'private',
+  };
 }
 
-/**
- * Removes one or more objects from Supabase Storage bucket "files" using the Storage REST API
- * (`DELETE /storage/v1/object/files` with `{ prefixes }`, identical to `supabase.storage.from("files").remove(paths)`).
- * Strictly skips any path under "avatars/". Best-effort so Firestore cleanup always completes.
- */
-export async function deleteFilesFromSupabaseStorage(
-  rawPaths: readonly string[]
+export async function deletePrivateStorageObjects(
+  entries: readonly {
+    kind: PrivateStorageResourceKind;
+    resourceId: string;
+    storagePath: string;
+  }[]
 ): Promise<void> {
-  const uniqueCleanPaths = new Set<string>();
-  for (const raw of rawPaths) {
-    const clean = sanitizeStoragePath(raw);
-    if (clean && !isProtectedAvatarStoragePath(clean)) {
-      uniqueCleanPaths.add(clean);
-    }
-  }
-  const cleanPaths = Array.from(uniqueCleanPaths);
-  if (cleanPaths.length === 0) return;
+  const validEntries = entries
+    .map((e) => ({
+      kind: e.kind,
+      resourceId: e.resourceId,
+      storagePath: sanitizeStoragePath(e.storagePath) || '',
+    }))
+    .filter((e) => e.storagePath && !e.storagePath.startsWith('avatars/'));
 
-  const baseHeaders: Record<string, string> = {
-    apikey: SUPABASE_KEY,
-  };
-  if (isLegacyJwtKey(SUPABASE_KEY)) {
-    baseHeaders.Authorization = `Bearer ${SUPABASE_KEY}`;
-  }
+  if (validEntries.length === 0 || !isPrivateStorageBackendConfigured()) return;
 
-  const bulkHeaders: Record<string, string> = {
-    ...baseHeaders,
-    'Content-Type': 'application/json',
-  };
-
-  for (let i = 0; i < cleanPaths.length; i += SUPABASE_REMOVE_BATCH_SIZE) {
-    const batch = cleanPaths.slice(i, i + SUPABASE_REMOVE_BATCH_SIZE);
-    try {
-      const res = await fetch(
-        `${SUPABASE_URL}/storage/v1/object/${SUPABASE_STORAGE_BUCKET}`,
-        {
-          method: 'DELETE',
-          headers: bulkHeaders,
-          body: JSON.stringify({ prefixes: batch }),
-        }
-      );
-      if (!res.ok) {
-        const bulkErrBody = await res.text().catch(() => '');
-        console.warn(
-          `[SiteDrop Supabase] Bulk DELETE failed (HTTP ${res.status}):`,
-          bulkErrBody || res.statusText,
-          batch
-        );
-
-        // Fallback to direct single-object DELETE endpoint if bulk prefixes delete is restricted
-        const concurrency = 5;
-        for (let j = 0; j < batch.length; j += concurrency) {
-          const slice = batch.slice(j, j + concurrency);
-          await Promise.allSettled(
-            slice.map(async (cleanPath) => {
-              const encoded = encodeStoragePath(cleanPath);
-              const singleRes = await fetch(
-                `${SUPABASE_URL}/storage/v1/object/${SUPABASE_STORAGE_BUCKET}/${encoded}`,
-                {
-                  method: 'DELETE',
-                  headers: baseHeaders,
-                }
-              );
-              if (!singleRes.ok) {
-                const singleErrBody = await singleRes.text().catch(() => '');
-                console.warn(
-                  `[SiteDrop Supabase] Single DELETE failed for "${cleanPath}" (HTTP ${singleRes.status}):`,
-                  singleErrBody || singleRes.statusText
-                );
-              }
-            })
-          );
-        }
-      }
-    } catch (err) {
-      console.warn('[SiteDrop Supabase] Storage DELETE request threw an error:', err, batch);
-    }
+  try {
+    await callPrivateStorageEndpoint({
+      action: 'delete',
+      entries: validEntries,
+    });
+  } catch (err) {
+    console.warn('[SiteDrop Storage] Could not delete private storage objects:', err);
   }
 }
 
 /**
- * Removes a stored object from Supabase Storage bucket "files" when deleted from PC Inbox.
- * Best-effort so Firestore cleanup always succeeds even if the object was already deleted.
+ * Legacy helper retained ONLY for deleting pre-upgrade public objects when publishable key is configured.
+ * Never used to upload private files.
  */
-export async function deleteFileFromSupabaseStorage(storagePath: string): Promise<void> {
-  await deleteFilesFromSupabaseStorage([storagePath]);
+export async function deleteFileFromSupabaseStorage(storagePath?: string): Promise<void> {
+  const clean = sanitizeStoragePath(storagePath);
+  if (!clean || clean.startsWith('avatars/')) return;
+  const { url, publishableKey, bucket } = getSupabaseConfig();
+  if (!publishableKey) return;
+
+  const deleteUrl = `${url}/storage/v1/object/${encodeURIComponent(bucket)}/${encodeStoragePath(clean)}`;
+  try {
+    await fetch(deleteUrl, {
+      method: 'DELETE',
+      headers: {
+        apikey: publishableKey,
+        Authorization: `Bearer ${publishableKey}`,
+      },
+    });
+  } catch (err) {
+    console.warn('[SiteDrop Storage] Legacy storage cleanup skipped:', err);
+  }
+}
+
+export async function deleteFilesFromSupabaseStorage(
+  storagePaths: readonly (string | undefined)[]
+): Promise<void> {
+  const uniquePaths = Array.from(
+    new Set(
+      storagePaths
+        .map((p) => sanitizeStoragePath(p))
+        .filter((p): p is string => Boolean(p) && !p!.startsWith('avatars/'))
+    )
+  );
+  if (uniquePaths.length === 0) return;
+
+  const { url, publishableKey, bucket } = getSupabaseConfig();
+  if (!publishableKey) return;
+
+  const batchUrl = `${url}/storage/v1/object/${encodeURIComponent(bucket)}`;
+  try {
+    await fetch(batchUrl, {
+      method: 'DELETE',
+      headers: {
+        apikey: publishableKey,
+        Authorization: `Bearer ${publishableKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ prefixes: uniquePaths }),
+    });
+  } catch (err) {
+    console.warn('[SiteDrop Storage] Batch legacy storage cleanup skipped:', err);
+  }
+}
+
+export function collectDeletableSupabasePaths(
+  items: readonly { storagePath?: string; fileUrl?: string }[]
+): string[] {
+  const paths = new Set<string>();
+  for (const item of items) {
+    const candidate =
+      sanitizeStoragePath(item.storagePath) ?? extractSupabaseStoragePathFromUrl(item.fileUrl);
+    if (candidate && !candidate.startsWith('avatars/')) {
+      paths.add(candidate);
+    }
+  }
+  return Array.from(paths);
+}
+
+/**
+ * Downloads the exact original file bytes from a short-lived signed URL or legacy URL as a Blob.
+ */
+export async function fetchFileBlobFromUrl(
+  fileUrl: string,
+  fallbackMimeType?: string
+): Promise<Blob> {
+  const response = await fetch(fileUrl, { mode: 'cors', credentials: 'omit' });
+  if (!response.ok) {
+    throw new Error(`Could not download file (${response.status}).`);
+  }
+  const blob = await response.blob();
+  if (blob.type || !fallbackMimeType) {
+    return blob;
+  }
+  return new Blob([blob], { type: fallbackMimeType });
 }

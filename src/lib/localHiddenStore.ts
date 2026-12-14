@@ -1,9 +1,15 @@
-const STORAGE_KEY = 'sitedrop_hidden_ids_v1';
+import { isValidUid } from './validation';
+
+const STORAGE_KEY_BASE = 'sitedrop_hidden_ids_v1';
 const MAX_HIDDEN_IDS = 2000;
 
-export function loadHiddenMessageIds(): Set<string> {
+function resolveKey(uid?: string): string {
+  return uid && isValidUid(uid) ? `${STORAGE_KEY_BASE}__${uid}` : STORAGE_KEY_BASE;
+}
+
+export function loadHiddenMessageIds(uid?: string): Set<string> {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(resolveKey(uid));
     if (!raw) return new Set();
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return new Set();
@@ -13,8 +19,9 @@ export function loadHiddenMessageIds(): Set<string> {
   }
 }
 
-export function hideMessageIdsLocally(ids: string[]): Set<string> {
-  const existing = loadHiddenMessageIds();
+export function hideMessageIdsLocally(ids: string[], uid?: string): Set<string> {
+  const key = resolveKey(uid);
+  const existing = loadHiddenMessageIds(uid);
   let changed = false;
   for (const id of ids) {
     if (typeof id === 'string' && id.length > 0 && !existing.has(id)) {
@@ -27,10 +34,10 @@ export function hideMessageIdsLocally(ids: string[]): Set<string> {
   const list = Array.from(existing);
   const trimmed = list.length > MAX_HIDDEN_IDS ? list.slice(-MAX_HIDDEN_IDS) : list;
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(trimmed));
+    localStorage.setItem(key, JSON.stringify(trimmed));
   } catch {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(trimmed.slice(-500)));
+      localStorage.setItem(key, JSON.stringify(trimmed.slice(-500)));
     } catch {
       // Ignore storage quota errors
     }
@@ -38,8 +45,9 @@ export function hideMessageIdsLocally(ids: string[]): Set<string> {
   return new Set(trimmed);
 }
 
-export function removeHiddenMessageIdsLocally(ids: readonly string[]): Set<string> {
-  const existing = loadHiddenMessageIds();
+export function removeHiddenMessageIdsLocally(ids: readonly string[], uid?: string): Set<string> {
+  const key = resolveKey(uid);
+  const existing = loadHiddenMessageIds(uid);
   let changed = false;
   for (const id of ids) {
     if (existing.delete(id)) {
@@ -51,9 +59,9 @@ export function removeHiddenMessageIdsLocally(ids: readonly string[]): Set<strin
   const list = Array.from(existing);
   try {
     if (list.length === 0) {
-      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(key);
     } else {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+      localStorage.setItem(key, JSON.stringify(list));
     }
   } catch {
     // Ignore storage errors

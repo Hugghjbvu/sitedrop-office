@@ -1,5 +1,47 @@
 {
   "entities": {
+    "OfficeOperator": {
+      "title": "OfficeOperator",
+      "description": "Authorized Office PC operator record granting access to the /#office desktop workspace.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the authorized Office PC operator (must match document ID)."
+        },
+        "officeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Shared office workspace ID ('main-site-office')."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether this operator account is currently active."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "description": "Optional operator label."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when operator access was granted."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when operator record was last updated."
+        }
+      },
+      "required": ["uid", "officeId", "active", "createdAt", "updatedAt"]
+    },
     "Office": {
       "title": "Office",
       "description": "Shared construction office desk workspace ('Main Site Office').",
@@ -81,7 +123,7 @@
     },
     "StaffProfile": {
       "title": "StaffProfile",
-      "description": "Staff member profile photo and department metadata synced from Mobile and shown on the Office PC Dashboard.",
+      "description": "Authenticated staff profile keyed strictly by persistent Firebase Auth UID (never by display name or role).",
       "type": "object",
       "properties": {
         "officeId": {
@@ -91,40 +133,53 @@
           "pattern": "^[a-zA-Z0-9_\\-]+$",
           "description": "Shared office workspace ID ('main-site-office')."
         },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Persistent Firebase Auth UID (must match document ID)."
+        },
         "name": {
           "type": "string",
           "minLength": 1,
           "maxLength": 60,
-          "description": "Display name of the staff member."
+          "description": "Display name of the staff member (may duplicate other users safely)."
         },
         "normalizedName": {
           "type": "string",
           "minLength": 1,
           "maxLength": 60,
-          "description": "Lowercase trimmed staff name used for matching across Fast LAN and Cloud messages."
+          "description": "Lowercase trimmed display name for search indexing only (never used as private identity)."
         },
         "role": {
           "type": "string",
           "minLength": 1,
           "maxLength": 40,
-          "description": "Staff member department/role."
+          "description": "Staff member department/role label (non-unique metadata)."
+        },
+        "avatar": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200000,
+          "description": "Optional crisp profile picture data URL."
         },
         "avatarDataUrl": {
           "type": "string",
           "minLength": 0,
           "maxLength": 200000,
-          "description": "Optional crisp 400x400 profile picture data URL."
+          "description": "Legacy optional profile picture data URL."
         },
         "avatarUrl": {
           "type": "string",
           "minLength": 0,
           "maxLength": 200000,
-          "description": "Optional profile picture URL or fallback avatar string."
+          "description": "Legacy optional profile picture URL."
         },
         "createdAt": {
           "type": "string",
           "format": "date-time",
-          "description": "Server timestamp when the staff profile was created."
+          "description": "Optional server timestamp when the profile was created."
         },
         "updatedAt": {
           "type": "string",
@@ -132,11 +187,11 @@
           "description": "Server timestamp when the staff profile was last updated."
         }
       },
-      "required": ["officeId", "name", "normalizedName", "role", "createdAt", "updatedAt"]
+      "required": ["officeId", "uid", "name", "normalizedName", "role", "avatar", "updatedAt"]
     },
     "FileTransfer": {
       "title": "FileTransfer",
-      "description": "Uploaded file, text, or voice dispatch metadata sent from mobile Staff Upload to the Office PC Inbox.",
+      "description": "Private authenticated file, text, or voice dispatch sent from a signed-in staff user to the Office PC Inbox.",
       "type": "object",
       "properties": {
         "officeId": {
@@ -146,30 +201,42 @@
           "pattern": "^[a-zA-Z0-9_\\-]+$",
           "description": "Parent shared office document ID ('main-site-office')."
         },
+        "senderUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Authenticated Firebase Auth UID of the sending user."
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["private"],
+          "description": "Access scope enforcing private sender + operator visibility."
+        },
         "senderRole": {
           "type": "string",
           "minLength": 1,
           "maxLength": 40,
-          "description": "Sender department/role (CEO, Manager, Supervisor, HSE, CAPA, Office Staff, QC, Surveyor, Others, or custom role)."
+          "description": "Sender department/role display metadata."
         },
         "senderName": {
           "type": "string",
           "minLength": 0,
           "maxLength": 60,
-          "description": "Optional short sender name or site identifier."
+          "description": "Sender display name."
         },
         "senderAvatar": {
           "type": "string",
           "minLength": 0,
           "maxLength": 200000,
-          "description": "Optional crisp 400x400 profile picture data URL for chat avatars."
+          "description": "Optional profile picture data URL."
         },
         "senderDeviceId": {
           "type": "string",
           "minLength": 0,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]*$",
-          "description": "Optional persistent device ID for tracking live status in My Sent Status."
+          "description": "Optional device correlation ID (never used for authorization)."
         },
         "fileName": {
           "type": "string",
@@ -192,23 +259,28 @@
         },
         "fileSize": {
           "type": "number",
-          "description": "Original file size in bytes (1 to 52428800, max 50 MB via Supabase Storage)."
+          "description": "Original file size in bytes (1 to 52428800, max 50 MB via Cloud)."
         },
         "chunkCount": {
           "type": "number",
-          "description": "0 for Supabase Storage / text / voice transfers, or 1 to 25 for legacy Base64 chunked transfers."
+          "description": "0 for private storage / text / voice transfers, or 1 to 25 for legacy Base64 chunked transfers."
         },
         "fileUrl": {
           "type": "string",
           "minLength": 0,
           "maxLength": 2048,
-          "description": "Public HTTPS URL of the original binary file in Supabase Storage."
+          "description": "Legacy HTTPS URL (disallowed for new private uploads)."
         },
         "storagePath": {
           "type": "string",
           "minLength": 0,
           "maxLength": 512,
-          "description": "Object storage path inside the Supabase Storage 'files' bucket for cleanup on delete."
+          "description": "Object storage path inside the private storage bucket."
+        },
+        "storageAccess": {
+          "type": "string",
+          "enum": ["private"],
+          "description": "Indicates file is stored in private bucket requiring authenticated short-lived signed URLs."
         },
         "taskTag": {
           "type": "string",
@@ -230,14 +302,14 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 30,
-          "description": "Target office PC ('All PCs' or any dynamic office PC name)."
+          "description": "Target office PC name."
         },
         "transferMode": {
           "type": "string",
           "minLength": 1,
           "maxLength": 16,
           "enum": ["wifi", "cloud"],
-          "description": "Delivery transport used for this transfer ('wifi' Direct P2P or 'cloud' Firestore)."
+          "description": "Delivery transport used ('wifi' or 'cloud')."
         },
         "voiceNoteData": {
           "type": "string",
@@ -249,7 +321,7 @@
           "type": "string",
           "minLength": 0,
           "maxLength": 64,
-          "description": "MIME type of the optional short voice instruction (e.g. audio/webm, audio/mp4)."
+          "description": "MIME type of the optional voice note."
         },
         "voiceNoteDurationSec": {
           "type": "number",
@@ -260,6 +332,10 @@
           "minLength": 0,
           "maxLength": 160,
           "description": "Optional 1-line quick reply sent back from the Office PC operator."
+        },
+        "forwarded": {
+          "type": "boolean",
+          "description": "Optional WhatsApp-style forwarded marker; never exposes original sender details."
         },
         "createdAt": {
           "type": "string",
@@ -274,6 +350,7 @@
       },
       "required": [
         "officeId",
+        "senderUid",
         "senderRole",
         "senderName",
         "fileName",
@@ -329,7 +406,7 @@
     },
     "SentReceipt": {
       "title": "SentReceipt",
-      "description": "Lightweight sender status and PC quick-reply receipt synced for both Direct Wi-Fi and Cloud transfers.",
+      "description": "Private sender-only status and PC quick-reply receipt scoped strictly by authenticated senderUid.",
       "type": "object",
       "properties": {
         "officeId": {
@@ -346,24 +423,31 @@
           "pattern": "^[a-zA-Z0-9_\\-]+$",
           "description": "Corresponding transfer ID."
         },
+        "senderUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Authenticated Firebase Auth UID of the sending staff user."
+        },
         "senderDeviceId": {
           "type": "string",
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "description": "Persistent device ID of the sending staff phone."
+          "description": "Device correlation ID."
         },
         "senderRole": {
           "type": "string",
           "minLength": 1,
           "maxLength": 40,
-          "description": "Department/role of the sender."
+          "description": "Department/role display metadata."
         },
         "fileName": {
           "type": "string",
           "minLength": 1,
           "maxLength": 180,
-          "description": "Display label (file name or quick message preview)."
+          "description": "Display label."
         },
         "taskTag": {
           "type": "string",
@@ -374,7 +458,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 30,
-          "description": "Target office PC ('All PCs' or any dynamic office PC name)."
+          "description": "Target office PC name."
         },
         "transferMode": {
           "type": "string",
@@ -402,12 +486,13 @@
         "updatedAt": {
           "type": "string",
           "format": "date-time",
-          "description": "Server timestamp of the latest status or reply update."
+          "description": "Server timestamp of the latest update."
         }
       },
       "required": [
         "officeId",
         "transferId",
+        "senderUid",
         "senderDeviceId",
         "senderRole",
         "fileName",
@@ -422,7 +507,7 @@
     },
     "OfficeReturn": {
       "title": "OfficeReturn",
-      "description": "File sent in reverse from the Office PC back to Staff, Manager, or CEO mobile devices.",
+      "description": "Private 1-to-1 file, text, or voice message sent from an Office PC operator exclusively to a single authenticated recipientUid.",
       "type": "object",
       "properties": {
         "officeId": {
@@ -438,11 +523,36 @@
           "maxLength": 30,
           "description": "Office PC that sent the file."
         },
+        "senderUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Authenticated Firebase Auth UID of the sending Office PC operator."
+        },
+        "recipientUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Exact authenticated Firebase Auth UID of the sole intended recipient."
+        },
+        "recipientName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 60,
+          "description": "Display name snapshot of the recipient."
+        },
         "recipientRole": {
           "type": "string",
           "minLength": 1,
           "maxLength": 40,
-          "description": "Intended mobile recipient department/role ('All' or specific role)."
+          "description": "Recipient department/role metadata (never used for private authorization)."
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["private"],
+          "description": "Mandatory private 1-to-1 visibility marker."
         },
         "fileName": {
           "type": "string",
@@ -465,29 +575,54 @@
         },
         "fileSize": {
           "type": "number",
-          "description": "Original file size in bytes (1 to 52428800, max 50 MB via Supabase Storage)."
+          "description": "Original file size in bytes (1 to 52428800, max 50 MB via Cloud)."
         },
         "chunkCount": {
           "type": "number",
-          "description": "0 for Supabase Storage / text messages, or 1 to 25 for legacy Base64 chunked returns."
+          "description": "0 for private storage / text / voice messages, or 1 to 25 for legacy chunked returns."
         },
         "fileUrl": {
           "type": "string",
           "minLength": 0,
           "maxLength": 2048,
-          "description": "Public HTTPS URL of the original binary file in Supabase Storage."
+          "description": "Legacy HTTPS URL (forbidden on new private officeReturns)."
         },
         "storagePath": {
           "type": "string",
           "minLength": 0,
           "maxLength": 512,
-          "description": "Object storage path inside the Supabase Storage 'files' bucket for cleanup on delete."
+          "description": "Object storage path inside the private storage bucket."
+        },
+        "storageAccess": {
+          "type": "string",
+          "enum": ["private"],
+          "description": "Indicates file is stored in private bucket requiring authenticated short-lived signed URLs."
+        },
+        "voiceNoteData": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 250000,
+          "description": "Private Base64 voice note payload stored directly inside the recipient-protected Firestore doc."
+        },
+        "voiceNoteMimeType": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "description": "MIME type of the private voice note."
+        },
+        "voiceNoteDurationSec": {
+          "type": "number",
+          "description": "Duration in seconds (0 to 35) of the private voice note."
         },
         "note": {
           "type": "string",
           "minLength": 0,
           "maxLength": 300,
           "description": "Optional short note from the office operator."
+        },
+        "forwarded": {
+          "type": "boolean",
+          "description": "Optional WhatsApp-style forwarded marker; never exposes original sender details."
         },
         "createdAt": {
           "type": "string",
@@ -503,7 +638,10 @@
       "required": [
         "officeId",
         "fromPc",
+        "senderUid",
+        "recipientUid",
         "recipientRole",
+        "visibility",
         "fileName",
         "fileExt",
         "mimeType",
@@ -516,7 +654,7 @@
     },
     "OfficeReturnChunk": {
       "title": "OfficeReturnChunk",
-      "description": "Ordered Base64 chunk for a PC-to-Mobile file return.",
+      "description": "Ordered Base64 chunk for a legacy PC-to-Mobile file return.",
       "type": "object",
       "properties": {
         "officeId": {
@@ -553,7 +691,7 @@
     },
     "OfficePresence": {
       "title": "OfficePresence",
-      "description": "Live online presence heartbeat published every 15 seconds by open Office PC Inbox sessions.",
+      "description": "Live online presence heartbeat published by authenticated Office PC operator sessions.",
       "type": "object",
       "properties": {
         "officeId": {
@@ -569,6 +707,13 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$",
           "description": "Unique browser session ID for the open Office PC Inbox."
+        },
+        "operatorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Authenticated Firebase Auth UID of the Office PC operator."
         },
         "receivingPc": {
           "type": "string",
@@ -587,11 +732,11 @@
           "description": "Server timestamp of the latest presence write."
         }
       },
-      "required": ["officeId", "sessionId", "receivingPc", "lastSeenAt", "updatedAt"]
+      "required": ["officeId", "sessionId", "operatorUid", "receivingPc", "lastSeenAt", "updatedAt"]
     },
     "WebRtcSignal": {
       "title": "WebRtcSignal",
-      "description": "Ephemeral WebRTC SDP offer/answer signaling document for Direct Wi-Fi P2P transfers.",
+      "description": "Authenticated ephemeral WebRTC SDP offer/answer signaling document for Direct Wi-Fi P2P transfers.",
       "type": "object",
       "properties": {
         "officeId": {
@@ -600,6 +745,20 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$",
           "description": "Parent shared office document ID ('main-site-office')."
+        },
+        "senderUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Authenticated Firebase Auth UID of the signaling initiator."
+        },
+        "recipientUid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "Optional authenticated Firebase Auth UID of the target Office PC operator."
         },
         "targetSessionId": {
           "type": "string",
@@ -647,6 +806,7 @@
       },
       "required": [
         "officeId",
+        "senderUid",
         "targetSessionId",
         "transferId",
         "status",
@@ -701,7 +861,7 @@
     },
     "PcDirectMessage": {
       "title": "PcDirectMessage",
-      "description": "Private 1-on-1 message, voice note, image, or file shared directly between Office PCs inside /#office.",
+      "description": "Private 1-on-1 message, voice note, image, or file shared directly between authorized Office PCs.",
       "type": "object",
       "properties": {
         "officeId": {
@@ -710,6 +870,13 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$",
           "description": "Parent shared office document ID ('main-site-office')."
+        },
+        "senderUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Authenticated Firebase Auth UID of the sending Office PC operator."
         },
         "pairKey": {
           "type": "string",
@@ -751,19 +918,24 @@
         },
         "fileSize": {
           "type": "number",
-          "description": "File size in bytes (1 to 52428800, max 50 MB via Supabase Storage)."
+          "description": "File size in bytes (1 to 52428800, max 50 MB via Cloud)."
         },
         "fileUrl": {
           "type": "string",
           "minLength": 0,
           "maxLength": 2048,
-          "description": "Public HTTPS URL of the original binary file in Supabase Storage."
+          "description": "Legacy HTTPS URL (forbidden on new private PC messages)."
         },
         "storagePath": {
           "type": "string",
           "minLength": 0,
           "maxLength": 512,
-          "description": "Object storage path inside the Supabase Storage 'files' bucket for cleanup on delete."
+          "description": "Object storage path inside the private storage bucket."
+        },
+        "storageAccess": {
+          "type": "string",
+          "enum": ["private"],
+          "description": "Indicates file is stored in private bucket requiring authenticated short-lived signed URLs."
         },
         "note": {
           "type": "string",
@@ -794,6 +966,10 @@
           "type": "number",
           "description": "Duration in seconds (0 to 35) of the optional voice note."
         },
+        "forwarded": {
+          "type": "boolean",
+          "description": "Optional WhatsApp-style forwarded marker; never exposes original sender details."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -807,6 +983,7 @@
       },
       "required": [
         "officeId",
+        "senderUid",
         "pairKey",
         "fromPc",
         "toPc",
@@ -822,13 +999,17 @@
     }
   },
   "firestore": {
+    "/office_operators/{operatorUid}": {
+      "schema": { "$ref": "#/entities/OfficeOperator" },
+      "description": "Authorized Office PC operator registry managed exclusively by the verified global admin."
+    },
     "/office_pcs/{pcId}": {
       "schema": { "$ref": "#/entities/OfficePc" },
-      "description": "Dynamic list of Office PCs visible live to Staff and managed by signed-in Office Dashboard users."
+      "description": "Dynamic list of Office PCs readable by signed-in users and managed strictly by Office PC operators."
     },
     "/staff_profiles/{profileId}": {
       "schema": { "$ref": "#/entities/StaffProfile" },
-      "description": "Staff member profile photos keyed by normalized staff name for real-time display on the Office PC Dashboard."
+      "description": "Authenticated staff profiles keyed strictly by Firebase Auth UID; each user reads/writes only their own doc, and operators list the directory."
     },
     "/offices/{officeId}": {
       "schema": { "$ref": "#/entities/Office" },
@@ -836,43 +1017,43 @@
     },
     "/offices/{officeId}/transfers/{transferId}": {
       "schema": { "$ref": "#/entities/FileTransfer" },
-      "description": "File, text, and voice transfers dispatched from Staff Upload to Office PC Inbox."
+      "description": "Private authenticated transfers from Staff to Office PC Inbox, readable/deletable strictly by senderUid or Office PC operators."
     },
     "/offices/{officeId}/transfers/{transferId}/chunks/{chunkId}": {
       "schema": { "$ref": "#/entities/FileChunk" },
-      "description": "Ordered Base64 chunks (<700 KB each) containing the uploaded file contents."
+      "description": "Ordered Base64 chunks protected by parent transfer senderUid or Office PC operator Master Gate."
     },
     "/offices/{officeId}/sentReceipts/{transferId}": {
       "schema": { "$ref": "#/entities/SentReceipt" },
-      "description": "Lightweight sender status & PC reply receipts synced back to staff phones."
+      "description": "Private sender-only status and PC reply receipts scoped strictly by senderUid."
     },
     "/offices/{officeId}/officeReturns/{returnId}": {
       "schema": { "$ref": "#/entities/OfficeReturn" },
-      "description": "Files sent from the Office PC back to Staff, Manager, or CEO mobile devices."
+      "description": "Private 1-to-1 Office PC -> Staff deliveries restricted strictly to recipientUid and Office PC operators."
     },
     "/offices/{officeId}/officeReturns/{returnId}/chunks/{chunkId}": {
       "schema": { "$ref": "#/entities/OfficeReturnChunk" },
-      "description": "Ordered Base64 chunks (<700 KB each) for PC-to-Mobile reverse file sends."
+      "description": "Ordered Base64 chunks protected by parent officeReturn recipientUid or Office PC operator Master Gate."
     },
     "/offices/{officeId}/presence/{sessionId}": {
       "schema": { "$ref": "#/entities/OfficePresence" },
-      "description": "Live online presence heartbeat documents for open Office PC Inbox tabs."
+      "description": "Live online presence heartbeat documents published by authorized Office PC operators."
     },
     "/offices/{officeId}/signals/{signalId}": {
       "schema": { "$ref": "#/entities/WebRtcSignal" },
-      "description": "Ephemeral WebRTC offer/answer signaling documents for Direct Wi-Fi P2P transfers."
+      "description": "Authenticated ephemeral WebRTC signaling documents restricted strictly to senderUid and Office PC operators."
     },
     "/offices/{officeId}/signals/{signalId}/offerCandidates/{candidateId}": {
       "schema": { "$ref": "#/entities/IceCandidate" },
-      "description": "Trickle ICE candidates published by the sender (mobile/upload) for a WebRTC signal."
+      "description": "Trickle ICE candidates published by the authenticated signal sender."
     },
     "/offices/{officeId}/signals/{signalId}/answerCandidates/{candidateId}": {
       "schema": { "$ref": "#/entities/IceCandidate" },
-      "description": "Trickle ICE candidates published by the receiving Office PC for a WebRTC signal."
+      "description": "Trickle ICE candidates published by the authorized Office PC operator."
     },
     "/offices/{officeId}/pcMessages/{messageId}": {
       "schema": { "$ref": "#/entities/PcDirectMessage" },
-      "description": "Private 1-on-1 messages, voice notes, images, and files shared directly between Office PCs."
+      "description": "Private 1-on-1 messages and files restricted exclusively to authorized Office PC operators."
     }
   }
 }

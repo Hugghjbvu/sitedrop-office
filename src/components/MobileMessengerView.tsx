@@ -14,6 +14,7 @@ import {
   ChevronDown,
   Cloud,
   Copy,
+  Forward,
   Loader2,
   Mic,
   Monitor,
@@ -33,6 +34,7 @@ import {
   loadLocalSentItems,
   removeLocalSentItems,
   saveLocalSentItem,
+  setLocalSentStoreUid,
   updateLocalSentItemThumb,
 } from '../lib/localSentStore';
 import {
@@ -42,6 +44,7 @@ import {
   subscribeNetworkChanges,
   type DetectedNetworkKind,
 } from '../lib/networkMode';
+import { getCurrentFirebaseIdToken } from '../lib/officeAuth';
 import {
   downloadOfficeReturnBlob,
   sendFileTransfer,
@@ -55,7 +58,10 @@ import {
   loadUserProfile,
   saveUserProfile,
 } from '../lib/profileStore';
-import { syncStaffProfileToFirestore } from '../lib/staffProfilesStore';
+import {
+  loadBoundStaffProfileFromFirestore,
+  syncStaffProfileToFirestore,
+} from '../lib/staffProfilesStore';
 import {
   clearSharedQueryParam,
   consumeNativeAndroidShare,
@@ -95,7 +101,6 @@ import {
   formatFileSize,
   generateTransferDocId,
   getFileCategory,
-  getOrCreateSenderDeviceId,
   inferExtensionFromMimeType,
   inferMimeTypeFromFile,
   sanitizeFileName,
@@ -123,18 +128,31 @@ import {
   type OfficeReturn,
   type SenderRole,
   type SentReceipt,
+  type StorageAccessMode,
   type TargetPc,
   type TaskTag,
   type TransferMode,
   type UserProfile,
   type VoiceNoteAttachment,
 } from '../types';
+import {
+  buildForwardRecipients,
+  mobileOutgoingToForwardable,
+  officeReturnToForwardable,
+  type ForwardActorContext,
+  type ForwardableMessage,
+} from '../lib/forwardEngine';
 import { getFriendlyErrorMessage } from '../lib/friendlyErrors';
 import { AttachPopupMenu } from './AttachPopupMenu';
 import { AutoGrowTextarea } from './AutoGrowTextarea';
 import { DeleteActionModal } from './DeleteActionModal';
 import { ErrorBanner } from './ErrorBanner';
 import { FileTypeIcon } from './FileTypeIcon';
+import { ForwardRecipientModal } from './ForwardRecipientModal';
+import {
+  MessageContextMenu,
+  type MessageContextMenuAnchor,
+} from './MessageContextMenu';
 import {
   MobileChatTimeline,
   TaskMiniIcon,
@@ -226,6 +244,9 @@ interface ScreenWakeLockSentinel {
 }
 
 interface MobileMessengerViewProps {
+  currentUserUid: string;
+  currentUserEmail?: string;
+  onSignOut?: () => void;
   officeReturns: OfficeReturn[];
   officePcNames?: readonly string[];
   officePcs?: readonly OfficePc[];
@@ -266,14 +287,21 @@ function getFileDedupKey(file: File): string {
 const EMPTY_OFFICE_PCS: readonly OfficePc[] = [];
 
 export function MobileMessengerView({
+  currentUserUid,
+  currentUserEmail,
+  onSignOut,
   officeReturns,
   officePcNames = DEFAULT_OFFICE_PC_NAMES,
   officePcs = EMPTY_OFFICE_PCS,
   onSenderRoleChange,
 }: MobileMessengerViewProps) {
+  setLocalSentStoreUid(currentUserUid);
+
   const [firstJoinedAt] = useState<number>(() => getOrInitFirstJoinedAt());
-  const [profile, setProfile] = useState<UserProfile>(() => loadUserProfile());
-  const [needsSetup, setNeedsSetup] = useState<boolean>(() => !hasCompletedProfileSetup());
+  const [profile, setProfile] = useState<UserProfile>(() => loadUserProfile(currentUserUid));
+  const [needsSetup, setNeedsSetup] = useState<boolean>(
+    () => !hasCompletedProfileSetup(currentUserUid)
+  );
   const [profileOpen, setProfileOpen] = useState(false);
 
   const [lanBroadcastPcs, setLanBroadcastPcs] = useState<DiscoveredLanPc[]>(() =>
@@ -397,14 +425,16 @@ export function MobileMessengerView({
   );
   const [discoveredLanPcs, setDiscoveredLanPcs] = useState<DiscoveredLanPc[]>([]);
 
-  // Chat history state (local sent items + live Firestore status receipts + local-only hidden IDs)
+  // Chat history state (UID-scoped local sent items + live Firestore status receipts + UID-scoped hidden IDs)
   const [localSentItems, setLocalSentItems] = useState<LocalSentItem[]>(() =>
     loadLocalSentItems()
   );
   const [pendingOutgoing, setPendingOutgoing] = useState<PendingOutgoingItem[]>([]);
   const [sessionPreviewUrls, setSessionPreviewUrls] = useState<Record<string, string>>({});
   const [sentReceipts, setSentReceipts] = useState<SentReceipt[]>([]);
-  const [hiddenIds, setHiddenIds] = useState<Set<string>>(() => loadHiddenMessageIds());
+  const [hiddenIds, setHiddenIds] = useState<Set<string>>(() =>
+    loadHiddenMessageIds(currentUserUid)
+  );
   const [deletingIds, setDeletingIds] = useState<Set<string>>(() => new Set());
   const [deleteDialog, setDeleteDialog] = useState<
     | { mode: 'message'; entry: TimelineEntry }
@@ -423,6 +453,18 @@ export function MobileMessengerView({
   );
   const [isDragging, setIsDragging] = useState(false);
 
+  // WhatsApp-style Forward & Multi-Select state
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedForwardIds, setSelectedForwardIds] = useState<Set<string>>(() => new Set());
+  const [messageMenu, setMessageMenu] = useState<{
+    entry: TimelineEntry;
+    anchor: MessageContextMenuAnchor;
+  } | null>(null);
+  const [forwardModalMessages, setForwardModalMessages] = useState<ForwardableMessage[] | null>(
+    null
+  );
+  const [forwardToast, setForwardToast] = useState<string | null>(null);
+
   const docInputRef = useRef<HTMLInputElement | null>(null);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
@@ -431,6 +473,8 @@ export function MobileMessengerView({
   const selectedItemsRef = useRef<SelectedFileItem[]>(selectedItems);
   const pendingOutgoingRef = useRef<PendingOutgoingItem[]>(pendingOutgoing);
   const sessionPreviewUrlsRef = useRef<Record<string, string>>(sessionPreviewUrls);
+  /** Lightweight in-session File handle cache (no extra RAM copy) for forwarding recently LAN-sent files */
+  const sessionSentFilesRef = useRef<Map<string, File>>(new Map());
   const isMountedRef = useRef(true);
   const feedContainerRef = useRef<HTMLDivElement | null>(null);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
@@ -454,19 +498,46 @@ export function MobileMessengerView({
     onSenderRoleChange?.(profile.role);
   }, [profile.role, onSenderRoleChange]);
 
-  // Sync locally saved staff profile photo to Firestore `staff_profiles` once (and on reconnect)
-  // so Office PC Dashboard always displays the staff member's real photo even over Fast LAN.
+  // Hydrate UID-bound profile & UID-scoped local history when switching accounts or restoring after reinstall/update
+  useEffect(() => {
+    setLocalSentStoreUid(currentUserUid);
+    setLocalSentItems(loadLocalSentItems());
+    setHiddenIds(loadHiddenMessageIds(currentUserUid));
+    setProfile(loadUserProfile(currentUserUid));
+    setNeedsSetup(!hasCompletedProfileSetup(currentUserUid));
+
+    let cancelled = false;
+    void loadBoundStaffProfileFromFirestore(currentUserUid).then((remote) => {
+      if (cancelled || !remote || !remote.name.trim()) return;
+      const saved = saveUserProfile(
+        {
+          name: remote.name,
+          role: remote.role,
+          avatar: remote.avatar,
+        },
+        currentUserUid
+      );
+      setProfile(saved);
+      setNeedsSetup(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUserUid]);
+
+  // Sync authenticated staff profile to Firestore `staff_profiles/{uid}` once (and on reconnect)
+  // so Office PC Dashboard always resolves the user's identity and photo by verified Firebase UID.
   useEffect(() => {
     if (needsSetup || !profile.name.trim()) return;
-    void syncStaffProfileToFirestore(profile);
+    void syncStaffProfileToFirestore(profile, { uid: currentUserUid });
     const handleOnline = () => {
-      void syncStaffProfileToFirestore(profile);
+      void syncStaffProfileToFirestore(profile, { uid: currentUserUid });
     };
     window.addEventListener('online', handleOnline);
     return () => {
       window.removeEventListener('online', handleOnline);
     };
-  }, [needsSetup, profile]);
+  }, [currentUserUid, needsSetup, profile]);
 
   useEffect(() => {
     try {
@@ -635,11 +706,10 @@ export function MobileMessengerView({
 
   const isDirectWifiConnected = wifiStatus === 'connected' || hasMatchingLanPc(targetPc);
 
-  // Subscribe to this device's live sent status & PC replies
+  // Subscribe strictly to this authenticated user's live sent status & PC replies
   useEffect(() => {
-    const deviceId = getOrCreateSenderDeviceId();
-    return subscribeMySentReceipts(deviceId, setSentReceipts);
-  }, []);
+    return subscribeMySentReceipts(currentUserUid, setSentReceipts);
+  }, [currentUserUid]);
 
   const appendFiles = useCallback(
     (incomingFiles: File[], options?: { fromShare?: boolean }) => {
@@ -817,6 +887,7 @@ export function MobileMessengerView({
         createdAtMs,
         fileName,
         fileExt,
+        mimeType: local?.mimeType,
         fileSize: local?.fileSize ?? 0,
         note: local?.note ?? '',
         taskTag: local?.taskTag ?? receipt?.taskTag ?? 'Print',
@@ -827,6 +898,9 @@ export function MobileMessengerView({
         isTextOnly: local?.isTextOnly ?? (!local && !fileName.includes('.')),
         isVoiceOnly: local?.isVoiceOnly ?? false,
         fileUrl: local?.fileUrl,
+        storagePath: local?.storagePath,
+        storageAccess: local?.storageAccess,
+        forwarded: local?.forwarded === true ? true : undefined,
         imageThumbDataUrl: local?.imageThumbDataUrl ?? sessionPreviewUrls[id],
         voiceNoteData: local?.voiceNoteData,
         voiceNoteMimeType: local?.voiceNoteMimeType,
@@ -900,9 +974,9 @@ export function MobileMessengerView({
   }, [timeline.length, latestReplySignature]);
 
   const handleSaveProfile = (next: UserProfile) => {
-    const saved = saveUserProfile(next);
+    const saved = saveUserProfile(next, currentUserUid);
     setProfile(saved);
-    void syncStaffProfileToFirestore(saved, { force: true });
+    void syncStaffProfileToFirestore(saved, { force: true, uid: currentUserUid });
   };
 
   const handleFilePick = (e: ChangeEvent<HTMLInputElement>) => {
@@ -989,6 +1063,7 @@ export function MobileMessengerView({
           {
             voiceNote: recordedVoice,
             note: finalNote,
+            senderUid: currentUserUid,
             senderRole: profile.role,
             senderName: profile.name,
             senderAvatar: profile.avatar,
@@ -1024,7 +1099,17 @@ export function MobileMessengerView({
         setBatchProgress(null);
       }
     },
-    [matchingPeers, profile.avatar, profile.name, profile.role, submitting, targetPc, taskTag, urgent]
+    [
+      currentUserUid,
+      matchingPeers,
+      profile.avatar,
+      profile.name,
+      profile.role,
+      submitting,
+      targetPc,
+      taskTag,
+      urgent,
+    ]
   );
 
   const {
@@ -1096,6 +1181,7 @@ export function MobileMessengerView({
         const result = await sendTextMessageTransfer(
           {
             note: finalNote,
+            senderUid: currentUserUid,
             senderRole: profile.role,
             senderName: profile.name,
             senderAvatar: profile.avatar,
@@ -1200,6 +1286,8 @@ export function MobileMessengerView({
         transferId: string;
         mode: TransferMode;
         fileUrl?: string;
+        storagePath?: string;
+        storageAccess?: StorageAccessMode;
         acknowledgedBytes?: number;
       }
     ) => {
@@ -1211,6 +1299,16 @@ export function MobileMessengerView({
           ? result.acknowledgedBytes
           : item.file.size;
 
+      // Retain lightweight File handle reference (bounded to 40) so user can forward recently sent LAN files
+      if (item.file && !('__siteDropNativeShareId' in item.file)) {
+        const map = sessionSentFilesRef.current;
+        map.set(result.transferId, item.file);
+        if (map.size > 40) {
+          const oldestKey = map.keys().next().value;
+          if (oldestKey) map.delete(oldestKey);
+        }
+      }
+
       if (previewUrl) {
         setSessionPreviewUrls((prev) => ({ ...prev, [result.transferId]: previewUrl }));
       }
@@ -1219,12 +1317,15 @@ export function MobileMessengerView({
         id: result.transferId,
         fileName: item.file.name,
         fileExt: ext,
+        mimeType: item.file.type || undefined,
         fileSize: realSize,
         note: idx === 0 ? finalNote : '',
         taskTag: sentTag,
         targetPc: sentTarget,
         transferMode: result.mode,
         fileUrl: result.fileUrl,
+        storagePath: result.storagePath,
+        storageAccess: result.storageAccess,
         createdAtMs: baseCreatedAtMs + idx,
       });
       setLocalSentItems(nextLocal);
@@ -1319,6 +1420,10 @@ export function MobileMessengerView({
         );
       }
 
+      const lanAuthToken = lanPingSucceeded
+        ? (await getCurrentFirebaseIdToken().catch(() => null)) || undefined
+        : undefined;
+
       const queueItems: TransferQueueItem<SelectedFileItem>[] = queue.map((item, idx) => ({
         id: item.id,
         transferId: item.transferId,
@@ -1363,6 +1468,8 @@ export function MobileMessengerView({
             endpoint,
             item.file,
             {
+              senderUid: currentUserUid,
+              authToken: lanAuthToken,
               senderName: sanitizeSenderName(profile.name),
               senderRole: sanitizeSenderRole(profile.role),
               fileName: realFileName,
@@ -1386,6 +1493,7 @@ export function MobileMessengerView({
             {
               transferId: item.transferId,
               file,
+              senderUid: currentUserUid,
               senderRole: profile.role,
               senderName: profile.name,
               senderAvatar: profile.avatar,
@@ -1552,6 +1660,148 @@ export function MobileMessengerView({
     void handleSend(undefined, { forceRefreshLan: true });
   };
 
+  // Convert a Mobile timeline entry into a sender-anonymized ForwardableMessage
+  const timelineEntryToForwardable = useCallback(
+    (entry: TimelineEntry): ForwardableMessage | null => {
+      if (entry.kind === 'incoming') {
+        return officeReturnToForwardable(entry.item);
+      }
+      if (entry.isSending) return null;
+      return mobileOutgoingToForwardable(entry, sessionSentFilesRef.current.get(entry.id));
+    },
+    []
+  );
+
+  const handleOpenMessageMenu = useCallback(
+    (entry: TimelineEntry, anchor: MessageContextMenuAnchor) => {
+      setMessageMenu({ entry, anchor });
+    },
+    []
+  );
+
+  const handleToggleSelectEntry = useCallback((entry: TimelineEntry) => {
+    if (entry.kind === 'outgoing' && entry.isSending) return;
+    setSelectedForwardIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(entry.id)) {
+        next.delete(entry.id);
+      } else {
+        next.add(entry.id);
+      }
+      if (next.size === 0) {
+        setSelectionMode(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleCancelSelection = useCallback(() => {
+    setSelectionMode(false);
+    setSelectedForwardIds(new Set());
+  }, []);
+
+  const handleForwardSingleEntry = useCallback(
+    (entry: TimelineEntry) => {
+      const fwd = timelineEntryToForwardable(entry);
+      if (!fwd) return;
+      setForwardModalMessages([fwd]);
+    },
+    [timelineEntryToForwardable]
+  );
+
+  const handleForwardSelected = useCallback(() => {
+    if (selectedForwardIds.size === 0) return;
+    const ordered: ForwardableMessage[] = [];
+    for (const entry of timeline) {
+      if (!selectedForwardIds.has(entry.id)) continue;
+      const fwd = timelineEntryToForwardable(entry);
+      if (fwd) ordered.push(fwd);
+    }
+    if (ordered.length === 0) return;
+    setForwardModalMessages(ordered);
+  }, [selectedForwardIds, timeline, timelineEntryToForwardable]);
+
+  const forwardRecipients = useMemo(() => {
+    const fastLanPcNames = new Set(
+      discoveredLanPcs.map((pc) => pc.pcName.trim().toLowerCase())
+    );
+    const effectivePcs: OfficePc[] =
+      mergedOfficePcs.length > 0
+        ? mergedOfficePcs
+        : targetPcOptions.map((name, idx) => ({
+            id: `pc_${idx}`,
+            officeId: SHARED_OFFICE_ID,
+            name,
+            order: idx,
+            createdAt: null,
+            updatedAt: null,
+          }));
+    return buildForwardRecipients({
+      allowStaffRecipients: false,
+      officePcs: effectivePcs,
+      onlinePeers,
+      fastLanPcNames,
+    });
+  }, [discoveredLanPcs, mergedOfficePcs, targetPcOptions, onlinePeers]);
+
+  const forwardActor = useMemo<ForwardActorContext>(
+    () => ({
+      mode: 'mobile',
+      senderUid: currentUserUid,
+      isOperator: false,
+      senderName: profile.name,
+      senderRole: profile.role,
+      senderAvatar: profile.avatar,
+      taskTag,
+      officePcs: mergedOfficePcs,
+      discoveredMobileLanPcs: discoveredLanPcs,
+      onlinePeers,
+      mobilePreconnector: preconnectorRef.current,
+      onLocalMobileForwarded: (fwdEntry) => {
+        const nextLocal = saveLocalSentItem(
+          {
+            id: fwdEntry.transferId,
+            fileName: fwdEntry.fileName,
+            fileExt: fwdEntry.fileExt,
+            mimeType: fwdEntry.mimeType,
+            fileSize: fwdEntry.fileSize,
+            note: fwdEntry.note,
+            taskTag: fwdEntry.taskTag,
+            targetPc: fwdEntry.targetPc,
+            transferMode: fwdEntry.transferMode,
+            isTextOnly: fwdEntry.isTextOnly,
+            isVoiceOnly: fwdEntry.isVoiceOnly,
+            forwarded: fwdEntry.forwarded,
+            storagePath: fwdEntry.storagePath,
+            storageAccess: fwdEntry.storageAccess,
+            voiceNoteData: fwdEntry.voiceNoteData,
+            voiceNoteMimeType: fwdEntry.voiceNoteMimeType,
+            voiceNoteDurationSec: fwdEntry.voiceNoteDurationSec,
+            createdAtMs: Date.now(),
+          },
+          { immediate: true }
+        );
+        setLocalSentItems(nextLocal);
+      },
+    }),
+    [
+      currentUserUid,
+      profile.name,
+      profile.role,
+      profile.avatar,
+      taskTag,
+      mergedOfficePcs,
+      discoveredLanPcs,
+      onlinePeers,
+    ]
+  );
+
+  useEffect(() => {
+    if (!forwardToast) return;
+    const t = window.setTimeout(() => setForwardToast(null), 3_500);
+    return () => window.clearTimeout(t);
+  }, [forwardToast]);
+
   const handleDownloadReturn = useCallback(async (ret: OfficeReturn) => {
     setErrorMsg(null);
     setDownloadingReturnId(ret.id);
@@ -1576,6 +1826,7 @@ export function MobileMessengerView({
   const handlePreviewReturn = useCallback(async (ret: OfficeReturn) => {
     setErrorMsg(null);
     const isDirectImg =
+      ret.storageAccess !== 'private' &&
       Boolean(ret.fileUrl) &&
       getFileCategory(ret.fileExt) === 'Image' &&
       ret.fileExt.toLowerCase() !== 'heic';
@@ -1674,7 +1925,7 @@ export function MobileMessengerView({
           return next;
         });
         window.setTimeout(() => {
-          hideMessageIdsLocally([entry.id]);
+          hideMessageIdsLocally([entry.id], currentUserUid);
           if (entry.kind === 'outgoing') {
             removeLocalSentItems([entry.id]);
           }
@@ -1711,7 +1962,7 @@ export function MobileMessengerView({
         return next;
       });
       window.setTimeout(() => {
-        hideMessageIdsLocally(allIds);
+        hideMessageIdsLocally(allIds, currentUserUid);
         if (outgoingIds.length > 0) {
           removeLocalSentItems(outgoingIds);
         }
@@ -1736,10 +1987,10 @@ export function MobileMessengerView({
       <MobileProfileSetupScreen
         initialProfile={profile}
         onComplete={(nextProfile) => {
-          const saved = saveUserProfile(nextProfile);
+          const saved = saveUserProfile(nextProfile, currentUserUid);
           setProfile(saved);
           setNeedsSetup(false);
-          void syncStaffProfileToFirestore(saved, { force: true });
+          void syncStaffProfileToFirestore(saved, { force: true, uid: currentUserUid });
         }}
       />
     );
@@ -2065,6 +2316,65 @@ export function MobileMessengerView({
         </div>
       </header>
 
+      {/* Multi-Select Forward Toolbar */}
+      {selectionMode && (
+        <div className="shrink-0 px-3 md:px-5 py-2 bg-slate-900 text-white border-b border-slate-800 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={handleCancelSelection}
+              aria-label="Cancel selection"
+              className="w-8 h-8 rounded-lg hover:bg-white/10 flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <span className="text-xs font-bold tabular-nums">
+              {selectedForwardIds.size} selected
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleCancelSelection}
+              className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={selectedForwardIds.size === 0}
+              onClick={handleForwardSelected}
+              className="px-3.5 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <Forward className="w-3.5 h-3.5" />
+              <span>Forward ({selectedForwardIds.size})</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Forward Confirmation Toast */}
+      {forwardToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="mx-3 mt-2 px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center justify-between gap-2"
+        >
+          <span className="inline-flex items-center gap-1.5 truncate">
+            <Forward className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
+            <span className="truncate">{forwardToast}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setForwardToast(null)}
+            aria-label="Dismiss"
+            className="text-emerald-600 hover:text-emerald-800 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Error Banner */}
       <ErrorBanner
         message={errorMsg}
@@ -2090,6 +2400,10 @@ export function MobileMessengerView({
           targetPc={targetPc}
           deletingIds={deletingIds}
           downloadingReturnId={downloadingReturnId}
+          selectionMode={selectionMode}
+          selectedIds={selectedForwardIds}
+          onToggleSelect={handleToggleSelectEntry}
+          onOpenMessageMenu={handleOpenMessageMenu}
           onDeleteEntry={handleDeleteEntry}
           onDownloadReturn={handleDownloadReturn}
           onPreviewReturn={handlePreviewReturn}
@@ -2457,6 +2771,9 @@ export function MobileMessengerView({
       <ProfileModal
         open={profileOpen}
         profile={profile}
+        userUid={currentUserUid}
+        userEmail={currentUserEmail}
+        onSignOut={onSignOut}
         onSave={handleSaveProfile}
         onClose={() => setProfileOpen(false)}
       />
@@ -2468,6 +2785,41 @@ export function MobileMessengerView({
         title={deleteDialog?.mode === 'chat' ? 'Clear chat?' : 'Delete message?'}
         onConfirm={handleConfirmDelete}
         onCancel={() => setDeleteDialog(null)}
+      />
+
+      <MessageContextMenu
+        anchor={messageMenu?.anchor ?? null}
+        onClose={() => setMessageMenu(null)}
+        onForward={() => {
+          if (messageMenu) handleForwardSingleEntry(messageMenu.entry);
+        }}
+        onSelectMultiple={() => {
+          if (messageMenu) {
+            setSelectionMode(true);
+            setSelectedForwardIds(new Set([messageMenu.entry.id]));
+          }
+        }}
+        onDelete={
+          messageMenu
+            ? () => handleDeleteEntry(messageMenu.entry)
+            : undefined
+        }
+      />
+
+      <ForwardRecipientModal
+        open={forwardModalMessages !== null}
+        messages={forwardModalMessages ?? []}
+        recipients={forwardRecipients}
+        actor={forwardActor}
+        onClose={() => setForwardModalMessages(null)}
+        onCompleted={({ recipientNames }) => {
+          handleCancelSelection();
+          const label =
+            recipientNames.length === 1
+              ? `Forwarded to ${recipientNames[0]}`
+              : `Forwarded to ${recipientNames.length} Office PCs`;
+          setForwardToast(label);
+        }}
       />
 
       {/* Fullscreen Media Viewer for tapped incoming/sent images & PDFs */}

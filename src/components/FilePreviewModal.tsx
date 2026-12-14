@@ -217,8 +217,9 @@ export function FilePreviewModal({
   };
 
   const handleCopyFileLink = async () => {
-    const payload =
-      viewTransfer.fileUrl?.trim() || viewTransfer.note.trim() || viewTransfer.fileName.trim();
+    const safeUrl =
+      viewTransfer.storageAccess === 'private' ? '' : viewTransfer.fileUrl?.trim() || '';
+    const payload = safeUrl || viewTransfer.note.trim() || viewTransfer.fileName.trim();
     if (!payload) return;
     try {
       await copyTextToClipboard(payload);

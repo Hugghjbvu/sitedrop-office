@@ -17,7 +17,7 @@ import {
   uploadFileToLanPc,
   type DiscoveredLanPc,
 } from '../src/lib/lanTransfer';
-import { uploadFileToSupabaseStorage } from '../src/lib/supabaseStorage';
+import { uploadPrivateFileToStorage } from '../src/lib/supabaseStorage';
 import {
   BatchProgressTracker,
   deduplicateLanDestinations,
@@ -825,11 +825,13 @@ test('Android bridge: new uploadSharedToLan (5-arg), false rejects without filen
 
     await assert.rejects(
       () =>
-        uploadFileToSupabaseStorage(
-          makeNativeLazyFile('ghost.jpg', 'share-ghost', 0, { sizeUnknown: true }),
-          'transfers',
-          'ghost.jpg'
-        ),
+        uploadPrivateFileToStorage({
+          file: makeNativeLazyFile('ghost.jpg', 'share-ghost', 0, { sizeUnknown: true }),
+          kind: 'transfer',
+          resourceId: 'tid-ghost',
+          fileName: 'ghost.jpg',
+          mimeType: 'image/jpeg',
+        }),
       (err: unknown) => isNativeShareUnavailableError(err)
     );
   } finally {

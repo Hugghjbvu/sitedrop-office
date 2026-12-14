@@ -11,12 +11,15 @@ import {
   FolderCheck,
   FolderDown,
   FolderOpen,
+  Forward,
   Inbox,
   Loader2,
+  Lock,
   LogOut,
   Mail,
   Mic,
   Monitor,
+  MoreVertical,
   Plus,
   Printer,
   Reply,
@@ -40,7 +43,6 @@ import { loadHiddenMessageIds } from '../lib/localHiddenStore';
 import {
   downloadOfficeReturnBlob,
   downloadTransferBlob,
-  getStaffSenderThreadKey,
   parseVoiceDurationFromFileName,
   sendOfficeReturnFile,
   sendOfficeReturnTextMessage,
@@ -51,6 +53,12 @@ import {
   isUrgentTransfer,
   type DesktopNotificationPermission,
 } from '../lib/pcAlerts';
+import {
+  buildPrivateStaffThreads,
+  getPrivatePreviewSummary,
+  resolvePrivateSendDestination,
+  type PrivateStaffThread,
+} from '../lib/privateChatModel';
 import {
   IMAGE_INPUT_ACCEPT,
   formatFileSize,
@@ -82,17 +90,23 @@ import {
 import { filterExactPcPeers, type OnlineOfficePeer } from '../lib/webrtcP2P';
 import {
   BLUEPRINT_LIMITS,
-  OFFICE_RETURN_RECIPIENTS,
   type FileTransfer,
   type OfficePc,
   type OfficePcName,
   type OfficeReturn,
-  type OfficeReturnRecipient,
   type PcDirectMessage,
-  type SenderRole,
+  type StaffProfile,
   type TaskTag,
   type VoiceNoteAttachment,
 } from '../types';
+import { auth } from '../lib/firebase';
+import {
+  buildForwardRecipients,
+  officeReturnToForwardable,
+  transferToForwardable,
+  type ForwardActorContext,
+  type ForwardableMessage,
+} from '../lib/forwardEngine';
 import { getFriendlyErrorMessage } from '../lib/friendlyErrors';
 import {
   isDesktopAutoSaveAvailable,
@@ -106,7 +120,13 @@ import { ChatFileDropZone } from './ChatFileDropZone';
 import { DeleteActionModal } from './DeleteActionModal';
 import { ErrorBanner } from './ErrorBanner';
 import { FileTypeIcon } from './FileTypeIcon';
+import { ForwardedBadge } from './ForwardedBadge';
+import { ForwardRecipientModal } from './ForwardRecipientModal';
 import { ManageOfficePcsModal } from './ManageOfficePcsModal';
+import {
+  MessageContextMenu,
+  type MessageContextMenuAnchor,
+} from './MessageContextMenu';
 import { PcDirectChatPane } from './PcDirectChatPane';
 import { PWAInstallButton } from './PWAInstallButton';
 import { TransferImageThumb } from './TransferImageThumb';
@@ -121,22 +141,10 @@ const QUICK_REPLY_CHIPS = [
   { label: 'Resend clear photo', markDone: false },
 ] as const;
 
-interface SenderThread {
-  key: string;
-  senderRole: SenderRole;
-  senderName: string;
-  displayName: string;
-  senderAvatar: string;
-  transfers: FileTransfer[];
-  pendingCount: number;
-  urgentPendingCount: number;
-  latestMs: number;
-  lastPreview: string;
-}
-
 interface DesktopMessengerViewProps {
   myPc: OfficePcName;
   officePcs: OfficePc[];
+  staffProfiles: StaffProfile[];
   staffAvatars: Readonly<Record<string, string>>;
   onSelectMyPc: (pc: OfficePcName) => void;
   onAddPc: (name: string) => Promise<OfficePc>;
@@ -177,20 +185,6 @@ interface DesktopMessengerViewProps {
   }) => Promise<void>;
 }
 
-function getSenderThreadKey(item: FileTransfer): string {
-  return getStaffSenderThreadKey(item);
-}
-
-function getPreviewSummary(item: FileTransfer): string {
-  if (isVoiceOnlyTransfer(item)) {
-    return `Voice note (${formatVoiceDuration(item.voiceNoteDurationSec ?? 0)})`;
-  }
-  if (isTextOnlyTransfer(item)) {
-    return item.note || 'Text message';
-  }
-  return item.fileName;
-}
-
 function TaskMiniLabel({ tag }: { tag: TaskTag }) {
   if (tag === 'Print') {
     return (
@@ -223,6 +217,7 @@ type ChatFeedItem =
 export function DesktopMessengerView({
   myPc,
   officePcs,
+  staffProfiles,
   staffAvatars,
   onSelectMyPc,
   onAddPc,
@@ -329,9 +324,20 @@ export function DesktopMessengerView({
   >(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  // Bottom WhatsApp-style Reply & Return File composer state (scoped per recipient)
+  // WhatsApp-style Forward & Multi-Select state (shared across Staff and PC-to-PC chats)
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedForwardIds, setSelectedForwardIds] = useState<Set<string>>(() => new Set());
+  const [messageMenu, setMessageMenu] = useState<{
+    entry: ChatFeedItem;
+    anchor: MessageContextMenuAnchor;
+  } | null>(null);
+  const [forwardModalMessages, setForwardModalMessages] = useState<ForwardableMessage[] | null>(
+    null
+  );
+  const [forwardToast, setForwardToast] = useState<string | null>(null);
+
+  // Bottom WhatsApp-style Reply & Private File composer state (scoped per authenticated recipient thread)
   const [replyTarget, setReplyTarget] = useState<FileTransfer | null>(null);
-  const [composerRecipient, setComposerRecipient] = useState<OfficeReturnRecipient>('Office Staff');
   const [staffDrafts, setStaffDrafts] = useState<Record<string, ScopedComposerDraft>>(() => ({}));
   const [staffSendingKeys, setStaffSendingKeys] = useState<Set<string>>(() => new Set());
   const staffAbortControllersRef = useRef<Map<string, AbortController>>(new Map());
@@ -453,53 +459,18 @@ export function DesktopMessengerView({
     return { all: pcTransfers.length, pending, print, urgent };
   }, [pcTransfers]);
 
-  // Group transfers by sender for the WhatsApp Web left sidebar
-  const senderThreads = useMemo<SenderThread[]>(() => {
-    const map = new Map<string, SenderThread>();
-
-    for (const item of pcTransfers) {
-      const key = getSenderThreadKey(item);
-      const itemMs = item.createdAt ? item.createdAt.toMillis() : Date.now();
-      const isPending = item.status === 'pending';
-      const isUrgentPending = isPending && isUrgentTransfer(item);
-
-      const existing = map.get(key);
-      const resolvedAvatar = resolveStaffAvatar(item.senderName, staffAvatars, item.senderAvatar);
-      if (!existing) {
-        map.set(key, {
-          key,
-          senderRole: item.senderRole,
-          senderName: item.senderName,
-          displayName: item.senderName.trim() || item.senderRole,
-          senderAvatar: resolvedAvatar,
-          transfers: [item],
-          pendingCount: isPending ? 1 : 0,
-          urgentPendingCount: isUrgentPending ? 1 : 0,
-          latestMs: itemMs,
-          lastPreview: getPreviewSummary(item),
-        });
-      } else {
-        existing.transfers.push(item);
-        if (isPending) existing.pendingCount += 1;
-        if (isUrgentPending) existing.urgentPendingCount += 1;
-        if (!existing.senderAvatar && resolvedAvatar) {
-          existing.senderAvatar = resolvedAvatar;
-        }
-        if (itemMs > existing.latestMs) {
-          existing.latestMs = itemMs;
-          existing.lastPreview = getPreviewSummary(item);
-          if (resolvedAvatar) existing.senderAvatar = resolvedAvatar;
-        }
-      }
-    }
-
-    return Array.from(map.values()).sort((a, b) => {
-      if (b.urgentPendingCount !== a.urgentPendingCount) {
-        return b.urgentPendingCount - a.urgentPendingCount;
-      }
-      return b.latestMs - a.latestMs;
-    });
-  }, [pcTransfers, staffAvatars]);
+  // Group authenticated users strictly by persistent Firebase UID (never merging identical names or roles)
+  // and keep legacy unauthenticated shared records cleanly separated as read-only threads.
+  const senderThreads = useMemo<PrivateStaffThread[]>(
+    () =>
+      buildPrivateStaffThreads({
+        staffProfiles,
+        transfers: pcTransfers,
+        officeReturns: visibleOfficeReturns,
+        staffAvatarsByUid: staffAvatars,
+      }),
+    [staffProfiles, pcTransfers, visibleOfficeReturns, staffAvatars]
+  );
 
   // Filter sidebar sender list by search query and active quick filter
   const visibleSidebarThreads = useMemo(() => {
@@ -702,16 +673,17 @@ export function DesktopMessengerView({
     [selectedThreadKey, senderThreads]
   );
 
-  // Sync default composer recipient role when switching sender threads
+  // Reset transient quote/delete state when switching sender threads
   useEffect(() => {
-    if (activeThread) {
-      setComposerRecipient(activeThread.senderRole);
-    } else {
-      setComposerRecipient('Office Staff');
-    }
     setReplyTarget(null);
     setDeleteDialog(null);
-  }, [activeThread?.key]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [activeThread?.key]);
+
+  // Resolve exact authenticated recipient UID for the currently selected chat (never falls back to role)
+  const privateDestination = useMemo(
+    () => resolvePrivateSendDestination(activeThread, selectedThreadKey),
+    [activeThread, selectedThreadKey]
+  );
 
   // Items belonging to the currently opened chat (used by Delete Chat)
   const activeChatTransfers = useMemo(() => {
@@ -722,7 +694,7 @@ export function DesktopMessengerView({
 
   const activeChatReturns = useMemo(() => {
     if (activeThread) {
-      return visibleOfficeReturns.filter((ret) => ret.recipientRole === activeThread.senderRole);
+      return activeThread.returns;
     }
     if (selectedThreadKey === 'ALL') {
       return visibleOfficeReturns;
@@ -760,14 +732,13 @@ export function DesktopMessengerView({
       item,
     }));
 
-    // Include PC -> Mobile sent returns when viewing 'all' filter without search narrowing out returns
+    // Include PC -> Mobile private returns strictly belonging to this recipient UID (or legacy bucket)
     if (quickFilter === 'all') {
-      const matchingReturns = visibleOfficeReturns.filter((ret) => {
-        if (activeThread && ret.recipientRole !== activeThread.senderRole) {
-          return false;
-        }
+      const baseReturns = activeThread ? activeThread.returns : visibleOfficeReturns;
+      const matchingReturns = baseReturns.filter((ret) => {
         if (q) {
-          const hay = `${ret.fileName} ${ret.note} ${ret.recipientRole} ${ret.fromPc}`.toLowerCase();
+          const hay =
+            `${ret.fileName} ${ret.note} ${ret.recipientName || ''} ${ret.recipientRole} ${ret.fromPc}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
@@ -801,6 +772,88 @@ export function DesktopMessengerView({
     }
     return latest;
   }, [activeThread, selectedThreadKey, pcTransfers]);
+
+  // Clear Staff multi-select when switching threads
+  useEffect(() => {
+    setSelectionMode(false);
+    setSelectedForwardIds(new Set());
+    setMessageMenu(null);
+  }, [selectedThreadKey]);
+
+  useEffect(() => {
+    if (!forwardToast) return;
+    const t = window.setTimeout(() => setForwardToast(null), 3_500);
+    return () => window.clearTimeout(t);
+  }, [forwardToast]);
+
+  const chatEntryToForwardable = useCallback((entry: ChatFeedItem): ForwardableMessage => {
+    if (entry.kind === 'return') {
+      return officeReturnToForwardable(entry.item);
+    }
+    return transferToForwardable(entry.item);
+  }, []);
+
+  const handleToggleSelectChatEntry = useCallback((entryId: string) => {
+    setSelectedForwardIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(entryId)) {
+        next.delete(entryId);
+      } else {
+        next.add(entryId);
+      }
+      if (next.size === 0) {
+        setSelectionMode(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleCancelForwardSelection = useCallback(() => {
+    setSelectionMode(false);
+    setSelectedForwardIds(new Set());
+  }, []);
+
+  const handleForwardSelectedStaffEntries = useCallback(() => {
+    if (selectedForwardIds.size === 0) return;
+    const ordered: ForwardableMessage[] = [];
+    for (const entry of chatFeed) {
+      if (!selectedForwardIds.has(entry.id)) continue;
+      ordered.push(chatEntryToForwardable(entry));
+    }
+    if (ordered.length === 0) return;
+    setForwardModalMessages(ordered);
+  }, [chatEntryToForwardable, chatFeed, selectedForwardIds]);
+
+  const forwardRecipients = useMemo(() => {
+    const fastLanPcNames = new Set(
+      discoveredLanPcs.map((pc) => pc.pcName.trim().toLowerCase())
+    );
+    return buildForwardRecipients({
+      allowStaffRecipients: true,
+      staffProfiles,
+      staffAvatarsByUid: staffAvatars,
+      officePcs,
+      excludePcName: myPc,
+      onlinePeers,
+      fastLanPcNames,
+      mySessionId,
+    });
+  }, [discoveredLanPcs, staffProfiles, staffAvatars, officePcs, myPc, onlinePeers, mySessionId]);
+
+  const forwardActor = useMemo<ForwardActorContext>(
+    () => ({
+      mode: 'desktop',
+      senderUid: auth.currentUser?.uid || '',
+      isOperator: true,
+      fromPc: myPc,
+      officePcs,
+      discoveredDesktopLanPcs: discoveredLanPcs,
+      onlinePeers,
+      mySessionId,
+      onLocalPcWifiMessageSent,
+    }),
+    [myPc, officePcs, discoveredLanPcs, onlinePeers, mySessionId, onLocalPcWifiMessageSent]
+  );
 
   // Auto-scroll to bottom when switching thread or receiving new messages
   useEffect(() => {
@@ -863,6 +916,8 @@ export function DesktopMessengerView({
     > = {
       receivingPc,
       threadKey: activeThread ? activeThread.key : 'ALL',
+      recipientUid: activeThread?.recipientUid,
+      isLegacyThread: activeThread?.isLegacy,
       senderRole: activeThread?.senderRole,
     };
 
@@ -1006,54 +1061,12 @@ export function DesktopMessengerView({
     }
   };
 
-  // Draft key scoped to BOTH the active staff thread and the chosen mobile role,
-  // so switching threads or changing recipient role never carries attachments across chats.
-  const staffDraftKey = `${activeThread ? activeThread.key : selectedThreadKey || 'NONE'}::${composerRecipient}`;
+  // Draft key scoped strictly to the selected authenticated UID thread so switching chats never mixes attachments.
+  const staffDraftKey = activeThread ? activeThread.key : selectedThreadKey || 'NONE';
   const activeStaffDraft = staffDrafts[staffDraftKey] ?? createEmptyScopedDraft();
   const composerText = activeStaffDraft.note;
   const queuedStaffItems = activeStaffDraft.items;
   const composerSending = staffSendingKeys.has(staffDraftKey);
-
-  // Mobile returns are matched strictly by recipientRole (not senderName).
-  // Clearly display the real role destination and warn whenever a role is shared.
-  const { mobileDestinationLabel, mobileSharedWarning } = useMemo(() => {
-    if (composerRecipient === 'All') {
-      return {
-        mobileDestinationLabel: 'All mobile roles (broadcast)',
-        mobileSharedWarning:
-          'Sending to All: every mobile staff role will receive these attached files.',
-      };
-    }
-
-    const matchingThreads = senderThreads.filter(
-      (t) => t.senderRole.trim().toLowerCase() === composerRecipient.trim().toLowerCase()
-    );
-    const label = `Mobile role: ${composerRecipient}`;
-
-    if (matchingThreads.length > 1) {
-      const sampleNames = matchingThreads
-        .slice(0, 3)
-        .map((t) => t.displayName)
-        .join(', ');
-      const extra = matchingThreads.length > 3 ? ` +${matchingThreads.length - 3} more` : '';
-      return {
-        mobileDestinationLabel: label,
-        mobileSharedWarning: `Shared role (${matchingThreads.length} people: ${sampleNames}${extra}) — everyone with the ${composerRecipient} role will receive these files.`,
-      };
-    }
-
-    if (activeThread?.senderName.trim()) {
-      return {
-        mobileDestinationLabel: label,
-        mobileSharedWarning: `Delivered to the ${composerRecipient} role (not privately to ${activeThread.senderName.trim()} alone).`,
-      };
-    }
-
-    return {
-      mobileDestinationLabel: label,
-      mobileSharedWarning: null,
-    };
-  }, [composerRecipient, senderThreads, activeThread]);
 
   const handleQuickChipClick = async (label: string, markDone: boolean) => {
     const target = replyTarget ?? latestPendingInView;
@@ -1074,6 +1087,13 @@ export function DesktopMessengerView({
   const handleEnqueueStaffFiles = useCallback(
     async (incomingFiles: File[], preRejected: RejectedFileEntry[] = []) => {
       if (composerSending) return;
+      if (!privateDestination.canSend || !privateDestination.recipientUid) {
+        setActionError(
+          privateDestination.blockedReason ||
+            'Select a specific person from the sidebar before attaching files.'
+        );
+        return;
+      }
       const targetKey = staffDraftKey;
       setActionError(null);
 
@@ -1095,7 +1115,14 @@ export function DesktopMessengerView({
         setActionError(result.errorMessage);
       }
     },
-    [composerSending, staffDraftKey, updateStaffDraft]
+    [
+      composerSending,
+      privateDestination.blockedReason,
+      privateDestination.canSend,
+      privateDestination.recipientUid,
+      staffDraftKey,
+      updateStaffDraft,
+    ]
   );
 
   const handleComposerFilePick = (e: ChangeEvent<HTMLInputElement>) => {
@@ -1108,8 +1135,20 @@ export function DesktopMessengerView({
   const runStaffBatchSend = useCallback(
     async (onlyItemIds?: ReadonlySet<string>) => {
       if (composerSending) return;
+      if (!privateDestination.canSend || !privateDestination.recipientUid) {
+        setActionError(
+          privateDestination.blockedReason ||
+            'Select a specific person from the sidebar to send privately.'
+        );
+        return;
+      }
+
       const targetKey = staffDraftKey;
-      const targetRecipient = composerRecipient;
+      const destinationSnapshot = {
+        recipientUid: privateDestination.recipientUid,
+        recipientName: privateDestination.recipientName,
+        recipientRole: privateDestination.recipientRole,
+      };
       const fromPc = receivingPc;
       const snapshotDraft = staffDraftsRef.current[targetKey] ?? createEmptyScopedDraft();
       const snapshotItems = snapshotDraft.items.slice();
@@ -1125,7 +1164,7 @@ export function DesktopMessengerView({
 
       try {
         const summary = await runDesktopSendBatch({
-          destination: targetRecipient,
+          destination: destinationSnapshot,
           items: snapshotItems,
           note: snapshotNote,
           noteAlreadyDelivered: snapshotNoteDelivered,
@@ -1136,7 +1175,9 @@ export function DesktopMessengerView({
               {
                 file: item.file,
                 fromPc,
-                recipientRole: destination,
+                recipientUid: destination.recipientUid,
+                recipientName: destination.recipientName,
+                recipientRole: destination.recipientRole,
                 note,
                 signal,
               },
@@ -1183,10 +1224,14 @@ export function DesktopMessengerView({
     },
     [
       composerSending,
-      staffDraftKey,
-      composerRecipient,
+      privateDestination.blockedReason,
+      privateDestination.canSend,
+      privateDestination.recipientName,
+      privateDestination.recipientRole,
+      privateDestination.recipientUid,
       receivingPc,
       setStaffDraftSending,
+      staffDraftKey,
       updateStaffDraft,
     ]
   );
@@ -1245,23 +1290,46 @@ export function DesktopMessengerView({
     }
 
     const targetKey = staffDraftKey;
-    const targetRecipient = composerRecipient;
     setActionError(null);
-    setStaffDraftSending(targetKey, true);
 
-    try {
-      if (replyTarget) {
+    if (replyTarget) {
+      setStaffDraftSending(targetKey, true);
+      try {
         await onSendReply(replyTarget, trimmed, false);
         setReplyTarget(null);
         updateStaffDraft(targetKey, (prev) => ({ ...prev, note: '' }));
-      } else {
-        await sendOfficeReturnTextMessage({
-          fromPc: receivingPc,
-          recipientRole: targetRecipient,
-          note: trimmed,
-        });
-        updateStaffDraft(targetKey, (prev) => ({ ...prev, note: '' }));
+      } catch (err) {
+        setActionError(getFriendlyErrorMessage(err));
+      } finally {
+        setStaffDraftSending(targetKey, false);
       }
+      return;
+    }
+
+    if (!privateDestination.canSend || !privateDestination.recipientUid) {
+      setActionError(
+        privateDestination.blockedReason ||
+          'Select a specific person from the sidebar to send privately.'
+      );
+      return;
+    }
+
+    const destinationSnapshot = {
+      recipientUid: privateDestination.recipientUid,
+      recipientName: privateDestination.recipientName,
+      recipientRole: privateDestination.recipientRole,
+    };
+
+    setStaffDraftSending(targetKey, true);
+    try {
+      await sendOfficeReturnTextMessage({
+        fromPc: receivingPc,
+        recipientUid: destinationSnapshot.recipientUid,
+        recipientName: destinationSnapshot.recipientName,
+        recipientRole: destinationSnapshot.recipientRole,
+        note: trimmed,
+      });
+      updateStaffDraft(targetKey, (prev) => ({ ...prev, note: '' }));
     } catch (err) {
       setActionError(getFriendlyErrorMessage(err));
     } finally {
@@ -1272,14 +1340,28 @@ export function DesktopMessengerView({
   const handleAutoSendOfficeVoice = useCallback(
     async (voiceNote: VoiceNoteAttachment) => {
       if (composerSending) return;
+      if (!privateDestination.canSend || !privateDestination.recipientUid) {
+        setActionError(
+          privateDestination.blockedReason ||
+            'Select a specific person from the sidebar to send privately.'
+        );
+        return;
+      }
+
       const targetKey = staffDraftKey;
-      const targetRecipient = composerRecipient;
+      const destinationSnapshot = {
+        recipientUid: privateDestination.recipientUid,
+        recipientName: privateDestination.recipientName,
+        recipientRole: privateDestination.recipientRole,
+      };
       setActionError(null);
       setStaffDraftSending(targetKey, true);
       try {
         await sendOfficeReturnVoiceNote({
           fromPc: receivingPc,
-          recipientRole: targetRecipient,
+          recipientUid: destinationSnapshot.recipientUid,
+          recipientName: destinationSnapshot.recipientName,
+          recipientRole: destinationSnapshot.recipientRole,
           voiceNote,
         });
       } catch (err) {
@@ -1288,7 +1370,17 @@ export function DesktopMessengerView({
         setStaffDraftSending(targetKey, false);
       }
     },
-    [composerRecipient, composerSending, receivingPc, staffDraftKey, setStaffDraftSending]
+    [
+      composerSending,
+      privateDestination.blockedReason,
+      privateDestination.canSend,
+      privateDestination.recipientName,
+      privateDestination.recipientRole,
+      privateDestination.recipientUid,
+      receivingPc,
+      setStaffDraftSending,
+      staffDraftKey,
+    ]
   );
 
   const {
@@ -1303,12 +1395,14 @@ export function DesktopMessengerView({
     sendLockedRecording: sendOfficeLockedRecording,
     micButtonHandlers: officeMicHandlers,
   } = useHoldToRecordVoice({
-    disabled: composerSending,
+    disabled: composerSending || !privateDestination.canSend,
     onSendVoiceNote: handleAutoSendOfficeVoice,
     onError: setActionError,
   });
 
-  const allLatestPreview = pcTransfers[0] ? getPreviewSummary(pcTransfers[0]) : 'No files received yet';
+  const allLatestPreview = pcTransfers[0]
+    ? getPrivatePreviewSummary(pcTransfers[0])
+    : 'No files received yet';
   const allLatestTime = pcTransfers[0]?.createdAt
     ? formatRelativeTime(pcTransfers[0].createdAt.toDate()).clock
     : '';
@@ -1807,7 +1901,8 @@ export function DesktopMessengerView({
               ) : (
                 visibleSidebarThreads.map((thread) => {
                   const active = selectedThreadKey === thread.key;
-                  const clock = formatRelativeTime(new Date(thread.latestMs)).clock;
+                  const clock =
+                    thread.latestMs > 0 ? formatRelativeTime(new Date(thread.latestMs)).clock : '';
                   return (
                     <button
                       key={thread.key}
@@ -1818,7 +1913,7 @@ export function DesktopMessengerView({
                       }`}
                     >
                       <UserAvatar
-                        name={thread.senderName}
+                        name={thread.senderName || thread.displayName}
                         role={thread.senderRole}
                         avatarUrl={thread.senderAvatar}
                         size="sm"
@@ -1829,15 +1924,28 @@ export function DesktopMessengerView({
                             <span className="text-[13.5px] font-semibold text-slate-900 truncate">
                               {thread.displayName}
                             </span>
-                            {thread.senderName.trim() && (
-                              <span className="text-[11px] text-slate-400 shrink-0">
-                                · {thread.senderRole}
+                            {thread.disambiguationTag && (
+                              <span className="text-[10px] font-mono font-semibold text-slate-500 bg-slate-100 px-1 py-0.5 rounded shrink-0">
+                                {thread.disambiguationTag}
                               </span>
                             )}
+                            {thread.isLegacy ? (
+                              <span className="text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-200/80 px-1 py-0.5 rounded shrink-0">
+                                Legacy
+                              </span>
+                            ) : (
+                              thread.senderName.trim() && (
+                                <span className="text-[11px] text-slate-400 shrink-0">
+                                  · {thread.senderRole}
+                                </span>
+                              )
+                            )}
                           </div>
-                          <span className="text-[11px] text-slate-400 font-mono tabular-nums shrink-0">
-                            {clock}
-                          </span>
+                          {clock && (
+                            <span className="text-[11px] text-slate-400 font-mono tabular-nums shrink-0">
+                              {clock}
+                            </span>
+                          )}
                         </div>
                         <div className="mt-0.5 flex items-center justify-between gap-2">
                           <p className="text-xs text-slate-500 truncate">{thread.lastPreview}</p>
@@ -1879,7 +1987,12 @@ export function DesktopMessengerView({
           messages={activePcThread.messages}
           savedIds={savedTransferIds}
           autoSaveError={autoSaveError}
-          hasOpenModal={hasOpenModal || managePcsModal.open || pcSelectorOpen}
+          hasOpenModal={
+            hasOpenModal ||
+            managePcsModal.open ||
+            pcSelectorOpen ||
+            forwardModalMessages !== null
+          }
           draftsByPeer={pcDrafts}
           onUpdatePeerDraft={handleUpdatePcDraft}
           sendingPeers={pcSendingPeers}
@@ -1888,20 +2001,23 @@ export function DesktopMessengerView({
           onDismissAutoSaveError={onDismissAutoSaveError}
           onOpenPreview={onOpenPreview}
           onLocalWifiMessageSent={onLocalPcWifiMessageSent}
+          onOpenForward={(items) => setForwardModalMessages(items)}
           onDeleteMessages={onDeletePcMessages}
         />
       ) : (
       <ChatFileDropZone
-        destinationLabel={mobileDestinationLabel}
-        transportHint="Cloud relay · up to 50 MB per file"
-        sharedWarning={mobileSharedWarning}
+        destinationLabel={privateDestination.destinationLabel}
+        transportHint="Private cloud relay · up to 50 MB per file"
+        sharedWarning={null}
         disabled={
+          !privateDestination.canSend ||
           composerSending ||
           officeRecording ||
           officeRecordingLocked ||
           deleteDialog !== null ||
           managePcsModal.open ||
           pcSelectorOpen ||
+          forwardModalMessages !== null ||
           hasOpenModal
         }
         onDropFiles={(files, rejected) => void handleEnqueueStaffFiles(files, rejected)}
@@ -1912,7 +2028,7 @@ export function DesktopMessengerView({
           <div className="flex items-center gap-3 min-w-0">
             {activeThread ? (
               <UserAvatar
-                name={activeThread.senderName}
+                name={activeThread.senderName || activeThread.displayName}
                 role={activeThread.senderRole}
                 avatarUrl={activeThread.senderAvatar}
                 size="sm"
@@ -1923,17 +2039,33 @@ export function DesktopMessengerView({
               </div>
             )}
             <div className="min-w-0">
-              <h1 className="font-display text-sm font-bold text-slate-900 truncate leading-tight">
-                {activeThread
-                  ? activeThread.displayName
-                  : selectedThreadKey === 'ALL'
-                    ? 'All Inbox'
-                    : 'Messages'}
-              </h1>
+              <div className="flex items-center gap-1.5 min-w-0">
+                <h1 className="font-display text-sm font-bold text-slate-900 truncate leading-tight">
+                  {activeThread
+                    ? activeThread.displayName
+                    : selectedThreadKey === 'ALL'
+                      ? 'All Inbox'
+                      : 'Messages'}
+                </h1>
+                {activeThread?.disambiguationTag && (
+                  <span className="text-[10.5px] font-mono font-semibold text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded shrink-0">
+                    {activeThread.disambiguationTag}
+                  </span>
+                )}
+              </div>
               <div className="flex items-center gap-1.5 text-xs text-slate-500 truncate mt-0.5">
                 {activeThread ? (
                   <>
                     <span>{activeThread.senderRole}</span>
+                    <span aria-hidden="true">·</span>
+                    {activeThread.isLegacy ? (
+                      <span className="text-amber-700 font-medium">Legacy shared (read-only)</span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
+                        <Lock className="w-3 h-3 shrink-0" />
+                        <span>Private 1-to-1</span>
+                      </span>
+                    )}
                     {activeThread.pendingCount > 0 && (
                       <>
                         <span aria-hidden="true">·</span>
@@ -1989,6 +2121,65 @@ export function DesktopMessengerView({
           </div>
         </header>
 
+        {/* Multi-Select Forward Toolbar */}
+        {selectionMode && (
+          <div className="shrink-0 px-5 py-2 bg-slate-900 text-white border-b border-slate-800 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={handleCancelForwardSelection}
+                aria-label="Cancel selection"
+                className="w-7 h-7 rounded-lg hover:bg-white/10 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+              <span className="text-xs font-bold tabular-nums">
+                {selectedForwardIds.size} selected
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleCancelForwardSelection}
+                className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={selectedForwardIds.size === 0}
+                onClick={handleForwardSelectedStaffEntries}
+                className="px-3.5 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <Forward className="w-3.5 h-3.5" />
+                <span>Forward ({selectedForwardIds.size})</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Forward Confirmation Toast */}
+        {forwardToast && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="mx-5 mt-3 px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center justify-between gap-2"
+          >
+            <span className="inline-flex items-center gap-1.5 truncate">
+              <Forward className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
+              <span className="truncate">{forwardToast}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setForwardToast(null)}
+              aria-label="Dismiss"
+              className="text-emerald-600 hover:text-emerald-800 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* Auto-Save / Action Error Notice */}
         <ErrorBanner
           message={actionError || autoSaveError}
@@ -2020,31 +2211,65 @@ export function DesktopMessengerView({
             chatFeed.map((entry) => {
               const time = formatRelativeTime(new Date(entry.createdAtMs));
               const isDeletingEntry = deletingIds.has(entry.id);
+              const isSelectedEntry = selectedForwardIds.has(entry.id);
 
               // PC -> Mobile Outgoing Bubble (Right side)
               if (entry.kind === 'return') {
                 const ret = entry.item;
                 const isText = isTextOnlyTransfer(ret);
-                const isVoice = isVoiceOnlyTransfer(ret) && Boolean(ret.fileUrl);
+                const isVoice =
+                  isVoiceOnlyTransfer(ret) && Boolean(ret.voiceNoteData || ret.fileUrl);
                 const retCategory = getFileCategory(ret.fileExt, ret.mimeType);
                 const isReturnImage = !isText && !isVoice && retCategory === 'Image';
                 const isDeleting = busyId === ret.id;
                 const isCopyingRetImg = copyingImageId === ret.id;
                 const isCopiedRetImg = copiedId === ret.id;
+                const safePublicUrl = ret.storageAccess === 'private' ? undefined : ret.fileUrl;
+                const recipientCaption = ret.recipientUid
+                  ? `Private · ${ret.recipientName || activeThread?.displayName || ret.recipientRole}`
+                  : `Legacy · To ${ret.recipientRole}`;
 
                 return (
                   <div
                     key={entry.id}
-                    className={`group/outgoing flex justify-end ${
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setMessageMenu({ entry, anchor: { x: e.clientX, y: e.clientY } });
+                    }}
+                    onClick={(e) => {
+                      if (!selectionMode) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      handleToggleSelectChatEntry(entry.id);
+                    }}
+                    className={`group/outgoing flex items-end justify-end gap-2 rounded-2xl transition-colors ${
+                      selectionMode ? 'cursor-pointer px-2 py-1 -mx-2' : ''
+                    } ${isSelectedEntry ? 'bg-orange-100/75 ring-1 ring-orange-300' : ''} ${
                       isDeletingEntry ? 'animate-msg-out' : 'animate-msg-in'
                     }`}
                   >
+                    {selectionMode && (
+                      <div
+                        aria-hidden="true"
+                        className={`w-5 h-5 mb-2 mr-auto rounded-md border flex items-center justify-center shrink-0 transition-colors ${
+                          isSelectedEntry
+                            ? 'bg-orange-600 border-orange-600 text-white'
+                            : 'bg-white border-slate-300'
+                        }`}
+                      >
+                        {isSelectedEntry && <Check className="w-3.5 h-3.5 stroke-[2.75]" />}
+                      </div>
+                    )}
                     <div className="max-w-[380px] bg-slate-900 text-white rounded-2xl rounded-br-sm px-3.5 py-2.5 shadow-xs space-y-2">
-                      {isVoice && ret.fileUrl ? (
+                      {ret.forwarded && <ForwardedBadge variant="dark" />}
+                      {isVoice && (ret.voiceNoteData || ret.fileUrl) ? (
                         <VoiceNotePlayer
-                          audioUrl={ret.fileUrl}
-                          mimeType={ret.mimeType}
-                          durationSec={parseVoiceDurationFromFileName(ret.fileName)}
+                          base64Data={ret.voiceNoteData}
+                          audioUrl={ret.voiceNoteData ? undefined : ret.fileUrl}
+                          mimeType={ret.voiceNoteMimeType || ret.mimeType}
+                          durationSec={
+                            ret.voiceNoteDurationSec || parseVoiceDurationFromFileName(ret.fileName)
+                          }
                           variant="outgoing"
                         />
                       ) : isText ? (
@@ -2073,7 +2298,7 @@ export function DesktopMessengerView({
                       )}
 
                       <div className="flex items-center justify-between gap-3 text-[11px] text-slate-400">
-                        <span className="truncate">To {ret.recipientRole}</span>
+                        <span className="truncate">{recipientCaption}</span>
                         <div className="inline-flex items-center gap-1.5 font-mono tabular-nums shrink-0">
                           {!isText && !isVoice && (
                             <button
@@ -2082,10 +2307,21 @@ export function DesktopMessengerView({
                               onClick={() =>
                                 isReturnImage
                                   ? void handleCopyReturnImage(ret)
-                                  : void handleCopyFileLink(ret.id, ret.fileUrl, ret.note, ret.fileName)
+                                  : void handleCopyFileLink(
+                                      ret.id,
+                                      safePublicUrl,
+                                      ret.note,
+                                      ret.fileName
+                                    )
                               }
-                              aria-label={isReturnImage ? 'Copy image' : 'Copy file link'}
-                              title={isReturnImage ? 'Copy image' : 'Copy file link'}
+                              aria-label={isReturnImage ? 'Copy image' : 'Copy filename'}
+                              title={
+                                isReturnImage
+                                  ? 'Copy image'
+                                  : safePublicUrl
+                                    ? 'Copy file link'
+                                    : 'Copy filename'
+                              }
                               className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-sans text-[11px] font-semibold transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-50 ${
                                 isCopiedRetImg
                                   ? 'bg-emerald-600 text-white'
@@ -2108,6 +2344,24 @@ export function DesktopMessengerView({
                             </button>
                           )}
                           <span>{time.clock}</span>
+                          {!selectionMode && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                setMessageMenu({
+                                  entry,
+                                  anchor: { x: rect.left, y: rect.bottom + 4 },
+                                });
+                              }}
+                              aria-label="Message options"
+                              title="Message options"
+                              className="text-slate-400 hover:text-white opacity-0 group-hover/outgoing:opacity-100 focus-visible:opacity-100 transition-all duration-150 cursor-pointer"
+                            >
+                              <MoreVertical className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             disabled={isDeleting}
@@ -2164,13 +2418,39 @@ export function DesktopMessengerView({
                     isDeletingEntry ? 'animate-msg-out' : 'animate-msg-in'
                   }`}
                 >
-                  <div className="group/bubble flex items-start gap-2.5">
+                  <div
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setMessageMenu({ entry, anchor: { x: e.clientX, y: e.clientY } });
+                    }}
+                    onClick={(e) => {
+                      if (!selectionMode) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      handleToggleSelectChatEntry(entry.id);
+                    }}
+                    className={`group/bubble flex items-start gap-2.5 rounded-2xl transition-colors ${
+                      selectionMode ? 'cursor-pointer px-2 py-1 -mx-2' : ''
+                    } ${isSelectedEntry ? 'bg-orange-100/75 ring-1 ring-orange-300' : ''}`}
+                  >
+                    {selectionMode && (
+                      <div
+                        aria-hidden="true"
+                        className={`w-5 h-5 mt-2 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
+                          isSelectedEntry
+                            ? 'bg-orange-600 border-orange-600 text-white'
+                            : 'bg-white border-slate-300'
+                        }`}
+                      >
+                        {isSelectedEntry && <Check className="w-3.5 h-3.5 stroke-[2.75]" />}
+                      </div>
+                    )}
                     {!activeThread && (
                       <UserAvatar
                         name={item.senderName}
                         role={item.senderRole}
                         avatarUrl={resolveStaffAvatar(
-                          item.senderName,
+                          item.senderUid,
                           staffAvatars,
                           item.senderAvatar
                         )}
@@ -2188,6 +2468,7 @@ export function DesktopMessengerView({
                             : 'bg-white border-slate-200/80 shadow-xs'
                       }`}
                     >
+                      {item.forwarded && <ForwardedBadge variant="light" />}
                       {/* Minimal Top Metadata Row */}
                       <div className="flex items-center justify-between gap-2 text-[11.5px]">
                         <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
@@ -2422,13 +2703,19 @@ export function DesktopMessengerView({
                                     ? void handleCopyTransferImage(item)
                                     : void handleCopyFileLink(
                                         item.id,
-                                        item.fileUrl,
+                                        item.storageAccess === 'private' ? undefined : item.fileUrl,
                                         item.note,
                                         item.fileName
                                       )
                                 }
-                                aria-label={isImage ? 'Copy image' : 'Copy file link'}
-                                title={isImage ? 'Copy image' : 'Copy file link'}
+                                aria-label={isImage ? 'Copy image' : 'Copy filename'}
+                                title={
+                                  isImage
+                                    ? 'Copy image'
+                                    : item.storageAccess === 'private' || !item.fileUrl
+                                      ? 'Copy filename'
+                                      : 'Copy file link'
+                                }
                                 className={`h-7 px-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1 transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-50 ${
                                   isCopied
                                     ? 'bg-emerald-600 text-white'
@@ -2481,13 +2768,17 @@ export function DesktopMessengerView({
                                 onClick={() =>
                                   void handleCopyFileLink(
                                     item.id,
-                                    item.fileUrl,
+                                    item.storageAccess === 'private' ? undefined : item.fileUrl,
                                     item.note,
                                     item.fileName
                                   )
                                 }
-                                aria-label="Copy file link"
-                                title={item.fileUrl ? 'Copy file link' : 'Copy filename'}
+                                aria-label="Copy filename"
+                                title={
+                                  item.storageAccess === 'private' || !item.fileUrl
+                                    ? 'Copy filename'
+                                    : 'Copy file link'
+                                }
                                 className={`h-7 px-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1 transition-all duration-150 active:scale-95 cursor-pointer ${
                                   isCopied
                                     ? 'bg-emerald-600 text-white'
@@ -2511,7 +2802,26 @@ export function DesktopMessengerView({
                         </div>
 
                         <div className="flex items-center gap-1">
-                          {/* Hover-revealed Reply & Delete */}
+                          {/* Hover-revealed Three-dot Menu, Reply & Delete */}
+                          {!selectionMode && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                setMessageMenu({
+                                  entry,
+                                  anchor: { x: rect.left, y: rect.bottom + 4 },
+                                });
+                              }}
+                              aria-label="Message options"
+                              title="Message options"
+                              className="h-7 w-7 rounded-lg text-slate-400 hover:text-slate-800 hover:bg-slate-100 flex items-center justify-center opacity-0 group-hover/bubble:opacity-100 focus-visible:opacity-100 transition-all duration-150 active:scale-95 cursor-pointer"
+                            >
+                              <MoreVertical className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+
                           <button
                             type="button"
                             onClick={() => {
@@ -2583,7 +2893,7 @@ export function DesktopMessengerView({
 
         {/* Bottom WhatsApp-style PC Reply & Reverse File Attachment Bar */}
         <div className="shrink-0 bg-white border-t border-slate-200 px-4 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-2">
-          {/* Quoted Reply Context OR Recipient Role + Quick Chips Strip */}
+          {/* Quoted Reply Context OR Private Recipient Indicator + Quick Chips Strip */}
           <div className="flex items-center justify-between gap-2 flex-wrap">
             {replyTarget && queuedStaffItems.length === 0 ? (
               <div className="flex items-center gap-2 bg-slate-100 rounded-lg px-2.5 py-1 text-xs text-slate-700 min-w-0 max-w-md">
@@ -2604,32 +2914,20 @@ export function DesktopMessengerView({
                   <X className="w-3.5 h-3.5" />
                 </button>
               </div>
+            ) : privateDestination.canSend ? (
+              <div className="flex items-center gap-1.5 text-xs text-slate-600 min-w-0">
+                <Lock className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span className="font-semibold text-slate-800 truncate">
+                  {privateDestination.destinationLabel}
+                </span>
+              </div>
             ) : (
-              <div className="flex items-center gap-1.5 text-xs">
-                <label
-                  htmlFor="sitedrop-pc-recipient-select"
-                  className="text-slate-500 font-medium whitespace-nowrap"
-                >
-                  To mobile role:
-                </label>
-                <select
-                  id="sitedrop-pc-recipient-select"
-                  value={composerRecipient}
-                  disabled={composerSending}
-                  onChange={(e) => setComposerRecipient(e.target.value)}
-                  className="h-7 pl-2 pr-6 rounded-lg bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-800 focus:outline-none focus:border-orange-500 cursor-pointer"
-                >
-                  {Array.from(
-                    new Set([
-                      ...OFFICE_RETURN_RECIPIENTS,
-                      ...(activeThread?.senderRole ? [activeThread.senderRole] : []),
-                    ])
-                  ).map((role) => (
-                    <option key={role} value={role}>
-                      {role}
-                    </option>
-                  ))}
-                </select>
+              <div className="flex items-center gap-1.5 text-xs text-amber-800 bg-amber-50 border border-amber-200/80 rounded-lg px-2.5 py-1 min-w-0">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                <span className="truncate">
+                  {privateDestination.blockedReason ||
+                    'Select a specific person from the sidebar to send privately.'}
+                </span>
               </div>
             )}
 
@@ -2651,11 +2949,11 @@ export function DesktopMessengerView({
             )}
           </div>
 
-          {/* Removable Multi-File Attachment Queue for PC -> Mobile Send */}
+          {/* Removable Multi-File Attachment Queue for PC -> Mobile Private Send */}
           <AttachmentQueueTray
             items={queuedStaffItems}
-            destinationLabel={mobileDestinationLabel}
-            sharedWarning={mobileSharedWarning}
+            destinationLabel={privateDestination.destinationLabel}
+            sharedWarning={null}
             sending={composerSending}
             onRemoveItem={handleRemoveStaffItem}
             onClearAll={handleClearStaffQueue}
@@ -2708,7 +3006,7 @@ export function DesktopMessengerView({
                   <div className="flex-1 min-w-0 flex items-end gap-1 bg-slate-100 rounded-[24px] min-h-[46px] px-2 py-1 border border-transparent focus-within:border-slate-300 focus-within:bg-white transition-colors">
                     <AttachPopupMenu
                       variant="pill"
-                      disabled={composerSending}
+                      disabled={composerSending || !privateDestination.canSend}
                       onSelectCamera={() => cameraInputRef.current?.click()}
                       onSelectGallery={() => galleryInputRef.current?.click()}
                       onSelectDocument={() => fileInputRef.current?.click()}
@@ -2717,7 +3015,7 @@ export function DesktopMessengerView({
                     <AutoGrowTextarea
                       ref={composerInputRef}
                       value={composerText}
-                      disabled={composerSending}
+                      disabled={composerSending || (!privateDestination.canSend && !replyTarget)}
                       onChange={(nextVal) =>
                         updateStaffDraft(staffDraftKey, (prev) => ({
                           ...prev,
@@ -2730,7 +3028,13 @@ export function DesktopMessengerView({
                           ? BLUEPRINT_LIMITS.PC_REPLY_MAX_LENGTH
                           : BLUEPRINT_LIMITS.NOTE_MAX_LENGTH
                       }
-                      placeholder="Type a message..."
+                      placeholder={
+                        privateDestination.canSend
+                          ? `Message ${privateDestination.recipientName} privately...`
+                          : replyTarget
+                            ? 'Type a quick reply...'
+                            : 'Select a person to message privately...'
+                      }
                       ariaLabel="Type a message"
                     />
                   </div>
@@ -2739,7 +3043,7 @@ export function DesktopMessengerView({
                 {!officeRecording && (composerText.trim().length > 0 || queuedStaffItems.length > 0) ? (
                   <button
                     type="submit"
-                    disabled={composerSending}
+                    disabled={composerSending || (!privateDestination.canSend && !replyTarget)}
                     aria-label="Send"
                     title="Send"
                     className="w-12 h-12 rounded-full bg-slate-900 hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400 text-white flex items-center justify-center shrink-0 transition-all duration-150 active:scale-95 cursor-pointer disabled:cursor-not-allowed shadow-xs"
@@ -2755,7 +3059,9 @@ export function DesktopMessengerView({
                     <button
                       key="office-mic-record-btn"
                       type="button"
-                      disabled={composerSending || !officeVoiceSupported}
+                      disabled={
+                        composerSending || !officeVoiceSupported || !privateDestination.canSend
+                      }
                       {...officeMicHandlers}
                       aria-label="Hold to record voice note"
                       title="Hold to record, slide up to lock, slide left to cancel"
@@ -2804,6 +3110,45 @@ export function DesktopMessengerView({
         onRenamePc={onRenamePc}
         onDeletePc={onDeletePc}
         onClose={() => setManagePcsModal({ open: false, focusAdd: false })}
+      />
+
+      {/* Right-Click / Three-Dot Message Context Menu */}
+      <MessageContextMenu
+        anchor={messageMenu?.anchor ?? null}
+        onClose={() => setMessageMenu(null)}
+        onForward={() => {
+          if (messageMenu) {
+            setForwardModalMessages([chatEntryToForwardable(messageMenu.entry)]);
+          }
+        }}
+        onSelectMultiple={() => {
+          if (messageMenu) {
+            setSelectionMode(true);
+            setSelectedForwardIds(new Set([messageMenu.entry.id]));
+          }
+        }}
+        onDelete={
+          messageMenu
+            ? () => setDeleteDialog({ mode: 'message', entry: messageMenu.entry })
+            : undefined
+        }
+      />
+
+      {/* Shared WhatsApp-style Forward Recipient Picker (Staff + Office PCs) */}
+      <ForwardRecipientModal
+        open={forwardModalMessages !== null}
+        messages={forwardModalMessages ?? []}
+        recipients={forwardRecipients}
+        actor={forwardActor}
+        onClose={() => setForwardModalMessages(null)}
+        onCompleted={({ recipientNames }) => {
+          handleCancelForwardSelection();
+          const label =
+            recipientNames.length === 1
+              ? `Forwarded privately to ${recipientNames[0]}`
+              : `Forwarded privately to ${recipientNames.length} recipients`;
+          setForwardToast(label);
+        }}
       />
     </div>
   );

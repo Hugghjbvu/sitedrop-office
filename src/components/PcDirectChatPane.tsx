@@ -14,13 +14,16 @@ import {
   Download,
   FolderCheck,
   FolderOpen,
+  Forward,
   Loader2,
   Mic,
   Monitor,
+  MoreVertical,
   Printer,
   Send,
   Trash2,
   Wifi,
+  X,
 } from 'lucide-react';
 import { copyLoadedImageToClipboard, copyTextToClipboard } from '../lib/copyImage';
 import { downloadTransferDirectly, printTransferDirectly } from '../lib/directPrint';
@@ -66,6 +69,10 @@ import {
   type PcDirectMessage,
   type VoiceNoteAttachment,
 } from '../types';
+import {
+  pcMessageToForwardable,
+  type ForwardableMessage,
+} from '../lib/forwardEngine';
 import { getFriendlyErrorMessage } from '../lib/friendlyErrors';
 import { AttachmentQueueTray } from './AttachmentQueueTray';
 import { AttachPopupMenu } from './AttachPopupMenu';
@@ -74,6 +81,11 @@ import { ChatFileDropZone } from './ChatFileDropZone';
 import { DeleteActionModal } from './DeleteActionModal';
 import { ErrorBanner } from './ErrorBanner';
 import { FileTypeIcon } from './FileTypeIcon';
+import { ForwardedBadge } from './ForwardedBadge';
+import {
+  MessageContextMenu,
+  type MessageContextMenuAnchor,
+} from './MessageContextMenu';
 import { TransferImageThumb } from './TransferImageThumb';
 import { VoiceNotePlayer } from './VoiceNotePlayer';
 
@@ -101,6 +113,7 @@ interface PcDirectChatPaneProps {
   onDismissAutoSaveError: () => void;
   onOpenPreview: (transfer: FileTransfer) => void;
   onLocalWifiMessageSent: (message: PcDirectMessage) => void;
+  onOpenForward?: (messages: ForwardableMessage[]) => void;
   onDeleteMessages: (params: {
     messages: readonly PcDirectMessage[];
     peerPc: OfficePcName;
@@ -129,6 +142,7 @@ export function PcDirectChatPane({
   onDismissAutoSaveError,
   onOpenPreview,
   onLocalWifiMessageSent,
+  onOpenForward,
   onDeleteMessages,
 }: PcDirectChatPaneProps) {
   const [localDraftsByPeer, setLocalDraftsByPeer] = useState<Record<string, ScopedComposerDraft>>(
@@ -196,6 +210,50 @@ export function PcDirectChatPane({
     | { mode: 'chat' }
     | null
   >(null);
+
+  // Forward & Multi-Select state
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedForwardIds, setSelectedForwardIds] = useState<Set<string>>(() => new Set());
+  const [messageMenu, setMessageMenu] = useState<{
+    msg: PcDirectMessage;
+    anchor: MessageContextMenuAnchor;
+  } | null>(null);
+
+  useEffect(() => {
+    setSelectionMode(false);
+    setSelectedForwardIds(new Set());
+    setMessageMenu(null);
+  }, [peerPc]);
+
+  const handleToggleSelectMsg = useCallback((msgId: string) => {
+    setSelectedForwardIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(msgId)) {
+        next.delete(msgId);
+      } else {
+        next.add(msgId);
+      }
+      if (next.size === 0) {
+        setSelectionMode(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleCancelSelection = useCallback(() => {
+    setSelectionMode(false);
+    setSelectedForwardIds(new Set());
+  }, []);
+
+  const handleForwardSelected = useCallback(() => {
+    if (!onOpenForward || selectedForwardIds.size === 0) return;
+    const ordered = messages
+      .filter((m) => selectedForwardIds.has(m.id))
+      .map((m) => pcMessageToForwardable(m));
+    if (ordered.length === 0) return;
+    handleCancelSelection();
+    onOpenForward(ordered);
+  }, [handleCancelSelection, messages, onOpenForward, selectedForwardIds]);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
@@ -739,6 +797,43 @@ export function PcDirectChatPane({
         </div>
       </header>
 
+      {/* Multi-Select Forward Toolbar */}
+      {selectionMode && (
+        <div className="shrink-0 px-5 py-2 bg-slate-900 text-white border-b border-slate-800 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={handleCancelSelection}
+              aria-label="Cancel selection"
+              className="w-7 h-7 rounded-lg hover:bg-white/10 flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <span className="text-xs font-bold tabular-nums">
+              {selectedForwardIds.size} selected
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleCancelSelection}
+              className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={selectedForwardIds.size === 0}
+              onClick={handleForwardSelected}
+              className="px-3.5 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <Forward className="w-3.5 h-3.5" />
+              <span>Forward ({selectedForwardIds.size})</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Error Banner */}
       <ErrorBanner
         message={actionError || autoSaveError}
@@ -780,14 +875,42 @@ export function PcDirectChatPane({
             const isPrinting = printingId === msg.id;
             const isDownloading = downloadingId === msg.id;
             const isDeletingMsg = deletingIds.has(msg.id);
+            const isSelected = selectedForwardIds.has(msg.id);
 
             return (
               <div
                 key={msg.id}
-                className={`group flex ${isDeletingMsg ? 'animate-msg-out' : 'animate-msg-in'} ${
-                  isMine ? 'justify-end' : 'justify-start'
-                }`}
+                onContextMenu={(e) => {
+                  if (!onOpenForward) return;
+                  e.preventDefault();
+                  setMessageMenu({ msg, anchor: { x: e.clientX, y: e.clientY } });
+                }}
+                onClick={(e) => {
+                  if (!selectionMode) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  handleToggleSelectMsg(msg.id);
+                }}
+                className={`group flex items-end gap-2 rounded-2xl transition-colors ${
+                  selectionMode ? 'cursor-pointer px-2 py-1 -mx-2' : ''
+                } ${isSelected ? 'bg-orange-100/75 ring-1 ring-orange-300' : ''} ${
+                  isDeletingMsg ? 'animate-msg-out' : 'animate-msg-in'
+                } ${isMine ? 'justify-end' : 'justify-start'}`}
               >
+                {selectionMode && (
+                  <div
+                    aria-hidden="true"
+                    className={`w-5 h-5 mb-2 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
+                      isMine ? 'mr-auto' : ''
+                    } ${
+                      isSelected
+                        ? 'bg-orange-600 border-orange-600 text-white'
+                        : 'bg-white border-slate-300'
+                    }`}
+                  >
+                    {isSelected && <Check className="w-3.5 h-3.5 stroke-[2.75]" />}
+                  </div>
+                )}
                 <div
                   className={`max-w-[420px] rounded-2xl shadow-2xs overflow-hidden ${
                     isMine
@@ -797,11 +920,15 @@ export function PcDirectChatPane({
                 >
                   {/* Body Content */}
                   <div className="p-3 space-y-2">
+                    {msg.forwarded && <ForwardedBadge variant="light" />}
+
                     {/* Image Direct Preview */}
                     {isImage && (
                       <TransferImageThumb
                         transfer={adapted}
-                        onClick={() => onOpenPreview(adapted)}
+                        onClick={() => {
+                          if (!selectionMode) onOpenPreview(adapted);
+                        }}
                       />
                     )}
 
@@ -960,6 +1087,25 @@ export function PcDirectChatPane({
                           </button>
                         )}
 
+                        {onOpenForward && !selectionMode && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              setMessageMenu({
+                                msg,
+                                anchor: { x: rect.left, y: rect.bottom + 4 },
+                              });
+                            }}
+                            title="Message options"
+                            aria-label="Message options"
+                            className="w-7 h-7 rounded-lg text-slate-400 hover:text-slate-800 hover:bg-slate-200/70 opacity-0 group-hover:opacity-100 focus:opacity-100 flex items-center justify-center transition-all duration-150 active:scale-95 cursor-pointer"
+                          >
+                            <MoreVertical className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+
                         <button
                           type="button"
                           onClick={() => setDeleteDialog({ mode: 'message', msg })}
@@ -1113,6 +1259,27 @@ export function PcDirectChatPane({
         title={deleteDialog?.mode === 'chat' ? 'Clear chat?' : 'Delete message?'}
         onConfirm={handleConfirmDelete}
         onCancel={() => setDeleteDialog(null)}
+      />
+
+      <MessageContextMenu
+        anchor={messageMenu?.anchor ?? null}
+        onClose={() => setMessageMenu(null)}
+        onForward={() => {
+          if (messageMenu && onOpenForward) {
+            onOpenForward([pcMessageToForwardable(messageMenu.msg)]);
+          }
+        }}
+        onSelectMultiple={() => {
+          if (messageMenu) {
+            setSelectionMode(true);
+            setSelectedForwardIds(new Set([messageMenu.msg.id]));
+          }
+        }}
+        onDelete={
+          messageMenu
+            ? () => setDeleteDialog({ mode: 'message', msg: messageMenu.msg })
+            : undefined
+        }
       />
     </>
   );

@@ -1,13 +1,35 @@
 import type { LocalSentItem } from '../types';
+import { isValidUid } from './validation';
 
-const STORAGE_KEY = 'sitedrop_mobile_sent_v1';
+const STORAGE_KEY_BASE = 'sitedrop_mobile_sent_v1';
 export const MAX_STORED_LOCAL_SENT_ITEMS = 65;
 const FLUSH_DEBOUNCE_MS = 150;
 
+let activeStorageKey = STORAGE_KEY_BASE;
 let cachedItems: LocalSentItem[] | null = null;
 let dirty = false;
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 let lifecycleListenersRegistered = false;
+
+function resolveStorageKey(uid?: string): string {
+  if (uid && isValidUid(uid)) {
+    return `${STORAGE_KEY_BASE}__${uid}`;
+  }
+  return STORAGE_KEY_BASE;
+}
+
+/**
+ * Binds local sent history storage strictly to the authenticated user's UID
+ * so switching accounts on a shared device never exposes another user's private history.
+ */
+export function setLocalSentStoreUid(uid?: string): void {
+  const nextKey = resolveStorageKey(uid);
+  if (nextKey === activeStorageKey) return;
+  flushLocalSentStore();
+  activeStorageKey = nextKey;
+  cachedItems = null;
+  dirty = false;
+}
 
 function registerLifecycleFlush(): void {
   if (lifecycleListenersRegistered || typeof window === 'undefined') return;
@@ -24,10 +46,10 @@ function registerLifecycleFlush(): void {
   }
 }
 
-function readFromStorage(): LocalSentItem[] {
+function readFromStorage(key: string): LocalSentItem[] {
   if (typeof localStorage === 'undefined') return [];
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(key);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
@@ -43,24 +65,23 @@ function readFromStorage(): LocalSentItem[] {
 function ensureCache(): LocalSentItem[] {
   registerLifecycleFlush();
   if (cachedItems === null) {
-    cachedItems = readFromStorage();
+    cachedItems = readFromStorage(activeStorageKey);
   }
   return cachedItems;
 }
 
-function persistItemsNow(items: LocalSentItem[]): void {
+function persistItemsNow(key: string, items: LocalSentItem[]): void {
   if (typeof localStorage === 'undefined') return;
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+    localStorage.setItem(key, JSON.stringify(items));
   } catch {
-    // If localStorage is near quota, trim older thumbnails/audio first so recent items always fit
     try {
       const lighter = items.map((entry, idx) =>
         idx < items.length - 10
           ? { ...entry, imageThumbDataUrl: undefined, voiceNoteData: undefined }
           : entry
       );
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(lighter));
+      localStorage.setItem(key, JSON.stringify(lighter));
     } catch {
       // Ignore quota failure
     }
@@ -74,7 +95,7 @@ export function flushLocalSentStore(): void {
   }
   if (!dirty || cachedItems === null) return;
   dirty = false;
-  persistItemsNow(cachedItems);
+  persistItemsNow(activeStorageKey, cachedItems);
 }
 
 function scheduleFlush(immediate = false): void {
@@ -96,11 +117,15 @@ export function resetLocalSentStoreCacheForTests(): void {
     clearTimeout(flushTimer);
     flushTimer = null;
   }
+  activeStorageKey = STORAGE_KEY_BASE;
   cachedItems = null;
   dirty = false;
 }
 
-export function loadLocalSentItems(): LocalSentItem[] {
+export function loadLocalSentItems(uid?: string): LocalSentItem[] {
+  if (uid !== undefined) {
+    setLocalSentStoreUid(uid);
+  }
   return [...ensureCache()];
 }
 
@@ -186,10 +211,6 @@ export async function createChatThumbDataUrl(file: File): Promise<string | undef
   }
 }
 
-/**
- * Runs createChatThumbDataUrl through a bounded 1-at-a-time queue so background
- * thumbnail decoding never competes with active transfers or freezes the UI thread.
- */
 export function enqueueChatThumbDataUrl(file: File): Promise<string | undefined> {
   const next = thumbQueueChain.then(
     () => createChatThumbDataUrl(file),

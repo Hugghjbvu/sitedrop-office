@@ -27,6 +27,8 @@ export interface SiteDropSaveFileResult {
 
 export interface SiteDropLanFileReceivedItem {
   transferId?: string;
+  senderUid?: string;
+  recipientUid?: string;
   senderName?: string;
   senderRole?: string;
   fileName?: string;
@@ -37,11 +39,13 @@ export interface SiteDropLanFileReceivedItem {
   targetPc?: string;
   fileUrl?: string;
   savedPath?: string;
+  forwarded?: boolean;
   [key: string]: unknown;
 }
 
 export interface SiteDropLanPcMessageReceivedItem {
   messageId: string;
+  senderUid?: string;
   fromPc: string;
   toPc: string;
   fileName: string;
@@ -54,6 +58,7 @@ export interface SiteDropLanPcMessageReceivedItem {
   voiceNoteMimeType?: string;
   voiceNoteDurationSec?: number;
   transferMode?: string;
+  forwarded?: boolean;
   [key: string]: unknown;
 }
 
@@ -84,22 +89,28 @@ export interface SiteDropDesktopBridge {
   sendPcLanFile?: (payload: {
     ip: string;
     port: number;
+    senderUid?: string;
+    authToken?: string;
     fromPc: string;
     toPc: string;
     fileName: string;
     mimeType: string;
     note: string;
     messageId: string;
+    forwarded?: boolean;
     filePath?: string;
     bytes?: Uint8Array;
   }) => Promise<{ ok: boolean; messageId?: string; fileSize?: number; reason?: string }>;
   sendPcLanMessage?: (payload: {
     ip: string;
     port: number;
+    senderUid?: string;
+    authToken?: string;
     fromPc: string;
     toPc: string;
     note: string;
     messageId: string;
+    forwarded?: boolean;
     voiceNoteData?: string;
     voiceNoteMimeType?: string;
     voiceNoteDurationSec?: number;

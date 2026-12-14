@@ -12,6 +12,9 @@ export interface DiscoveredLanPc {
 }
 
 export interface LanUploadMeta {
+  senderUid?: string;
+  recipientUid?: string;
+  authToken?: string;
   senderName: string;
   senderRole: string;
   fileName: string;
@@ -22,6 +25,7 @@ export interface LanUploadMeta {
   note: string;
   targetPc: TargetPc;
   transferId: string;
+  forwarded?: boolean;
 }
 
 export class TransferCanceledError extends Error {
@@ -797,6 +801,18 @@ function buildLanUploadHeadersJson(
     'X-File-Size': String(fileSize),
     'X-Note': encodedNote,
   };
+  if (meta.senderUid) {
+    headers['X-Sender-Uid'] = encodeURIComponent(meta.senderUid);
+  }
+  if (meta.recipientUid) {
+    headers['X-Recipient-Uid'] = encodeURIComponent(meta.recipientUid);
+  }
+  if (meta.authToken) {
+    headers['X-Auth-Token'] = meta.authToken;
+  }
+  if (meta.forwarded) {
+    headers['X-Forwarded'] = 'true';
+  }
   return JSON.stringify(headers);
 }
 
@@ -821,6 +837,15 @@ function buildLanUploadQueryString(
     `fileSize=${encodeURIComponent(String(fileSize))}`,
     `note=${encodeURIComponent(meta.note)}`,
   ];
+  if (meta.senderUid) {
+    parts.push(`senderUid=${encodeURIComponent(meta.senderUid)}`);
+  }
+  if (meta.recipientUid) {
+    parts.push(`recipientUid=${encodeURIComponent(meta.recipientUid)}`);
+  }
+  if (meta.forwarded) {
+    parts.push('forwarded=true');
+  }
   return parts.join('&');
 }
 

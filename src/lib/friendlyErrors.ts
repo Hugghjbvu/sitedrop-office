@@ -74,6 +74,9 @@ const SAFE_VALIDATION_PATTERNS: RegExp[] = [
   /^Enter your office email/i,
   /^Enter a PC name/i,
   /^PC name cannot be empty/i,
+  /^Select a specific person/i,
+  /^Cannot send to /i,
+  /^Private delivery requires /i,
 ];
 
 function isTechnicalString(text: string): boolean {
@@ -130,6 +133,18 @@ export function getFriendlyErrorMessage(error: unknown): string {
   }
   if (combined.includes('could not reach office pc on local wi-fi')) {
     return 'Could not connect to the Office PC on local Wi-Fi. Make sure the PC app is open on the same Wi-Fi.';
+  }
+  if (name === 'PrivateStorageNotConfiguredError') {
+    return 'Private cloud file storage is not deployed yet. Configure the private storage backend before sending cloud files.';
+  }
+  if (name === 'PrivateStorageAccessDeniedError') {
+    return 'You do not have permission to access this private file.';
+  }
+  if (
+    combined.includes('missing or ambiguous recipient') ||
+    combined.includes('select a specific authenticated person')
+  ) {
+    return 'Select a specific person first before sending privately.';
   }
 
   // 1. Offline / Network failures

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { Camera, Trash2, X } from 'lucide-react';
+import { Camera, LogOut, ShieldCheck, Trash2, X } from 'lucide-react';
 import {
   BLUEPRINT_LIMITS,
   PRESET_SENDER_ROLES,
@@ -13,6 +13,9 @@ import { UserAvatar } from './UserAvatar';
 interface ProfileModalProps {
   open: boolean;
   profile: UserProfile;
+  userUid?: string;
+  userEmail?: string;
+  onSignOut?: () => void;
   onSave: (nextProfile: UserProfile) => void;
   onClose: () => void;
 }
@@ -36,7 +39,15 @@ function splitRoleState(role: string): {
   return { selectedPreset: 'Others', customRole: trimmed };
 }
 
-export function ProfileModal({ open, profile, onSave, onClose }: ProfileModalProps) {
+export function ProfileModal({
+  open,
+  profile,
+  userUid,
+  userEmail,
+  onSignOut,
+  onSave,
+  onClose,
+}: ProfileModalProps) {
   const { mounted, closing } = useAnimatedMount(open, 230);
   const initialRole = splitRoleState(profile.role);
   const [selectedPreset, setSelectedPreset] = useState<PresetSenderRole>(
@@ -280,6 +291,35 @@ export function ProfileModal({ open, profile, onSave, onClose }: ProfileModalPro
           >
             Save Profile
           </button>
+
+          {(userUid || userEmail || onSignOut) && (
+            <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
+              <div className="min-w-0 flex items-center gap-2 text-[11px] text-slate-500">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <div className="min-w-0">
+                  {userEmail && <p className="truncate font-medium text-slate-700">{userEmail}</p>}
+                  {userUid && (
+                    <p className="font-mono text-[10px] text-slate-400 truncate">
+                      Private ID #{userUid.slice(-6).toUpperCase()}
+                    </p>
+                  )}
+                </div>
+              </div>
+              {onSignOut && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onSignOut();
+                  }}
+                  className="h-8 px-2.5 rounded-lg border border-slate-200 hover:border-red-200 hover:bg-red-50 text-slate-600 hover:text-red-700 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Sign Out</span>
+                </button>
+              )}
+            </div>
+          )}
         </form>
       </div>
 

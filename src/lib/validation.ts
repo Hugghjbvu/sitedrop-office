@@ -154,6 +154,19 @@ export function isValidId(value: string): boolean {
   );
 }
 
+export function isValidUid(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (trimmed.length < 6 || trimmed.length > BLUEPRINT_LIMITS.UID_MAX_LENGTH) return false;
+  return BLUEPRINT_LIMITS.UID_PATTERN.test(trimmed);
+}
+
+export function sanitizeUid(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return isValidUid(trimmed) ? trimmed : undefined;
+}
+
 export function sanitizeOfficeName(raw: string): string {
   const trimmed = raw.trim().slice(0, BLUEPRINT_LIMITS.OFFICE_NAME_MAX_LENGTH);
   return trimmed.length > 0 ? trimmed : 'Main Site Office';

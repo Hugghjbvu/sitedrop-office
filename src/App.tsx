@@ -5,6 +5,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { FilePreviewModal } from './components/FilePreviewModal';
 import { MobileMessengerView } from './components/MobileMessengerView';
 import { OfficeLoginView, OfficePcIdentityPicker } from './components/OfficeLoginView';
+import { StaffAuthScreen } from './components/StaffAuthScreen';
 import { installOutsideFileDropGuard } from './lib/desktopDrop';
 import {
   extractSavedFileUrlFromResult,
@@ -34,7 +35,8 @@ import {
   upsertPcHistoryTransfer,
   upsertPcHistoryTransfersBatch,
 } from './lib/pcLocalHistoryStore';
-import { subscribeStaffProfiles } from './lib/staffProfilesStore';
+import { subscribeStaffDirectory } from './lib/staffProfilesStore';
+import { loadUserProfile } from './lib/profileStore';
 import { db, handleFirestoreError, OperationType } from './lib/firebase';
 import { getFriendlyErrorMessage } from './lib/friendlyErrors';
 import { removeHiddenMessageIdsLocally } from './lib/localHiddenStore';
@@ -46,14 +48,18 @@ import {
 } from './lib/localWifiStore';
 import type { User } from 'firebase/auth';
 import {
+  checkIsOfficeOperator,
   clearOfficePcIdentity,
   hasCachedOfficeSession,
   isOfficeHashRoute,
+  loadCachedStaffSession,
   loadSavedOfficePcIdentity,
   markOfficeSessionVerified,
+  markStaffSessionVerified,
   reconnectFirebaseInBackground,
   saveOfficePcIdentity,
   signOutOffice,
+  signOutStaff,
   subscribeOfficeAuth,
 } from './lib/officeAuth';
 import {
@@ -77,6 +83,7 @@ import {
   relayDeleteDeliveredTransfer,
   sendCloudTransferReply,
   setTransferStatus,
+  subscribeMyPrivateOfficeReturns,
   subscribeOfficeReturns,
   syncLocalWifiReceiptReply,
   syncLocalWifiReceiptStatus,
@@ -123,6 +130,7 @@ import {
   sanitizeSenderRole,
   sanitizeTargetPc,
   sanitizeTransferMode,
+  sanitizeUid,
 } from './lib/validation';
 import {
   getOrCreatePcSessionId,
@@ -132,17 +140,14 @@ import {
   type OnlineOfficePeer,
 } from './lib/webrtcP2P';
 import {
-  BLUEPRINT_LIMITS,
   SHARED_OFFICE_ID,
   type FileTransfer,
   type OfficePc,
   type OfficePcName,
   type OfficeReturn,
   type PcDirectMessage,
-  type SenderRole,
+  type StaffProfile,
 } from './types';
-
-const SENDER_ROLE_STORAGE_KEY = 'sitedrop_sender_role';
 
 function useIsOfficeRoute(): boolean {
   const [isOffice, setIsOffice] = useState<boolean>(() => {
@@ -172,33 +177,42 @@ function matchesOfficePc(transfer: FileTransfer, myPc: OfficePcName): boolean {
 }
 
 // =============================================================================
-// Default Route (/): Public Staff WhatsApp Chat for Mobile & PC (NO login)
+// Default Route (/): Authenticated Private Staff Chat (UID-scoped)
 // =============================================================================
-function StaffPublicApp() {
+interface StaffAuthenticatedAppProps {
+  userUid: string;
+  userEmail?: string;
+  isFirebaseAuthed: boolean;
+  onSignOut: () => void;
+}
+
+function StaffAuthenticatedApp({
+  userUid,
+  userEmail,
+  isFirebaseAuthed,
+  onSignOut,
+}: StaffAuthenticatedAppProps) {
   const [officeReturns, setOfficeReturns] = useState<OfficeReturn[]>([]);
   const [officePcs, setOfficePcs] = useState<OfficePc[]>(() => loadCachedOfficePcs());
-  const [mobileSenderRole, setMobileSenderRole] = useState<SenderRole>(() => {
-    if (typeof window === 'undefined') return 'Office Staff';
-    try {
-      const saved = localStorage.getItem(SENDER_ROLE_STORAGE_KEY);
-      if (saved && saved.trim()) return sanitizeSenderRole(saved);
-    } catch {
-      // Ignore storage error
+
+  // Subscribe ONLY to private office returns explicitly addressed to this authenticated UID
+  // (enforced server-side by firestore.rules: resource.data.recipientUid == request.auth.uid)
+  useEffect(() => {
+    if (!isFirebaseAuthed) {
+      setOfficeReturns([]);
+      return;
     }
-    return 'Office Staff';
-  });
+    return subscribeMyPrivateOfficeReturns(userUid, setOfficeReturns);
+  }, [userUid, isFirebaseAuthed]);
 
   useEffect(() => {
-    return subscribeOfficeReturns(setOfficeReturns);
-  }, []);
-
-  useEffect(() => {
+    if (!isFirebaseAuthed) return;
     return subscribeOfficePcs((pcs) => {
       if (pcs.length > 0) {
         setOfficePcs(pcs);
       }
     });
-  }, []);
+  }, [isFirebaseAuthed]);
 
   const officePcNames = useMemo(
     () =>
@@ -208,19 +222,15 @@ function StaffPublicApp() {
     [officePcs]
   );
 
-  const visibleOfficeReturns = useMemo(() => {
-    return officeReturns.filter(
-      (item) => item.recipientRole === 'All' || item.recipientRole === mobileSenderRole
-    );
-  }, [officeReturns, mobileSenderRole]);
-
   return (
     <div className="h-[100dvh] w-full bg-[#F1F5F9] overflow-hidden">
       <MobileMessengerView
-        officeReturns={visibleOfficeReturns}
+        currentUserUid={userUid}
+        currentUserEmail={userEmail}
+        onSignOut={onSignOut}
+        officeReturns={officeReturns}
         officePcNames={officePcNames}
         officePcs={officePcs}
-        onSenderRoleChange={setMobileSenderRole}
       />
     </div>
   );
@@ -269,6 +279,7 @@ function OfficeDeskWorkspace({
 
   const [officeReturns, setOfficeReturns] = useState<OfficeReturn[]>([]);
   const [onlinePeers, setOnlinePeers] = useState<OnlineOfficePeer[]>([]);
+  const [staffProfiles, setStaffProfiles] = useState<StaffProfile[]>([]);
   const [staffAvatars, setStaffAvatars] = useState<Record<string, string>>({});
 
   // Private PC-to-PC messages (Cloud Firestore + Local Direct Wi-Fi IndexedDB + PC localStorage History)
@@ -632,6 +643,9 @@ function OfficeDeskWorkspace({
         : decodedNote;
       const note = sanitizeNote(noteWithUrgent);
 
+      const decodedSenderUid = sanitizeUid(
+        safeDecodeUriValue(pickFirstString(rawItem.senderUid, rawItem.uid))
+      );
       const decodedSenderName = safeDecodeUriValue(
         pickFirstString(rawItem.senderName, rawItem.staffName)
       );
@@ -654,6 +668,7 @@ function OfficeDeskWorkspace({
       const transfer: FileTransfer = {
         id: transferId,
         officeId: SHARED_OFFICE_ID,
+        senderUid: decodedSenderUid || undefined,
         senderRole: sanitizeSenderRole(decodedSenderRole || 'Office Staff'),
         senderName: sanitizeSenderName(decodedSenderName),
         fileName: cleanFileName,
@@ -671,6 +686,11 @@ function OfficeDeskWorkspace({
         targetPc: sanitizeTargetPc(decodedTargetPc, myPcRef.current) || myPcRef.current,
         transferMode: 'wifi',
         pcReply: '',
+        forwarded:
+          rawItem.forwarded === true ||
+          (typeof rawItem.forwarded === 'string' && rawItem.forwarded.trim().toLowerCase() === 'true')
+            ? true
+            : undefined,
         createdAt: nowTs,
         updatedAt: nowTs,
       };
@@ -902,6 +922,7 @@ function OfficeDeskWorkspace({
       const message: PcDirectMessage = {
         id: messageId,
         officeId: SHARED_OFFICE_ID,
+        senderUid: sanitizeUid(safeDecodeUriValue((rawItem as { senderUid?: unknown }).senderUid)) || undefined,
         pairKey,
         fromPc,
         toPc,
@@ -916,6 +937,13 @@ function OfficeDeskWorkspace({
         voiceNoteData,
         voiceNoteMimeType,
         voiceNoteDurationSec,
+        forwarded:
+          rawItem.forwarded === true ||
+          String((rawItem as { forwarded?: unknown }).forwarded ?? '')
+            .trim()
+            .toLowerCase() === 'true'
+            ? true
+            : undefined,
         createdAt: nowTs,
         updatedAt: nowTs,
       };
@@ -995,7 +1023,11 @@ function OfficeDeskWorkspace({
     const isTextOrVoice = isTextOnlyTransfer(transfer) || isVoiceOnlyTransfer(transfer);
     const hasSupabaseFile = Boolean(extractSupabaseStoragePathFromUrl(transfer.fileUrl));
     const hasExternalFile =
-      !isTextOrVoice && (hasSupabaseFile || Boolean(transfer.fileUrl) || transfer.chunkCount > 0);
+      !isTextOrVoice &&
+      (hasSupabaseFile ||
+        Boolean(transfer.fileUrl) ||
+        Boolean(transfer.storagePath) ||
+        transfer.chunkCount > 0);
 
     // Cloud Text / Voice message with no external file:
     // Save immediately to PC localStorage history, then auto-delete from Firestore relay.
@@ -1164,7 +1196,8 @@ function OfficeDeskWorkspace({
 
     const isCloudRelay = message.transferMode === 'cloud';
     const isTextOrVoice = isPcTextOnlyMessage(message) || isPcVoiceOnlyMessage(message);
-    const hasExternalFile = !isTextOrVoice && Boolean(message.fileUrl);
+    const hasExternalFile =
+      !isTextOrVoice && (Boolean(message.fileUrl) || Boolean(message.storagePath));
 
     // Cloud PC-to-PC text/voice message with no external file: save locally then auto-delete from Firestore
     if (isCloudRelay && !hasExternalFile) {
@@ -1324,7 +1357,10 @@ function OfficeDeskWorkspace({
     const unsubPeers = subscribeOnlineOfficePeers((peers) => {
       setOnlinePeers(peers);
     });
-    const unsubStaffProfiles = subscribeStaffProfiles(setStaffAvatars);
+    const unsubStaffProfiles = subscribeStaffDirectory((profiles, avatarsByUid) => {
+      setStaffProfiles(profiles);
+      setStaffAvatars(avatarsByUid);
+    });
     return () => {
       unsubReturns();
       unsubPeers();
@@ -1418,9 +1454,11 @@ function OfficeDeskWorkspace({
           return {
             id: docSnap.id,
             officeId: String(data.officeId || SHARED_OFFICE_ID),
+            senderUid: sanitizeUid(data.senderUid) || undefined,
             senderRole: sanitizeSenderRole(data.senderRole),
             senderName: String(data.senderName || ''),
             senderAvatar: sanitizeSenderAvatar(data.senderAvatar),
+            visibility: data.visibility === 'private' ? 'private' : undefined,
             fileName: String(data.fileName || 'Untitled file'),
             fileExt: String(data.fileExt || 'bin'),
             mimeType: String(data.mimeType || 'application/octet-stream'),
@@ -1428,6 +1466,7 @@ function OfficeDeskWorkspace({
             chunkCount: typeof data.chunkCount === 'number' ? data.chunkCount : 0,
             fileUrl: isValidStorageFileUrl(data.fileUrl) ? data.fileUrl : undefined,
             storagePath: sanitizeStoragePath(data.storagePath),
+            storageAccess: data.storageAccess === 'private' ? 'private' : undefined,
             taskTag:
               data.taskTag === 'Print' || data.taskTag === 'Email'
                 ? data.taskTag
@@ -1451,6 +1490,7 @@ function OfficeDeskWorkspace({
                 ? data.voiceNoteDurationSec
                 : undefined,
             pcReply: typeof data.pcReply === 'string' ? data.pcReply : '',
+            forwarded: data.forwarded === true ? true : undefined,
             createdAt: data.createdAt ?? null,
             updatedAt: data.updatedAt ?? null,
           };
@@ -1961,6 +2001,7 @@ function OfficeDeskWorkspace({
       <DesktopMessengerView
         myPc={myPc}
         officePcs={officePcs}
+        staffProfiles={staffProfiles}
         staffAvatars={staffAvatars}
         onSelectMyPc={onSelectMyPc}
         onAddPc={onAddPc}
@@ -2131,24 +2172,36 @@ function OfficeAuthenticatedApp({
 
 function SiteDropRouter() {
   const isOfficeRoute = useIsOfficeRoute();
-  const initialOfflineOffice =
-    typeof navigator !== 'undefined' &&
-    navigator.onLine === false &&
-    hasCachedOfficeSession();
+  const isOfflineStart = typeof navigator !== 'undefined' && navigator.onLine === false;
+  const initialOfflineOffice = isOfflineStart && hasCachedOfficeSession();
+  const initialOfflineStaff = isOfflineStart && !initialOfflineOffice ? loadCachedStaffSession() : null;
 
-  const [authReady, setAuthReady] = useState<boolean>(initialOfflineOffice);
-  const [officeUser, setOfficeUser] = useState<User | null>(null);
-  const [offlineSessionActive, setOfflineSessionActive] = useState<boolean>(initialOfflineOffice);
+  const [authReady, setAuthReady] = useState<boolean>(
+    initialOfflineOffice || Boolean(initialOfflineStaff)
+  );
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [isOperator, setIsOperator] = useState<boolean>(false);
+  const [offlineOfficeActive, setOfflineOfficeActive] = useState<boolean>(initialOfflineOffice);
+  const [offlineStaffSession, setOfflineStaffSession] = useState<{
+    uid: string;
+    email?: string;
+  } | null>(initialOfflineStaff ? { uid: initialOfflineStaff.uid, email: initialOfflineStaff.email } : null);
 
   useEffect(() => {
     let authSettled = false;
+    let checkGeneration = 0;
 
     // If internet is down or Firebase Auth times out on an offline Wi-Fi router,
-    // unlock immediately: cached Office PCs open the dashboard directly, and Mobile opens Staff Chat.
+    // unlock using the last verified offline session (Office PC or Staff UID).
     const timeoutId = window.setTimeout(() => {
       if (authSettled) return;
       if (hasCachedOfficeSession()) {
-        setOfflineSessionActive(true);
+        setOfflineOfficeActive(true);
+      } else {
+        const cachedStaff = loadCachedStaffSession();
+        if (cachedStaff) {
+          setOfflineStaffSession({ uid: cachedStaff.uid, email: cachedStaff.email });
+        }
       }
       setAuthReady(true);
     }, 2_500);
@@ -2156,29 +2209,60 @@ function SiteDropRouter() {
     const unsubscribe = subscribeOfficeAuth((user) => {
       authSettled = true;
       window.clearTimeout(timeoutId);
+      const gen = ++checkGeneration;
 
       if (user) {
-        markOfficeSessionVerified(user.email);
-        setOfficeUser(user);
-        setOfflineSessionActive(false);
-        setAuthReady(true);
+        void checkIsOfficeOperator(user)
+          .then((operatorAllowed) => {
+            if (gen !== checkGeneration) return;
+            setAuthUser(user);
+            setIsOperator(operatorAllowed);
+            setOfflineOfficeActive(false);
+            setOfflineStaffSession(null);
+            if (operatorAllowed) {
+              markOfficeSessionVerified(user.email);
+            } else {
+              markStaffSessionVerified(user.uid, user.email);
+            }
+            setAuthReady(true);
+          })
+          .catch(() => {
+            if (gen !== checkGeneration) return;
+            setAuthUser(user);
+            setIsOperator(false);
+            setOfflineOfficeActive(false);
+            setOfflineStaffSession(null);
+            markStaffSessionVerified(user.uid, user.email);
+            setAuthReady(true);
+          });
         return;
       }
 
-      // If browser is offline and a verified Office PC session is cached locally, keep the PC Dashboard open
-      if (
-        typeof navigator !== 'undefined' &&
-        navigator.onLine === false &&
-        hasCachedOfficeSession()
-      ) {
-        setOfficeUser(null);
-        setOfflineSessionActive(true);
-        setAuthReady(true);
-        return;
+      // If browser is offline and a verified session is cached locally, keep Fast LAN available
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        if (hasCachedOfficeSession()) {
+          setAuthUser(null);
+          setIsOperator(false);
+          setOfflineOfficeActive(true);
+          setOfflineStaffSession(null);
+          setAuthReady(true);
+          return;
+        }
+        const cachedStaff = loadCachedStaffSession();
+        if (cachedStaff) {
+          setAuthUser(null);
+          setIsOperator(false);
+          setOfflineOfficeActive(false);
+          setOfflineStaffSession({ uid: cachedStaff.uid, email: cachedStaff.email });
+          setAuthReady(true);
+          return;
+        }
       }
 
-      setOfficeUser(null);
-      setOfflineSessionActive(false);
+      setAuthUser(null);
+      setIsOperator(false);
+      setOfflineOfficeActive(false);
+      setOfflineStaffSession(null);
       setAuthReady(true);
     });
 
@@ -2188,6 +2272,7 @@ function SiteDropRouter() {
     window.addEventListener('online', handleOnline);
 
     return () => {
+      checkGeneration += 1;
       window.clearTimeout(timeoutId);
       window.removeEventListener('online', handleOnline);
       unsubscribe();
@@ -2218,29 +2303,71 @@ function SiteDropRouter() {
     };
   }, [authReady]);
 
+  const handleSignOutStaff = useCallback(() => {
+    void signOutStaff().finally(() => {
+      setAuthUser(null);
+      setIsOperator(false);
+      setOfflineStaffSession(null);
+    });
+  }, []);
+
   if (!authReady) {
     // Branded splash overlay (#sitedrop-splash) stays cleanly on top until authReady is true
     return <div className="h-[100dvh] w-full bg-[#f8fafc]" />;
   }
 
-  // Signed-in Office PCs (or verified cached offline Office PCs) open directly into the Office Dashboard
-  if (officeUser || offlineSessionActive) {
+  // Authorized Office Operators (or verified cached offline Office PCs) open the Office Dashboard
+  if ((authUser && isOperator) || offlineOfficeActive) {
     return (
       <OfficeAuthenticatedApp
-        isFirebaseAuthed={Boolean(officeUser)}
+        isFirebaseAuthed={Boolean(authUser && isOperator)}
         onSignedOut={() => {
-          setOfficeUser(null);
-          setOfflineSessionActive(false);
+          setAuthUser(null);
+          setIsOperator(false);
+          setOfflineOfficeActive(false);
         }}
       />
     );
   }
 
   if (isOfficeRoute) {
-    return <OfficeLoginView />;
+    return (
+      <OfficeLoginView
+        accessDeniedMessage={
+          authUser
+            ? 'This account is signed in as Staff. Sign out to log in with an authorized Office PC operator account.'
+            : null
+        }
+        onSignOutCurrent={authUser ? handleSignOutStaff : undefined}
+      />
+    );
   }
 
-  return <StaffPublicApp />;
+  // Authenticated Staff user (persistent Firebase UID) or offline cached staff session
+  if (authUser) {
+    return (
+      <StaffAuthenticatedApp
+        userUid={authUser.uid}
+        userEmail={authUser.email || undefined}
+        isFirebaseAuthed={true}
+        onSignOut={handleSignOutStaff}
+      />
+    );
+  }
+
+  if (offlineStaffSession) {
+    return (
+      <StaffAuthenticatedApp
+        userUid={offlineStaffSession.uid}
+        userEmail={offlineStaffSession.email}
+        isFirebaseAuthed={false}
+        onSignOut={handleSignOutStaff}
+      />
+    );
+  }
+
+  const existingLocalName = typeof window !== 'undefined' ? loadUserProfile().name : '';
+  return <StaffAuthScreen existingLocalName={existingLocalName} />;
 }
 
 export default function App() {

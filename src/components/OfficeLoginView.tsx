@@ -16,7 +16,15 @@ import { getFriendlyErrorMessage } from '../lib/friendlyErrors';
 import { BLUEPRINT_LIMITS, type OfficePc, type OfficePcName } from '../types';
 import { ErrorBanner } from './ErrorBanner';
 
-export function OfficeLoginView() {
+interface OfficeLoginViewProps {
+  accessDeniedMessage?: string | null;
+  onSignOutCurrent?: () => void;
+}
+
+export function OfficeLoginView({
+  accessDeniedMessage = null,
+  onSignOutCurrent,
+}: OfficeLoginViewProps = {}) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -47,23 +55,37 @@ export function OfficeLoginView() {
   return (
     <div className="min-h-[100dvh] w-full bg-[#F1F5F9] flex items-center justify-center p-4">
       <div className="w-full max-w-[400px] bg-white border border-slate-200/90 rounded-2xl shadow-sm p-7 space-y-6">
-        <div className="flex items-center gap-3">
-          <img
-            src="./icon.svg"
-            alt="Site Drop"
-            width={38}
-            height={38}
-            draggable={false}
-            className="w-[38px] h-[38px] rounded-[9px] shrink-0 select-none shadow-2xs"
-          />
-          <h1 className="font-display text-lg font-bold tracking-[-0.02em] text-slate-900 leading-tight">
-            Site Drop
-          </h1>
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <img
+              src="./icon.svg"
+              alt="Site Drop"
+              width={38}
+              height={38}
+              draggable={false}
+              className="w-[38px] h-[38px] rounded-[9px] shrink-0 select-none shadow-2xs"
+            />
+            <h1 className="font-display text-lg font-bold tracking-[-0.02em] text-slate-900 leading-tight truncate">
+              Site Drop
+            </h1>
+          </div>
+          {onSignOutCurrent && (
+            <button
+              type="button"
+              onClick={onSignOutCurrent}
+              title="Sign out current account"
+              className="h-9 px-3 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-50 inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Sign Out</span>
+            </button>
+          )}
         </div>
 
         <ErrorBanner
-          message={errorMsg}
+          message={errorMsg || accessDeniedMessage}
           onDismiss={() => setErrorMsg(null)}
+          autoHideMs={errorMsg ? 5_000 : 0}
           variant="red"
         />
 

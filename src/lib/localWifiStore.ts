@@ -15,6 +15,7 @@ const DB_VERSION = 1;
 interface StoredWifiTransfer {
   id: string;
   officeId: string;
+  senderUid?: string;
   senderRole: SenderRole;
   senderName: string;
   senderAvatar?: string;
@@ -63,6 +64,7 @@ function toFileTransfer(rec: StoredWifiTransfer): FileTransfer {
   return {
     id: rec.id,
     officeId: rec.officeId || SHARED_OFFICE_ID,
+    senderUid: rec.senderUid || undefined,
     senderRole: rec.senderRole,
     senderName: rec.senderName,
     senderAvatar: rec.senderAvatar || '',
@@ -88,6 +90,7 @@ function toFileTransfer(rec: StoredWifiTransfer): FileTransfer {
 
 export interface NewLocalWifiTransfer {
   id: string;
+  senderUid?: string;
   senderRole: SenderRole;
   senderName: string;
   senderAvatar?: string;
@@ -112,6 +115,7 @@ export async function saveLocalWifiTransfer(
   const record: StoredWifiTransfer = {
     id: input.id,
     officeId: SHARED_OFFICE_ID,
+    senderUid: input.senderUid || '',
     senderRole: input.senderRole,
     senderName: input.senderName,
     senderAvatar: input.senderAvatar || '',

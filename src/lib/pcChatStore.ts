@@ -24,7 +24,8 @@ import {
   type TransferMode,
   type VoiceNoteAttachment,
 } from '../types';
-import { db, handleFirestoreError, OperationType } from './firebase';
+import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import { getCurrentFirebaseIdToken } from './officeAuth';
 import {
   TransferCanceledError,
   extractNonLoopbackIpv4s,
@@ -39,14 +40,14 @@ import {
 import { isDirectWifiBlockedByNetwork } from './networkMode';
 import { ensureSharedOffice } from './officeStore';
 import {
-  buildStoragePath,
   collectDeletableSupabasePaths,
-  deleteFileFromSupabaseStorage,
   deleteFilesFromSupabaseStorage,
+  deletePrivateStorageObjects,
+  downloadPrivateFileBlob,
   fetchFileBlobFromUrl,
   isValidStorageFileUrl,
   sanitizeStoragePath,
-  uploadFileToSupabaseStorage,
+  uploadPrivateFileToStorage,
 } from './supabaseStorage';
 import {
   generateTransferDocId,
@@ -54,6 +55,7 @@ import {
   sanitizeFileName,
   sanitizeNote,
   sanitizeTransferMode,
+  sanitizeUid,
   validateCloudFileSize,
   validateSelectedFile,
 } from './validation';
@@ -334,6 +336,7 @@ export function pcMessageToTransferAdapter(msg: PcDirectMessage): FileTransfer {
   return {
     id: msg.id,
     officeId: msg.officeId,
+    senderUid: msg.senderUid,
     senderRole: 'Office PC',
     senderName: msg.fromPc,
     fileName: msg.fileName,
@@ -343,6 +346,7 @@ export function pcMessageToTransferAdapter(msg: PcDirectMessage): FileTransfer {
     chunkCount: 0,
     fileUrl: msg.fileUrl,
     storagePath: msg.storagePath,
+    storageAccess: msg.storageAccess,
     savedPath: msg.savedPath,
     savedLocally: hasSavedPath,
     isLanDirect: Boolean(hasSavedPath && msg.transferMode === 'wifi'),
@@ -423,6 +427,7 @@ export function subscribePcDirectMessages(
         list.push({
           id: docSnap.id,
           officeId: String(data.officeId || SHARED_OFFICE_ID),
+          senderUid: sanitizeUid(data.senderUid) || undefined,
           pairKey: String(data.pairKey || buildPcPairKey(data.fromPc, data.toPc)),
           fromPc: data.fromPc,
           toPc: data.toPc,
@@ -432,6 +437,7 @@ export function subscribePcDirectMessages(
           fileSize: typeof data.fileSize === 'number' ? data.fileSize : 1,
           fileUrl: isValidStorageFileUrl(data.fileUrl) ? data.fileUrl : undefined,
           storagePath: sanitizeStoragePath(data.storagePath),
+          storageAccess: data.storageAccess === 'private' ? 'private' : undefined,
           note: String(data.note || ''),
           transferMode: sanitizeTransferMode(data.transferMode),
           voiceNoteData:
@@ -446,6 +452,7 @@ export function subscribePcDirectMessages(
             typeof data.voiceNoteDurationSec === 'number'
               ? data.voiceNoteDurationSec
               : undefined,
+          forwarded: data.forwarded === true ? true : undefined,
           createdAt: data.createdAt ?? null,
           updatedAt: data.updatedAt ?? null,
         });
@@ -497,9 +504,11 @@ export interface SendPcFileResult {
 }
 
 export async function sendPcDirectTextMessage(input: {
+  messageId?: string;
   fromPc: OfficePcName;
   toPc: OfficePcName;
   note: string;
+  forwarded?: boolean;
   officePcs?: readonly OfficePc[];
   discoveredLanPcs?: readonly DesktopLanPcEndpoint[];
 }): Promise<SendPcFileResult> {
@@ -511,9 +520,15 @@ export async function sendPcDirectTextMessage(input: {
     throw new Error('Cannot send a direct message to the same PC.');
   }
 
-  const messageId = generateTransferDocId();
+  const messageId =
+    typeof input.messageId === 'string' && input.messageId.trim().length > 0
+      ? input.messageId.trim()
+      : generateTransferDocId();
   const pairKey = buildPcPairKey(input.fromPc, input.toPc);
   const byteSize = Math.max(1, new TextEncoder().encode(cleanNote).length);
+
+  const senderUid = sanitizeUid(auth.currentUser?.uid);
+  const authToken = (await getCurrentFirebaseIdToken()) || undefined;
 
   // 1. Try Desktop PC-to-PC Fast LAN first (zero cloud write, works completely offline)
   const sendLanMessage =
@@ -531,12 +546,16 @@ export async function sendPcDirectTextMessage(input: {
           toPc: input.toPc,
           note: cleanNote,
           messageId,
+          forwarded: input.forwarded === true ? true : undefined,
+          senderUid: senderUid || undefined,
+          authToken,
         });
         if (res?.ok) {
           const nowTs = Timestamp.now();
           const localLanMessage: PcDirectMessage = {
             id: res.messageId || messageId,
             officeId: SHARED_OFFICE_ID,
+            senderUid: senderUid || undefined,
             pairKey,
             fromPc: input.fromPc,
             toPc: input.toPc,
@@ -546,6 +565,7 @@ export async function sendPcDirectTextMessage(input: {
             fileSize: byteSize,
             note: cleanNote,
             transferMode: 'wifi',
+            forwarded: input.forwarded === true ? true : undefined,
             createdAt: nowTs,
             updatedAt: nowTs,
           };
@@ -559,25 +579,34 @@ export async function sendPcDirectTextMessage(input: {
   }
 
   // 2. Fallback to Firebase Cloud Relay (delivers when peer PC is online or turns back on)
+  if (!senderUid) {
+    throw new Error('Office operator sign-in is required for Cloud PC messaging.');
+  }
   await ensureSharedOffice();
   const path = `offices/${SHARED_OFFICE_ID}/pcMessages/${messageId}`;
   const ref = doc(db, 'offices', SHARED_OFFICE_ID, 'pcMessages', messageId);
 
+  const cloudTextPayload: Record<string, unknown> = {
+    officeId: SHARED_OFFICE_ID,
+    senderUid,
+    pairKey,
+    fromPc: input.fromPc,
+    toPc: input.toPc,
+    fileName: 'PC_Message.txt',
+    fileExt: 'txt',
+    mimeType: 'text/plain',
+    fileSize: byteSize,
+    note: cleanNote,
+    transferMode: 'cloud',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (input.forwarded === true) {
+    cloudTextPayload.forwarded = true;
+  }
+
   try {
-    await setDoc(ref, {
-      officeId: SHARED_OFFICE_ID,
-      pairKey,
-      fromPc: input.fromPc,
-      toPc: input.toPc,
-      fileName: 'PC_Message.txt',
-      fileExt: 'txt',
-      mimeType: 'text/plain',
-      fileSize: byteSize,
-      note: cleanNote,
-      transferMode: 'cloud',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    await setDoc(ref, cloudTextPayload);
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -586,10 +615,12 @@ export async function sendPcDirectTextMessage(input: {
 }
 
 export async function sendPcDirectVoiceMessage(input: {
+  messageId?: string;
   fromPc: OfficePcName;
   toPc: OfficePcName;
   voiceNote: VoiceNoteAttachment;
   note?: string;
+  forwarded?: boolean;
   officePcs?: readonly OfficePc[];
   discoveredLanPcs?: readonly DesktopLanPcEndpoint[];
 }): Promise<SendPcFileResult> {
@@ -602,7 +633,10 @@ export async function sendPcDirectVoiceMessage(input: {
     throw new Error('Voice note is too long. Please record a shorter message.');
   }
 
-  const messageId = generateTransferDocId();
+  const messageId =
+    typeof input.messageId === 'string' && input.messageId.trim().length > 0
+      ? input.messageId.trim()
+      : generateTransferDocId();
   const pairKey = buildPcPairKey(input.fromPc, input.toPc);
   const ext = getAudioExtForMime(input.voiceNote.mimeType);
   const stamp = new Date().toTimeString().slice(0, 8).replace(/:/g, '');
@@ -611,6 +645,9 @@ export async function sendPcDirectVoiceMessage(input: {
   const durationSec = Math.max(1, Math.min(35, Math.round(input.voiceNote.durationSec)));
   const cleanNote = sanitizeNote(input.note || '');
   const approxBytes = Math.max(1, Math.round((voiceData.length * 3) / 4));
+
+  const senderUid = sanitizeUid(auth.currentUser?.uid);
+  const authToken = (await getCurrentFirebaseIdToken()) || undefined;
 
   // 1. Try Desktop PC-to-PC Fast LAN first (zero cloud write, works completely offline)
   const sendLanMessage =
@@ -628,6 +665,9 @@ export async function sendPcDirectVoiceMessage(input: {
           toPc: input.toPc,
           note: cleanNote,
           messageId,
+          forwarded: input.forwarded === true ? true : undefined,
+          senderUid: senderUid || undefined,
+          authToken,
           voiceNoteData: voiceData,
           voiceNoteMimeType: cleanMime || 'audio/webm',
           voiceNoteDurationSec: durationSec,
@@ -637,6 +677,7 @@ export async function sendPcDirectVoiceMessage(input: {
           const localLanMessage: PcDirectMessage = {
             id: res.messageId || messageId,
             officeId: SHARED_OFFICE_ID,
+            senderUid: senderUid || undefined,
             pairKey,
             fromPc: input.fromPc,
             toPc: input.toPc,
@@ -649,6 +690,7 @@ export async function sendPcDirectVoiceMessage(input: {
             voiceNoteData: voiceData,
             voiceNoteMimeType: cleanMime || 'audio/webm',
             voiceNoteDurationSec: durationSec,
+            forwarded: input.forwarded === true ? true : undefined,
             createdAt: nowTs,
             updatedAt: nowTs,
           };
@@ -662,28 +704,37 @@ export async function sendPcDirectVoiceMessage(input: {
   }
 
   // 2. Fallback to Firebase Cloud Relay
+  if (!senderUid) {
+    throw new Error('Office operator sign-in is required for Cloud PC messaging.');
+  }
   await ensureSharedOffice();
   const path = `offices/${SHARED_OFFICE_ID}/pcMessages/${messageId}`;
   const ref = doc(db, 'offices', SHARED_OFFICE_ID, 'pcMessages', messageId);
 
+  const cloudVoicePayload: Record<string, unknown> = {
+    officeId: SHARED_OFFICE_ID,
+    senderUid,
+    pairKey,
+    fromPc: input.fromPc,
+    toPc: input.toPc,
+    fileName: cleanFileName,
+    fileExt: ext,
+    mimeType: cleanMime || 'audio/webm',
+    fileSize: approxBytes,
+    note: cleanNote,
+    transferMode: 'cloud',
+    voiceNoteData: voiceData,
+    voiceNoteMimeType: cleanMime || 'audio/webm',
+    voiceNoteDurationSec: durationSec,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (input.forwarded === true) {
+    cloudVoicePayload.forwarded = true;
+  }
+
   try {
-    await setDoc(ref, {
-      officeId: SHARED_OFFICE_ID,
-      pairKey,
-      fromPc: input.fromPc,
-      toPc: input.toPc,
-      fileName: cleanFileName,
-      fileExt: ext,
-      mimeType: cleanMime || 'audio/webm',
-      fileSize: approxBytes,
-      note: cleanNote,
-      transferMode: 'cloud',
-      voiceNoteData: voiceData,
-      voiceNoteMimeType: cleanMime || 'audio/webm',
-      voiceNoteDurationSec: durationSec,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    await setDoc(ref, cloudVoicePayload);
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -692,10 +743,15 @@ export async function sendPcDirectVoiceMessage(input: {
 }
 
 export async function sendPcDirectFileMessage(input: {
+  messageId?: string;
   fromPc: OfficePcName;
   toPc: OfficePcName;
   file: File;
   note?: string;
+  forwarded?: boolean;
+  filePathOverride?: string;
+  preCopiedStorage?: { storagePath: string; storageAccess: 'private' };
+  fileSizeOverride?: number;
   onlinePeers?: OnlineOfficePeer[];
   mySessionId?: string;
   officePcs?: readonly OfficePc[];
@@ -711,12 +767,19 @@ export async function sendPcDirectFileMessage(input: {
   }
 
   const allowLargeLan = isDesktopPcLanAvailable();
-  const validationError = validateSelectedFile(input.file, {
-    allowAnyDesktopFile: true,
-    allowLargeLan,
-  });
-  if (validationError) {
-    throw new Error(validationError);
+  const effectiveFileSize =
+    typeof input.fileSizeOverride === 'number' && input.fileSizeOverride > 0
+      ? Math.round(input.fileSizeOverride)
+      : input.file.size;
+
+  if (!input.preCopiedStorage && !input.filePathOverride) {
+    const validationError = validateSelectedFile(input.file, {
+      allowAnyDesktopFile: true,
+      allowLargeLan,
+    });
+    if (validationError) {
+      throw new Error(validationError);
+    }
   }
 
   const {
@@ -726,12 +789,18 @@ export async function sendPcDirectFileMessage(input: {
   } = resolveSchemaSafeFileMeta(input.file);
   const cleanNote = sanitizeNote(input.note || '');
   const pairKey = buildPcPairKey(input.fromPc, input.toPc);
-  const messageId = generateTransferDocId();
+  const messageId =
+    typeof input.messageId === 'string' && input.messageId.trim().length > 0
+      ? input.messageId.trim()
+      : generateTransferDocId();
+
+  const senderUid = sanitizeUid(auth.currentUser?.uid);
+  const authToken = (await getCurrentFirebaseIdToken()) || undefined;
 
   // 1. Priority 1: Desktop PC-to-PC Fast LAN (unlimited file size, zero compression, zero-RAM disk streaming)
   const sendLanFile =
     typeof window !== 'undefined' ? window.siteDropDesktop?.sendPcLanFile : undefined;
-  if (typeof sendLanFile === 'function') {
+  if (typeof sendLanFile === 'function' && (!input.preCopiedStorage || input.filePathOverride)) {
     const endpoint = await resolveDesktopPeerLanEndpoint(input.toPc, input.officePcs ?? [], {
       discoveredOverride: input.discoveredLanPcs,
     });
@@ -754,11 +823,13 @@ export async function sendPcDirectFileMessage(input: {
           });
         }
 
-        let filePath = '';
-        try {
-          filePath = window.siteDropDesktop?.getFilePath?.(input.file) || '';
-        } catch {
-          filePath = '';
+        let filePath = (input.filePathOverride || '').trim();
+        if (!filePath) {
+          try {
+            filePath = window.siteDropDesktop?.getFilePath?.(input.file) || '';
+          } catch {
+            filePath = '';
+          }
         }
 
         // Zero-RAM disk streaming when filePath is available; only read bytes if filePath is empty
@@ -773,6 +844,9 @@ export async function sendPcDirectFileMessage(input: {
           mimeType: cleanMimeType,
           note: cleanNote,
           messageId,
+          forwarded: input.forwarded === true ? true : undefined,
+          senderUid: senderUid || undefined,
+          authToken,
           ...(filePath ? { filePath } : { bytes }),
         });
 
@@ -783,16 +857,21 @@ export async function sendPcDirectFileMessage(input: {
           const localLanMessage: PcDirectMessage = {
             id: finalId,
             officeId: SHARED_OFFICE_ID,
+            senderUid: senderUid || undefined,
             pairKey,
             fromPc: input.fromPc,
             toPc: input.toPc,
             fileName: cleanFileName,
             fileExt: cleanFileExt,
             mimeType: cleanMimeType,
-            fileSize: typeof res.fileSize === 'number' && res.fileSize > 0 ? res.fileSize : input.file.size,
+            fileSize:
+              typeof res.fileSize === 'number' && res.fileSize > 0
+                ? res.fileSize
+                : effectiveFileSize,
             savedPath: filePath || undefined,
             note: cleanNote,
             transferMode: 'wifi',
+            forwarded: input.forwarded === true ? true : undefined,
             createdAt: nowTs,
             updatedAt: nowTs,
           };
@@ -809,6 +888,13 @@ export async function sendPcDirectFileMessage(input: {
     }
   }
 
+  // If caller passed a disk path placeholder without file bytes and Fast LAN was unreachable, fail cleanly
+  if (input.filePathOverride && input.file.size === 0 && !input.preCopiedStorage) {
+    throw new Error(
+      `Could not reach ${input.toPc} on Fast LAN to stream this large local file. Ensure both PCs are on the same Office Wi-Fi.`
+    );
+  }
+
   // 2. Priority 2: Direct Wi-Fi WebRTC P2P when target PC is online (cap 250 MB)
   const matchingPeers = filterExactPcPeers(
     input.onlinePeers || [],
@@ -817,8 +903,10 @@ export async function sendPcDirectFileMessage(input: {
   );
 
   if (
+    !input.preCopiedStorage &&
     matchingPeers.length > 0 &&
     !isDirectWifiBlockedByNetwork() &&
+    input.file.size > 0 &&
     input.file.size <= BLUEPRINT_LIMITS.WIFI_FILE_SIZE_MAX_BYTES
   ) {
     await ensureSharedOffice();
@@ -832,6 +920,7 @@ export async function sendPcDirectFileMessage(input: {
         channelKind: 'pc',
         fromPc: input.fromPc,
         pairKey,
+        senderUid: senderUid || undefined,
         senderRole: 'Office PC',
         senderName: input.fromPc,
         targetPc: input.toPc,
@@ -848,6 +937,7 @@ export async function sendPcDirectFileMessage(input: {
       if (deliveredViaWifi) {
         const localCopy = await saveLocalPcWifiMessage({
           id: messageId,
+          senderUid: senderUid || undefined,
           pairKey,
           fromPc: input.fromPc,
           toPc: input.toPc,
@@ -859,7 +949,11 @@ export async function sendPcDirectFileMessage(input: {
           blob: input.file,
         });
         input.onProgress?.(100, 'wifi');
-        return { messageId, mode: 'wifi', localWifiMessage: localCopy };
+        return {
+          messageId,
+          mode: 'wifi',
+          localWifiMessage: input.forwarded ? { ...localCopy, forwarded: true } : localCopy,
+        };
       }
     } finally {
       tempPool.destroy();
@@ -870,10 +964,20 @@ export async function sendPcDirectFileMessage(input: {
     throw new TransferCanceledError();
   }
 
-  // 3. Priority 3: Cloud Relay — Direct binary upload to Supabase Storage (up to 50 MB, ZERO compression)
-  const cloudSizeError = validateCloudFileSize(input.file);
-  if (cloudSizeError) {
-    throw new Error(cloudSizeError);
+  // 3. Priority 3: Cloud Relay — Authenticated private binary upload or zero-RAM server copy (up to 50 MB)
+  if (!senderUid) {
+    throw new Error('Office operator sign-in is required for Cloud PC file transfers.');
+  }
+  if (!input.preCopiedStorage) {
+    const cloudSizeError = validateCloudFileSize(input.file);
+    if (cloudSizeError) {
+      throw new Error(cloudSizeError);
+    }
+  } else if (
+    effectiveFileSize < 1 ||
+    effectiveFileSize > BLUEPRINT_LIMITS.CLOUD_FILE_SIZE_MAX_BYTES
+  ) {
+    throw new Error('Files over 50 MB require Office Wi-Fi with the PC app open.');
   }
 
   await ensureSharedOffice();
@@ -882,44 +986,62 @@ export async function sendPcDirectFileMessage(input: {
   }
   input.onProgress?.(2, 'cloud');
 
-  const targetStoragePath = buildStoragePath('pc-messages', messageId, cleanFileName);
-  const uploaded = await uploadFileToSupabaseStorage(
-    input.file,
-    targetStoragePath,
-    cleanMimeType,
-    (pct) => {
-      input.onProgress?.(Math.min(96, Math.max(2, Math.round(pct * 0.96))), 'cloud');
-    },
-    input.signal
-  );
-  if (input.signal?.aborted) {
-    void deleteFileFromSupabaseStorage(uploaded.storagePath);
-    throw new TransferCanceledError();
+  let storagePath = '';
+  if (input.preCopiedStorage?.storagePath) {
+    storagePath = input.preCopiedStorage.storagePath;
+    input.onProgress?.(92, 'cloud');
+  } else {
+    const uploaded = await uploadPrivateFileToStorage({
+      file: input.file,
+      kind: 'pc-message',
+      resourceId: messageId,
+      fileName: cleanFileName,
+      mimeType: cleanMimeType,
+      onProgress: (pct) => {
+        input.onProgress?.(Math.min(96, Math.max(2, Math.round(pct * 0.96))), 'cloud');
+      },
+      signal: input.signal,
+    });
+    if (input.signal?.aborted) {
+      void deletePrivateStorageObjects([
+        { kind: 'pc-message', resourceId: messageId, storagePath: uploaded.storagePath },
+      ]);
+      throw new TransferCanceledError();
+    }
+    storagePath = uploaded.storagePath;
   }
 
   const path = `offices/${SHARED_OFFICE_ID}/pcMessages/${messageId}`;
   const ref = doc(db, 'offices', SHARED_OFFICE_ID, 'pcMessages', messageId);
 
+  const cloudFilePayload: Record<string, unknown> = {
+    officeId: SHARED_OFFICE_ID,
+    senderUid,
+    pairKey,
+    fromPc: input.fromPc,
+    toPc: input.toPc,
+    fileName: cleanFileName,
+    fileExt: cleanFileExt,
+    mimeType: cleanMimeType,
+    fileSize: Math.max(1, effectiveFileSize),
+    storagePath,
+    storageAccess: 'private',
+    note: cleanNote,
+    transferMode: 'cloud',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (input.forwarded === true) {
+    cloudFilePayload.forwarded = true;
+  }
+
   try {
-    await setDoc(ref, {
-      officeId: SHARED_OFFICE_ID,
-      pairKey,
-      fromPc: input.fromPc,
-      toPc: input.toPc,
-      fileName: cleanFileName,
-      fileExt: cleanFileExt,
-      mimeType: cleanMimeType,
-      fileSize: input.file.size,
-      fileUrl: uploaded.fileUrl,
-      storagePath: uploaded.storagePath,
-      note: cleanNote,
-      transferMode: 'cloud',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    await setDoc(ref, cloudFilePayload);
   } catch (error) {
-    if (uploaded.storagePath) {
-      void deleteFileFromSupabaseStorage(uploaded.storagePath);
+    if (storagePath) {
+      void deletePrivateStorageObjects([
+        { kind: 'pc-message', resourceId: messageId, storagePath },
+      ]);
     }
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -938,6 +1060,15 @@ export async function downloadPcMessageBlob(msg: PcDirectMessage): Promise<Blob>
       return fetchFileBlobFromUrl(msg.fileUrl, msg.mimeType);
     }
     throw new Error('This Direct Wi-Fi file is no longer in local browser storage.');
+  }
+
+  if (msg.storagePath && (msg.storageAccess === 'private' || !msg.fileUrl)) {
+    return downloadPrivateFileBlob({
+      kind: 'pc-message',
+      resourceId: msg.id,
+      storagePath: msg.storagePath,
+      fallbackMimeType: msg.mimeType,
+    });
   }
 
   if (msg.fileUrl && isValidStorageFileUrl(msg.fileUrl)) {
@@ -1003,6 +1134,7 @@ export async function permanentlyDeletePcMessages(
           fileSize: typeof data.fileSize === 'number' ? data.fileSize : 1,
           fileUrl: isValidStorageFileUrl(data.fileUrl) ? data.fileUrl : undefined,
           storagePath: sanitizeStoragePath(data.storagePath),
+          storageAccess: data.storageAccess === 'private' ? 'private' : undefined,
           note: String(data.note || ''),
           transferMode: sanitizeTransferMode(data.transferMode),
           createdAt: data.createdAt ?? null,
@@ -1017,7 +1149,16 @@ export async function permanentlyDeletePcMessages(
   const allMessages = Array.from(byId.values());
   if (allMessages.length === 0) return;
 
-  const supabasePaths = collectDeletableSupabasePaths(allMessages);
+  const privateEntries: Array<{ kind: 'pc-message'; resourceId: string; storagePath: string }> = [];
+  const legacyItems: PcDirectMessage[] = [];
+  for (const msg of allMessages) {
+    if (msg.storagePath && (msg.storageAccess === 'private' || !msg.fileUrl)) {
+      privateEntries.push({ kind: 'pc-message', resourceId: msg.id, storagePath: msg.storagePath });
+    } else if (msg.storagePath || msg.fileUrl) {
+      legacyItems.push(msg);
+    }
+  }
+  const legacySupabasePaths = collectDeletableSupabasePaths(legacyItems);
   const wifiDeletes: Promise<void>[] = [];
   const refsToDelete: DocumentReference[] = [];
 
@@ -1031,9 +1172,12 @@ export async function permanentlyDeletePcMessages(
     }
   }
 
-  const storagePromise =
-    supabasePaths.length > 0
-      ? deleteFilesFromSupabaseStorage(supabasePaths)
+  if (privateEntries.length > 0) {
+    await deletePrivateStorageObjects(privateEntries);
+  }
+  const legacyStoragePromise =
+    legacySupabasePaths.length > 0
+      ? deleteFilesFromSupabaseStorage(legacySupabasePaths)
       : Promise.resolve();
   const wifiPromise =
     wifiDeletes.length > 0 ? Promise.allSettled(wifiDeletes) : Promise.resolve();
@@ -1064,7 +1208,7 @@ export async function permanentlyDeletePcMessages(
       }
     }
   } finally {
-    await Promise.allSettled([storagePromise, wifiPromise]);
+    await Promise.allSettled([legacyStoragePromise, wifiPromise]);
   }
 }
 
@@ -1077,6 +1221,12 @@ export async function relayDeleteDeliveredPcMessage(msg: PcDirectMessage): Promi
   if (!msg?.id || !SAFE_PC_MSG_DOC_ID_RE.test(msg.id)) return;
   if (msg.transferMode !== 'cloud') return;
 
+  if (msg.storagePath && (msg.storageAccess === 'private' || !msg.fileUrl)) {
+    await deletePrivateStorageObjects([
+      { kind: 'pc-message', resourceId: msg.id, storagePath: msg.storagePath },
+    ]);
+  }
+
   const ref = doc(db, 'offices', SHARED_OFFICE_ID, 'pcMessages', msg.id);
   try {
     await deleteDoc(ref);
@@ -1084,8 +1234,9 @@ export async function relayDeleteDeliveredPcMessage(msg: PcDirectMessage): Promi
     handleFirestoreError(error, OperationType.DELETE, ref.path);
   }
 
-  const supabasePaths = collectDeletableSupabasePaths([msg]);
-  if (supabasePaths.length > 0) {
-    await deleteFilesFromSupabaseStorage(supabasePaths);
+  const legacyPaths =
+    msg.storageAccess === 'private' ? [] : collectDeletableSupabasePaths([msg]);
+  if (legacyPaths.length > 0) {
+    await deleteFilesFromSupabaseStorage(legacyPaths);
   }
 }

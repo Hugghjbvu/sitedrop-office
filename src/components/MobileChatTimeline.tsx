@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useCallback, useEffect, useRef, type MouseEvent, type PointerEvent } from 'react';
 import {
   Check,
   CheckCheck,
@@ -7,6 +7,7 @@ import {
   FolderDown,
   Loader2,
   Mail,
+  MoreVertical,
   Printer,
   Trash2,
   Wifi,
@@ -20,8 +21,16 @@ import {
   isTextOnlyTransfer,
   isVoiceOnlyTransfer,
 } from '../lib/validation';
-import type { OfficeReturn, TargetPc, TaskTag, TransferMode } from '../types';
+import type {
+  OfficeReturn,
+  StorageAccessMode,
+  TargetPc,
+  TaskTag,
+  TransferMode,
+} from '../types';
 import { FileTypeIcon } from './FileTypeIcon';
+import { ForwardedBadge } from './ForwardedBadge';
+import type { MessageContextMenuAnchor } from './MessageContextMenu';
 import { TransferImageThumb } from './TransferImageThumb';
 import { UserAvatar } from './UserAvatar';
 import { VoiceNotePlayer } from './VoiceNotePlayer';
@@ -33,6 +42,7 @@ export type TimelineEntry =
       createdAtMs: number;
       fileName: string;
       fileExt: string;
+      mimeType?: string;
       fileSize: number;
       note: string;
       taskTag: TaskTag;
@@ -45,6 +55,9 @@ export type TimelineEntry =
       isSending?: boolean;
       sendingPercent?: number;
       fileUrl?: string;
+      storagePath?: string;
+      storageAccess?: StorageAccessMode;
+      forwarded?: boolean;
       imageThumbDataUrl?: string;
       voiceNoteData?: string;
       voiceNoteMimeType?: string;
@@ -68,22 +81,116 @@ interface MobileChatTimelineProps {
   targetPc: TargetPc;
   deletingIds: ReadonlySet<string>;
   downloadingReturnId: string | null;
+  selectionMode?: boolean;
+  selectedIds?: ReadonlySet<string>;
+  onToggleSelect?: (entry: TimelineEntry) => void;
+  onOpenMessageMenu?: (entry: TimelineEntry, anchor: MessageContextMenuAnchor) => void;
   onDeleteEntry: (entry: TimelineEntry) => void;
   onDownloadReturn: (ret: OfficeReturn) => void;
   onPreviewReturn: (ret: OfficeReturn) => void;
   onOpenImageViewer: (name: string, url: string) => void;
 }
 
+const LONG_PRESS_MS = 420;
+const LONG_PRESS_MOVE_TOLERANCE_PX = 10;
+
 export const MobileChatTimeline = memo(function MobileChatTimeline({
   timeline,
   targetPc,
   deletingIds,
   downloadingReturnId,
+  selectionMode = false,
+  selectedIds,
+  onToggleSelect,
+  onOpenMessageMenu,
   onDeleteEntry,
   onDownloadReturn,
   onPreviewReturn,
   onOpenImageViewer,
 }: MobileChatTimelineProps) {
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const longPressTriggeredRef = useRef(false);
+
+  const clearLongPress = useCallback(() => {
+    if (longPressTimerRef.current !== null) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressOriginRef.current = null;
+  }, []);
+
+  useEffect(() => clearLongPress, [clearLongPress]);
+
+  const startLongPress = useCallback(
+    (entry: TimelineEntry, e: PointerEvent<HTMLDivElement>) => {
+      if (!onOpenMessageMenu) return;
+      if (entry.kind === 'outgoing' && entry.isSending) return;
+      // Ignore right-clicks (handled by onContextMenu) and interactive buttons inside the bubble
+      if (e.button === 2) return;
+      const targetEl = e.target as HTMLElement | null;
+      if (targetEl?.closest('button, a, audio, input')) return;
+
+      clearLongPress();
+      longPressTriggeredRef.current = false;
+      const clientX = e.clientX;
+      const clientY = e.clientY;
+      longPressOriginRef.current = { x: clientX, y: clientY };
+
+      longPressTimerRef.current = setTimeout(() => {
+        longPressTimerRef.current = null;
+        longPressTriggeredRef.current = true;
+        if (selectionMode) {
+          onToggleSelect?.(entry);
+        } else {
+          onOpenMessageMenu(entry, { x: clientX, y: clientY });
+        }
+      }, LONG_PRESS_MS);
+    },
+    [clearLongPress, onOpenMessageMenu, onToggleSelect, selectionMode]
+  );
+
+  const handlePointerMove = useCallback(
+    (e: PointerEvent<HTMLDivElement>) => {
+      const origin = longPressOriginRef.current;
+      if (!origin) return;
+      const dx = Math.abs(e.clientX - origin.x);
+      const dy = Math.abs(e.clientY - origin.y);
+      if (dx > LONG_PRESS_MOVE_TOLERANCE_PX || dy > LONG_PRESS_MOVE_TOLERANCE_PX) {
+        clearLongPress();
+      }
+    },
+    [clearLongPress]
+  );
+
+  const handleContextMenu = useCallback(
+    (entry: TimelineEntry, e: MouseEvent<HTMLDivElement>) => {
+      if (!onOpenMessageMenu) return;
+      if (entry.kind === 'outgoing' && entry.isSending) return;
+      e.preventDefault();
+      clearLongPress();
+      onOpenMessageMenu(entry, { x: e.clientX, y: e.clientY });
+    },
+    [clearLongPress, onOpenMessageMenu]
+  );
+
+  const handleRowClick = useCallback(
+    (entry: TimelineEntry, e: MouseEvent<HTMLDivElement>) => {
+      if (longPressTriggeredRef.current) {
+        longPressTriggeredRef.current = false;
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      if (!selectionMode) return;
+      if (entry.kind === 'outgoing' && entry.isSending) return;
+      e.preventDefault();
+      e.stopPropagation();
+      onToggleSelect?.(entry);
+    },
+    [onToggleSelect, selectionMode]
+  );
+
   if (timeline.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center text-center select-none">
@@ -100,11 +207,13 @@ export const MobileChatTimeline = memo(function MobileChatTimeline({
       {timeline.map((entry) => {
         const time = formatRelativeTime(new Date(entry.createdAtMs));
         const isDeletingEntry = deletingIds.has(entry.id);
+        const isSelected = Boolean(selectedIds?.has(entry.id));
 
         if (entry.kind === 'incoming') {
           const ret = entry.item;
           const isText = isTextOnlyTransfer(ret);
-          const isVoice = isVoiceOnlyTransfer(ret) && Boolean(ret.fileUrl);
+          const isVoice =
+            isVoiceOnlyTransfer(ret) && Boolean(ret.voiceNoteData || ret.fileUrl);
           const isImg =
             !isVoice &&
             getFileCategory(ret.fileExt, ret.mimeType) === 'Image' &&
@@ -115,35 +224,77 @@ export const MobileChatTimeline = memo(function MobileChatTimeline({
           return (
             <div
               key={entry.id}
-              className={`group flex items-end gap-2 max-w-[88%] md:max-w-[460px] ${
+              onPointerDown={(e) => startLongPress(entry, e)}
+              onPointerMove={handlePointerMove}
+              onPointerUp={clearLongPress}
+              onPointerCancel={clearLongPress}
+              onContextMenu={(e) => handleContextMenu(entry, e)}
+              onClick={(e) => handleRowClick(entry, e)}
+              className={`group flex items-end gap-2 max-w-[92%] md:max-w-[490px] rounded-2xl transition-colors ${
+                selectionMode ? 'cursor-pointer px-1.5 py-1 -mx-1.5' : ''
+              } ${isSelected ? 'bg-orange-100/75 ring-1 ring-orange-300' : ''} ${
                 isDeletingEntry ? 'animate-msg-out' : 'animate-msg-in'
               }`}
             >
+              {selectionMode && (
+                <div
+                  aria-hidden="true"
+                  className={`w-5 h-5 mb-2 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
+                    isSelected
+                      ? 'bg-orange-600 border-orange-600 text-white'
+                      : 'bg-white border-slate-300'
+                  }`}
+                >
+                  {isSelected && <Check className="w-3.5 h-3.5 stroke-[2.75]" />}
+                </div>
+              )}
               <UserAvatar name={ret.fromPc} role="Office" size="xs" />
               <div className="bg-white border border-slate-200/90 text-slate-900 rounded-2xl rounded-bl-sm px-3 py-2.5 shadow-2xs space-y-2 min-w-0">
                 <div className="flex items-center justify-between gap-3 text-[11px]">
                   <span className="font-semibold text-orange-700">
                     {ret.fromPc ? `${ret.fromPc} · Office` : 'Office PC'}
                   </span>
-                  <div className="inline-flex items-center gap-1.5 shrink-0">
+                  <div className="inline-flex items-center gap-1 shrink-0">
                     <span className="text-slate-400 font-mono tabular-nums">{time.clock}</span>
-                    <button
-                      type="button"
-                      onClick={() => onDeleteEntry(entry)}
-                      aria-label="Delete message"
-                      title="Delete message"
-                      className="w-6 h-6 -mr-1 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50 flex items-center justify-center opacity-70 md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100 transition-all duration-150 active:scale-[0.97] cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    {!selectionMode && onOpenMessageMenu && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          onOpenMessageMenu(entry, { x: rect.left, y: rect.bottom + 4 });
+                        }}
+                        aria-label="Message options"
+                        title="Message options"
+                        className="w-6 h-6 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 flex items-center justify-center opacity-70 md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100 transition-all duration-150 cursor-pointer"
+                      >
+                        <MoreVertical className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    {!selectionMode && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteEntry(entry)}
+                        aria-label="Delete message"
+                        title="Delete message"
+                        className="w-6 h-6 -mr-1 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50 flex items-center justify-center opacity-70 md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100 transition-all duration-150 active:scale-[0.97] cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
 
-                {isVoice && ret.fileUrl ? (
+                {ret.forwarded && <ForwardedBadge variant="light" />}
+
+                {isVoice && (ret.voiceNoteData || ret.fileUrl) ? (
                   <VoiceNotePlayer
-                    audioUrl={ret.fileUrl}
-                    mimeType={ret.mimeType}
-                    durationSec={parseVoiceDurationFromFileName(ret.fileName)}
+                    base64Data={ret.voiceNoteData}
+                    audioUrl={ret.voiceNoteData ? undefined : ret.fileUrl}
+                    mimeType={ret.voiceNoteMimeType || ret.mimeType}
+                    durationSec={
+                      ret.voiceNoteDurationSec || parseVoiceDurationFromFileName(ret.fileName)
+                    }
                     variant="incoming"
                   />
                 ) : isText ? (
@@ -155,7 +306,9 @@ export const MobileChatTimeline = memo(function MobileChatTimeline({
                     {isImg ? (
                       <TransferImageThumb
                         officeReturn={ret}
-                        onClick={() => onPreviewReturn(ret)}
+                        onClick={() => {
+                          if (!selectionMode) onPreviewReturn(ret);
+                        }}
                       />
                     ) : null}
 
@@ -177,31 +330,33 @@ export const MobileChatTimeline = memo(function MobileChatTimeline({
                       </p>
                     )}
 
-                    <div className="flex items-center gap-1.5 pt-0.5">
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => onDownloadReturn(ret)}
-                        className="min-h-[36px] flex-1 px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer disabled:opacity-50"
-                      >
-                        {isBusy ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Download className="w-3.5 h-3.5" />
-                        )}
-                        <span>Download</span>
-                      </button>
-                      {(isPdf || isImg) && isPreviewableInBrowser(ret.fileExt) && (
+                    {!selectionMode && (
+                      <div className="flex items-center gap-1.5 pt-0.5">
                         <button
                           type="button"
                           disabled={isBusy}
-                          onClick={() => onPreviewReturn(ret)}
-                          className="min-h-[36px] px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-lg transition-all duration-150 active:scale-[0.97] cursor-pointer disabled:opacity-50"
+                          onClick={() => onDownloadReturn(ret)}
+                          className="min-h-[36px] flex-1 px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer disabled:opacity-50"
                         >
-                          View
+                          {isBusy ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Download className="w-3.5 h-3.5" />
+                          )}
+                          <span>Download</span>
                         </button>
-                      )}
-                    </div>
+                        {(isPdf || isImg) && isPreviewableInBrowser(ret.fileExt) && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => onPreviewReturn(ret)}
+                            className="min-h-[36px] px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-lg transition-all duration-150 active:scale-[0.97] cursor-pointer disabled:opacity-50"
+                          >
+                            View
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </>
                 )}
               </div>
@@ -217,7 +372,29 @@ export const MobileChatTimeline = memo(function MobileChatTimeline({
             key={entry.id}
             className={`space-y-1.5 ${isDeletingEntry ? 'animate-msg-out' : 'animate-msg-in'}`}
           >
-            <div className="group flex justify-end">
+            <div
+              onPointerDown={(e) => startLongPress(entry, e)}
+              onPointerMove={handlePointerMove}
+              onPointerUp={clearLongPress}
+              onPointerCancel={clearLongPress}
+              onContextMenu={(e) => handleContextMenu(entry, e)}
+              onClick={(e) => handleRowClick(entry, e)}
+              className={`group flex items-end justify-end gap-2 rounded-2xl transition-colors ${
+                selectionMode && !entry.isSending ? 'cursor-pointer px-1.5 py-1 -mx-1.5' : ''
+              } ${isSelected ? 'bg-orange-100/75 ring-1 ring-orange-300' : ''}`}
+            >
+              {selectionMode && !entry.isSending && (
+                <div
+                  aria-hidden="true"
+                  className={`w-5 h-5 mb-2 mr-auto rounded-md border flex items-center justify-center shrink-0 transition-colors ${
+                    isSelected
+                      ? 'bg-orange-600 border-orange-600 text-white'
+                      : 'bg-white border-slate-300'
+                  }`}
+                >
+                  {isSelected && <Check className="w-3.5 h-3.5 stroke-[2.75]" />}
+                </div>
+              )}
               <div
                 className={`max-w-[85%] md:max-w-[460px] rounded-2xl rounded-br-sm px-3 py-2.5 shadow-2xs space-y-2 ${
                   isUrgentMsg
@@ -225,13 +402,15 @@ export const MobileChatTimeline = memo(function MobileChatTimeline({
                     : 'bg-slate-900 text-white'
                 }`}
               >
+                {entry.forwarded && <ForwardedBadge variant="dark" />}
+
                 {entry.imageThumbDataUrl && (
                   <div className="relative">
                     <button
                       type="button"
                       disabled={entry.isSending}
                       onClick={() => {
-                        if (entry.isSending) return;
+                        if (entry.isSending || selectionMode) return;
                         onOpenImageViewer(entry.fileName, entry.imageThumbDataUrl!);
                       }}
                       className={`block w-full overflow-hidden rounded-xl bg-slate-800 ${
@@ -262,14 +441,15 @@ export const MobileChatTimeline = memo(function MobileChatTimeline({
 
                 {!entry.isTextOnly && !entry.isVoiceOnly && !entry.imageThumbDataUrl && (
                   <div className="flex items-center gap-2.5 bg-white/10 rounded-xl p-2">
-                    <FileTypeIcon ext={entry.fileExt} size="sm" />
+                    <FileTypeIcon ext={entry.fileExt} mimeType={entry.mimeType} size="sm" />
                     <div className="min-w-0 flex-1">
                       <p className="text-xs font-semibold text-white truncate">
                         {entry.fileName}
                       </p>
                       {entry.fileSize > 0 && (
                         <p className="text-[11px] text-slate-300 font-mono tabular-nums">
-                          {getFileCategory(entry.fileExt)} · {formatFileSize(entry.fileSize)}
+                          {getFileCategory(entry.fileExt, entry.mimeType)} ·{' '}
+                          {formatFileSize(entry.fileSize)}
                         </p>
                       )}
                     </div>
@@ -326,7 +506,7 @@ export const MobileChatTimeline = memo(function MobileChatTimeline({
                     </span>
                   </div>
 
-                  <div className="inline-flex items-center gap-1.5 shrink-0 font-mono tabular-nums">
+                  <div className="inline-flex items-center gap-1 shrink-0 font-mono tabular-nums">
                     {entry.isSending ? (
                       <span className="inline-flex items-center gap-1 text-orange-300 font-sans font-medium">
                         <Loader2 className="w-3 h-3 animate-spin shrink-0" />
@@ -346,15 +526,32 @@ export const MobileChatTimeline = memo(function MobileChatTimeline({
                             className="w-3.5 h-3.5 text-slate-400 shrink-0"
                           />
                         )}
-                        <button
-                          type="button"
-                          onClick={() => onDeleteEntry(entry)}
-                          aria-label="Delete message"
-                          title="Delete message"
-                          className="w-6 h-6 -mr-1 rounded-md text-slate-400 hover:text-red-400 hover:bg-white/10 flex items-center justify-center opacity-75 md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100 transition-all duration-150 active:scale-[0.97] cursor-pointer"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
+                        {!selectionMode && onOpenMessageMenu && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              onOpenMessageMenu(entry, { x: rect.left, y: rect.bottom + 4 });
+                            }}
+                            aria-label="Message options"
+                            title="Message options"
+                            className="w-6 h-6 rounded-md text-slate-400 hover:text-white hover:bg-white/10 flex items-center justify-center opacity-75 md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100 transition-all duration-150 cursor-pointer"
+                          >
+                            <MoreVertical className="w-3 h-3" />
+                          </button>
+                        )}
+                        {!selectionMode && (
+                          <button
+                            type="button"
+                            onClick={() => onDeleteEntry(entry)}
+                            aria-label="Delete message"
+                            title="Delete message"
+                            className="w-6 h-6 -mr-1 rounded-md text-slate-400 hover:text-red-400 hover:bg-white/10 flex items-center justify-center opacity-75 md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100 transition-all duration-150 active:scale-[0.97] cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        )}
                       </>
                     )}
                   </div>

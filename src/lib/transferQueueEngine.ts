@@ -13,7 +13,7 @@ import {
 } from './lanTransfer';
 import type { UploadProgress } from './officeStore';
 import type { NativeLazySharedFile } from './shareTarget';
-import { BLUEPRINT_LIMITS, type TransferMode } from '../types';
+import { BLUEPRINT_LIMITS, type StorageAccessMode, type TransferMode } from '../types';
 
 export const MAX_CONCURRENT_UPLOADS = 2;
 export const DEFAULT_PROGRESS_THROTTLE_MS = 120;
@@ -426,6 +426,8 @@ export interface ConfirmedDeliveryInfo {
   transferId: string;
   mode: TransferMode;
   fileUrl?: string;
+  storagePath?: string;
+  storageAccess?: StorageAccessMode;
   acknowledgedBytes?: number;
   usedFastLan: boolean;
 }
@@ -460,7 +462,13 @@ export interface TransferBatchOptions<TMeta = unknown> {
     includeNote: boolean;
     signal: AbortSignal;
     onProgress: (progress: UploadProgress) => void;
-  }) => Promise<{ transferId: string; mode: TransferMode; fileUrl?: string }>;
+  }) => Promise<{
+    transferId: string;
+    mode: TransferMode;
+    fileUrl?: string;
+    storagePath?: string;
+    storageAccess?: StorageAccessMode;
+  }>;
 
   // Native shared file helpers
   hydrateNativeFile: (file: NativeLazySharedFile) => File | null;
@@ -1029,7 +1037,13 @@ export async function runTransferBatch<TMeta = unknown>(
                   }
 
                   const releasePermit = await uploadSemaphore.acquire();
-                  let result: { transferId: string; mode: TransferMode; fileUrl?: string };
+                  let result: {
+                    transferId: string;
+                    mode: TransferMode;
+                    fileUrl?: string;
+                    storagePath?: string;
+                    storageAccess?: StorageAccessMode;
+                  };
                   const uploadedFileBytes = fileToUpload.size;
                   try {
                     if (signal.aborted) {
@@ -1068,6 +1082,8 @@ export async function runTransferBatch<TMeta = unknown>(
                     transferId: result.transferId,
                     mode: result.mode,
                     fileUrl: result.fileUrl,
+                    storagePath: result.storagePath,
+                    storageAccess: result.storageAccess,
                     acknowledgedBytes: uploadedFileBytes > 0 ? uploadedFileBytes : undefined,
                     usedFastLan: false,
                   });
