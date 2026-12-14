@@ -54,6 +54,7 @@ import {
   inferExtensionFromMimeType,
   inferMimeTypeFromFile,
   resolveSafeMimeType,
+  resolveSchemaSafeFileMeta,
   sanitizeFileName,
   sanitizeNote,
   sanitizePcReply,
@@ -1205,6 +1206,7 @@ export interface SendOfficeReturnInput {
   fromPc: TargetPc;
   recipientRole: OfficeReturnRecipient;
   note: string;
+  signal?: AbortSignal;
 }
 
 export function parseVoiceDurationFromFileName(fileName: string): number {
@@ -1278,31 +1280,49 @@ async function sendOfficeReturnCore(
   kind: 'file' | 'text' | 'voice',
   onProgress?: (percent: number) => void
 ): Promise<string> {
+  if (input.signal?.aborted) {
+    throw new TransferCanceledError();
+  }
   if (kind === 'file') {
-    const validationError = validateSelectedFile(input.file);
+    const validationError = validateSelectedFile(input.file, {
+      allowAnyDesktopFile: true,
+      maxBytes: BLUEPRINT_LIMITS.CLOUD_FILE_SIZE_MAX_BYTES,
+    });
     if (validationError) {
       throw new Error(validationError);
     }
   }
   const cloudSizeError = validateCloudFileSize(input.file);
   if (cloudSizeError) {
-    throw new Error('Files sent to mobile can be up to 50 MB.');
+    throw new Error('Files sent to mobile via Cloud can be up to 50 MB.');
   }
 
   await ensureSharedOffice();
+  if (input.signal?.aborted) {
+    throw new TransferCanceledError();
+  }
 
-  const cleanFileName = sanitizeFileName(input.file.name);
-  const cleanFileExt =
-    kind === 'text'
-      ? 'txt'
-      : kind === 'voice'
-        ? getAudioExtForMime(input.file.type || 'audio/webm')
-        : extractSafeExtension(cleanFileName) || inferExtensionFromMimeType(input.file.type) || 'bin';
-  const cleanMimeType = (
-    kind === 'file'
-      ? inferMimeTypeFromFile(cleanFileName, input.file.type) || resolveSafeMimeType(cleanFileExt)
-      : resolveSafeMimeType(cleanFileExt)
-  ).slice(0, BLUEPRINT_LIMITS.MIME_TYPE_MAX_LENGTH);
+  let cleanFileName: string;
+  let cleanFileExt: string;
+  let cleanMimeType: string;
+
+  if (kind === 'file') {
+    const meta = resolveSchemaSafeFileMeta(input.file);
+    cleanFileName = meta.fileName;
+    cleanFileExt = meta.fileExt;
+    cleanMimeType = meta.mimeType;
+  } else if (kind === 'text') {
+    cleanFileName = sanitizeFileName(input.file.name);
+    cleanFileExt = 'txt';
+    cleanMimeType = 'text/plain';
+  } else {
+    cleanFileName = sanitizeFileName(input.file.name);
+    cleanFileExt = getAudioExtForMime(input.file.type || 'audio/webm');
+    cleanMimeType = resolveSafeMimeType(cleanFileExt).slice(
+      0,
+      BLUEPRINT_LIMITS.MIME_TYPE_MAX_LENGTH
+    );
+  }
   const cleanNote = sanitizeNote(input.note);
   const cleanFromPc = sanitizeTargetPc(input.fromPc, DEFAULT_OFFICE_PC_NAMES[0]);
 
@@ -1323,8 +1343,13 @@ async function sendOfficeReturnCore(
       cleanMimeType,
       (percent) => {
         onProgress?.(Math.min(96, Math.max(2, Math.round(percent * 0.96))));
-      }
+      },
+      input.signal
     );
+    if (input.signal?.aborted) {
+      void deleteFileFromSupabaseStorage(uploaded.storagePath);
+      throw new TransferCanceledError();
+    }
     uploadedFileUrl = uploaded.fileUrl;
     uploadedStoragePath = uploaded.storagePath;
   }

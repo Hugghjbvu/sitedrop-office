@@ -193,6 +193,7 @@ interface SelectedFileItem {
   previewUrl: string | null;
   confirmedDestinations?: Set<string>;
   uncertainDestinations?: Set<string>;
+  lastError?: string;
 }
 
 interface BatchProgress {
@@ -653,7 +654,7 @@ export function MobileMessengerView({
         const err = validateSelectedFile(file, {
           allowLargeLan: allowLargeLan || isNativeLazy,
         });
-        if (err) errs.push(getFriendlyErrorMessage(err));
+        if (err) errs.push(`${file.name}: ${getFriendlyErrorMessage(err)}`);
         else valid.push(file);
       }
 
@@ -1063,7 +1064,10 @@ export function MobileMessengerView({
     setErrorMsg(null);
   }, []);
 
-  const handleSend = async (e?: FormEvent) => {
+  const handleSend = async (
+    e?: FormEvent,
+    options?: { forceRefreshLan?: boolean }
+  ) => {
     e?.preventDefault();
     if (submitting || recording || !hasSendablePayload) return;
 
@@ -1277,11 +1281,34 @@ export function MobileMessengerView({
     try {
       if (signal.aborted) throw new TransferCanceledError();
 
-      // Deferred non-blocking LAN verification (0ms on 60s cache hit, setTimeout(..., 0) if probe needed)
-      const matchingLanPcs: DiscoveredLanPc[] =
-        isAndroidNativeApp() && !isCellular
-          ? await resolveMatchingLanPcsAsync(sentTarget, mergedOfficePcsRef.current)
-          : [];
+      // Refresh stale LAN endpoints before retrying failed files so changed PC IPs or dropped sockets recover cleanly
+      const shouldRefreshLanEndpoints =
+        Boolean(options?.forceRefreshLan) || queue.some((item) => Boolean(item.lastError));
+
+      let matchingLanPcs: DiscoveredLanPc[] = [];
+      if (isAndroidNativeApp() && !isCellular) {
+        if (shouldRefreshLanEndpoints) {
+          clearCachedLanPc(sentTarget);
+          const freshBroadcast = discoverLanPcs();
+          if (isMountedRef.current) {
+            setLanBroadcastPcs(freshBroadcast);
+          }
+          matchingLanPcs = await resolveMatchingLanPcsAsync(
+            sentTarget,
+            mergedOfficePcsRef.current,
+            {
+              skipCache: true,
+              discoveredOverride: freshBroadcast,
+            }
+          );
+          if (isMountedRef.current) {
+            setDiscoveredLanPcs(matchingLanPcs);
+          }
+        } else {
+          // Deferred non-blocking LAN verification (0ms on 60s cache hit, setTimeout(..., 0) if probe needed)
+          matchingLanPcs = await resolveMatchingLanPcsAsync(sentTarget, mergedOfficePcsRef.current);
+        }
+      }
       if (signal.aborted) throw new TransferCanceledError();
 
       const deduplicatedLanDestinations = deduplicateLanDestinations(matchingLanPcs);
@@ -1400,14 +1427,19 @@ export function MobileMessengerView({
       setPendingOutgoing((prev) => prev.filter((p) => !queueIdSet.has(p.tempId)));
 
       // Return ONLY unconfirmed retryable items (and oversized native LAN-only files) back to tray
-      // with their stable transferId, confirmedDestinations, note, and urgency preserved.
+      // with their stable transferId, confirmedDestinations, failure reason, note, and urgency preserved.
       const retryTrayItems: SelectedFileItem[] = [];
       for (const qItem of [...result.skippedLargeNativeItems, ...result.failedRetryItems]) {
         if (!qItem.meta) continue;
+        const rawItemErr = result.itemErrors[qItem.id] ?? result.firstError;
+        const itemReason = rawItemErr
+          ? mapMobileSendError(rawItemErr)
+          : 'Could not send file. Please check connection and try again.';
         retryTrayItems.push({
           ...qItem.meta,
           confirmedDestinations: qItem.confirmedDestinations,
           uncertainDestinations: qItem.uncertainDestinations,
+          lastError: itemReason,
         });
       }
 
@@ -1426,27 +1458,37 @@ export function MobileMessengerView({
         }
       }
 
-      // Build clear, honest user notice for any partial delivery, fallback, uncertain ack, or failure
+      // Build clear, honest user notice including failed filename(s) and actual reason
       const notices: string[] = [];
       const confirmedCount = result.confirmedItems.length;
 
       if (result.uncertainItems.length > 0) {
+        const firstName = result.uncertainItems[0].file.name;
+        const uncertainLabel =
+          result.uncertainItems.length === 1
+            ? firstName
+            : `${firstName} (+${result.uncertainItems.length - 1} more)`;
         notices.push(
-          `${result.uncertainItems.length} ${result.uncertainItems.length === 1 ? 'file' : 'files'} finished uploading but confirmation from PC was lost — check ${sentTarget} before resending.`
+          `${uncertainLabel} finished uploading, but PC confirmation was lost — check ${sentTarget} before resending.`
         );
       }
       if (result.unavailableShareItems.length > 0) {
+        const firstName = result.unavailableShareItems[0].file.name;
+        const unavailLabel =
+          result.unavailableShareItems.length === 1
+            ? firstName
+            : `${firstName} (+${result.unavailableShareItems.length - 1} more)`;
         notices.push(
-          `${result.unavailableShareItems.length} shared ${result.unavailableShareItems.length === 1 ? 'file is' : 'files are'} no longer available on device — please share again.`
+          `${unavailLabel} is no longer available on this device — please share it again.`
         );
       }
-      if (result.skippedLargeNativeItems.length > 0) {
-        notices.push(
-          `${result.skippedLargeNativeItems.length} shared ${result.skippedLargeNativeItems.length === 1 ? 'file' : 'files'} over 50 MB stayed in your tray for Office Wi-Fi Fast LAN.`
-        );
-      }
-      if (result.failedRetryItems.length > 0 && result.firstError) {
-        notices.push(mapMobileSendError(result.firstError));
+      if (retryTrayItems.length > 0) {
+        const firstFailed = retryTrayItems[0];
+        const failedLabel =
+          retryTrayItems.length === 1
+            ? firstFailed.file.name
+            : `${firstFailed.file.name} (+${retryTrayItems.length - 1} more)`;
+        notices.push(`Failed: ${failedLabel} — ${firstFailed.lastError}`);
       } else if (notices.length === 0 && result.firstError && confirmedCount < total) {
         notices.push(mapMobileSendError(result.firstError));
       }
@@ -1477,11 +1519,20 @@ export function MobileMessengerView({
       }
 
       const msg = mapMobileSendError(err);
+      const firstFailedName = queue[0]?.file.name;
+      const failedPrefix = firstFailedName
+        ? queue.length === 1
+          ? `Failed: ${firstFailedName} — `
+          : `Failed: ${firstFailedName} (+${queue.length - 1} more) — `
+        : '';
       setPendingOutgoing((prev) => prev.filter((p) => !queueIdSet.has(p.tempId)));
-      setSelectedItems((prev) => [...queue, ...prev]);
+      setSelectedItems((prev) => [
+        ...queue.map((item) => ({ ...item, lastError: msg })),
+        ...prev,
+      ]);
       if (rawNote) setNote(rawNote);
       if (sentUrgent) setUrgent(true);
-      setErrorMsg(msg);
+      setErrorMsg(`${failedPrefix}${msg}`);
     } finally {
       if (wakeLock) {
         void wakeLock.release().catch(() => {});
@@ -1492,6 +1543,13 @@ export function MobileMessengerView({
         setBatchProgress(null);
       }
     }
+  };
+
+  const hasFailedTrayItems = selectedItems.some((item) => Boolean(item.lastError));
+
+  const handleRetryFailed = () => {
+    if (submitting || recording || selectedItems.length === 0) return;
+    void handleSend(undefined, { forceRefreshLan: true });
   };
 
   const handleDownloadReturn = useCallback(async (ret: OfficeReturn) => {
@@ -2011,6 +2069,9 @@ export function MobileMessengerView({
       <ErrorBanner
         message={errorMsg}
         onDismiss={() => setErrorMsg(null)}
+        actionLabel={hasFailedTrayItems && !submitting ? 'Retry' : undefined}
+        onAction={hasFailedTrayItems && !submitting ? handleRetryFailed : undefined}
+        autoHideMs={hasFailedTrayItems ? 0 : 5_000}
         variant="red"
         className="mx-3 mt-2"
       />
@@ -2143,20 +2204,37 @@ export function MobileMessengerView({
                       })()}
                     </span>
                   </span>
-                  <button
-                    type="button"
-                    disabled={submitting}
-                    onClick={clearAllSelectedFiles}
-                    className="text-[11px] font-semibold text-slate-500 hover:text-red-600 px-2 py-0.5 rounded-md hover:bg-red-50 transition-colors cursor-pointer disabled:opacity-40 shrink-0"
-                  >
-                    Clear all
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {hasFailedTrayItems && (
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={handleRetryFailed}
+                        className="text-[11px] font-semibold text-white bg-red-600 hover:bg-red-700 px-2 py-0.5 rounded-md transition-colors cursor-pointer disabled:opacity-40 shrink-0"
+                      >
+                        Retry
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={clearAllSelectedFiles}
+                      className="text-[11px] font-semibold text-slate-500 hover:text-red-600 px-2 py-0.5 rounded-md hover:bg-red-50 transition-colors cursor-pointer disabled:opacity-40 shrink-0"
+                    >
+                      Clear all
+                    </button>
+                  </div>
                 </div>
                 <div className="flex items-center gap-1.5 flex-wrap">
                   {selectedItems.slice(0, 6).map((item) => (
                     <span
                       key={item.id}
-                      className="inline-flex items-center px-2 py-0.5 rounded-md bg-white border border-slate-200/90 text-[10.5px] font-medium text-slate-700 max-w-[130px] truncate"
+                      title={item.lastError || item.file.name}
+                      className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10.5px] font-medium max-w-[130px] truncate ${
+                        item.lastError
+                          ? 'bg-red-50 border-red-200 text-red-700'
+                          : 'bg-white border-slate-200/90 text-slate-700'
+                      }`}
                     >
                       {item.file.name}
                     </span>
@@ -2176,7 +2254,12 @@ export function MobileMessengerView({
                 return (
                   <div
                     key={item.id}
-                    className="relative shrink-0 rounded-xl border border-slate-200 bg-slate-50 p-1.5 flex items-center gap-2 max-w-[190px] animate-msg-in"
+                    title={item.lastError || item.file.name}
+                    className={`relative shrink-0 rounded-xl border p-1.5 flex items-center gap-2 max-w-[210px] animate-msg-in ${
+                      item.lastError
+                        ? 'border-red-300 bg-red-50/70'
+                        : 'border-slate-200 bg-slate-50'
+                    }`}
                   >
                     {item.previewUrl ? (
                       <img
@@ -2191,11 +2274,17 @@ export function MobileMessengerView({
                       <p className="text-[11px] font-semibold text-slate-900 truncate">
                         {item.file.name}
                       </p>
-                      <p className="text-[10px] text-slate-500 font-mono tabular-nums">
-                        {isUnknownSizeFile(item.file)
-                          ? 'Size unknown'
-                          : formatFileSize(item.file.size)}
-                      </p>
+                      {item.lastError ? (
+                        <p className="text-[10px] text-red-600 font-medium truncate">
+                          {item.lastError}
+                        </p>
+                      ) : (
+                        <p className="text-[10px] text-slate-500 font-mono tabular-nums">
+                          {isUnknownSizeFile(item.file)
+                            ? 'Size unknown'
+                            : formatFileSize(item.file.size)}
+                        </p>
+                      )}
                     </div>
                     <button
                       type="button"

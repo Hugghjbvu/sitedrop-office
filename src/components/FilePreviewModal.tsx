@@ -595,8 +595,8 @@ export function FilePreviewModal({
               {showOpenFolder ? (
                 <>
                   <p className="text-sm text-slate-600 mt-4 leading-relaxed">
-                    {category === 'APK' || category === 'EXE'
-                      ? `This ${category} file is saved on your PC. Open the folder to locate it.`
+                    {category === 'APK' || category === 'EXE' || category === 'File' || category === 'Text'
+                      ? `This ${category === 'File' ? 'file' : `${category} file`} is saved on your PC. Open the folder to locate it.`
                       : `This ${category} file is already saved on your PC. Open the folder to view or play it directly in your desktop app.`}
                   </p>
                   <button
@@ -615,13 +615,11 @@ export function FilePreviewModal({
                       ? 'Download this Android APK package to save it to your device. Files are never installed or run automatically.'
                       : category === 'EXE'
                         ? 'Download this Windows EXE file to save it to your computer. Files are never executed or installed automatically.'
-                        : `Download this ${category} file to open or print it directly in ${
-                            category === 'Excel'
-                              ? 'Microsoft Excel'
-                              : category === 'Word'
-                                ? 'Microsoft Word'
-                                : 'your desktop viewer'
-                          }.`}
+                        : category === 'Excel'
+                          ? 'Download this Excel file to open or print it directly in Microsoft Excel.'
+                          : category === 'Word'
+                            ? 'Download this Word file to open or print it directly in Microsoft Word.'
+                            : 'Download this file to save it to your computer. Files are never opened or run automatically.'}
                   </p>
                   {objectUrl && (
                     <a
@@ -630,7 +628,7 @@ export function FilePreviewModal({
                       className="mt-5 w-full min-h-[46px] px-5 py-2.5 bg-amber-600 hover:bg-amber-700 text-white text-sm font-semibold rounded-lg transition-all duration-150 active:scale-95 inline-flex items-center justify-center gap-2"
                     >
                       <Download className="w-4 h-4 shrink-0" />
-                      <span>Download {category} File</span>
+                      <span>{category === 'File' ? 'Download File' : `Download ${category} File`}</span>
                     </a>
                   )}
                 </>

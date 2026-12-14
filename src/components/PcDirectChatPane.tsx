@@ -5,6 +5,7 @@ import {
   useState,
   type ChangeEvent,
   type FormEvent,
+  type MutableRefObject,
 } from 'react';
 import {
   Check,
@@ -20,10 +21,16 @@ import {
   Send,
   Trash2,
   Wifi,
-  X,
 } from 'lucide-react';
 import { copyLoadedImageToClipboard, copyTextToClipboard } from '../lib/copyImage';
 import { downloadTransferDirectly, printTransferDirectly } from '../lib/directPrint';
+import type { RejectedFileEntry } from '../lib/desktopDrop';
+import {
+  createEmptyScopedDraft,
+  enqueueDesktopFiles,
+  runDesktopSendBatch,
+  type ScopedComposerDraft,
+} from '../lib/desktopSendQueue';
 import { downloadTransferBlob } from '../lib/officeStore';
 import { buildPcSenderFolderName, openDesktopSavedFileOrFolder } from '../lib/pcAutoSave';
 import {
@@ -38,13 +45,11 @@ import {
   type DesktopLanPcEndpoint,
 } from '../lib/pcChatStore';
 import {
-  FILE_INPUT_ACCEPT,
   IMAGE_INPUT_ACCEPT,
   formatFileSize,
   formatRelativeTime,
   getFileCategory,
   isDirectlyPrintable,
-  validateSelectedFile,
 } from '../lib/validation';
 import { useHoldToRecordVoice } from '../hooks/useHoldToRecordVoice';
 import {
@@ -62,8 +67,10 @@ import {
   type VoiceNoteAttachment,
 } from '../types';
 import { getFriendlyErrorMessage } from '../lib/friendlyErrors';
+import { AttachmentQueueTray } from './AttachmentQueueTray';
 import { AttachPopupMenu } from './AttachPopupMenu';
 import { AutoGrowTextarea } from './AutoGrowTextarea';
+import { ChatFileDropZone } from './ChatFileDropZone';
 import { DeleteActionModal } from './DeleteActionModal';
 import { ErrorBanner } from './ErrorBanner';
 import { FileTypeIcon } from './FileTypeIcon';
@@ -82,6 +89,15 @@ interface PcDirectChatPaneProps {
   messages: PcDirectMessage[];
   savedIds: ReadonlySet<string>;
   autoSaveError: string | null;
+  hasOpenModal?: boolean;
+  draftsByPeer?: Readonly<Record<string, ScopedComposerDraft>>;
+  onUpdatePeerDraft?: (
+    peerPc: OfficePcName,
+    updater: (prev: ScopedComposerDraft) => ScopedComposerDraft
+  ) => void;
+  sendingPeers?: ReadonlySet<string>;
+  onSetPeerSending?: (peerPc: OfficePcName, sending: boolean) => void;
+  abortControllersRef?: MutableRefObject<Map<string, AbortController>>;
   onDismissAutoSaveError: () => void;
   onOpenPreview: (transfer: FileTransfer) => void;
   onLocalWifiMessageSent: (message: PcDirectMessage) => void;
@@ -104,17 +120,70 @@ export function PcDirectChatPane({
   messages,
   savedIds,
   autoSaveError,
+  hasOpenModal = false,
+  draftsByPeer,
+  onUpdatePeerDraft,
+  sendingPeers,
+  onSetPeerSending,
+  abortControllersRef: externalAbortControllersRef,
   onDismissAutoSaveError,
   onOpenPreview,
   onLocalWifiMessageSent,
   onDeleteMessages,
 }: PcDirectChatPaneProps) {
-  const [composerText, setComposerText] = useState('');
-  const [attachedFiles, setAttachedFiles] = useState<File[]>([]);
-  const [sending, setSending] = useState(false);
-  const [uploadPercent, setUploadPercent] = useState(0);
+  const [localDraftsByPeer, setLocalDraftsByPeer] = useState<Record<string, ScopedComposerDraft>>(
+    () => ({})
+  );
+  const [localSendingPeers, setLocalSendingPeers] = useState<Set<string>>(() => new Set());
+  const localAbortControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const abortControllersRef = externalAbortControllersRef ?? localAbortControllersRef;
+
+  const effectiveDraftsByPeer = draftsByPeer ?? localDraftsByPeer;
+  const effectiveSendingPeers = sendingPeers ?? localSendingPeers;
+  const activeDraft = effectiveDraftsByPeer[peerPc] ?? createEmptyScopedDraft();
+  const composerText = activeDraft.note;
+  const queuedItems = activeDraft.items;
+  const sending = effectiveSendingPeers.has(peerPc);
+
   const [actionError, setActionError] = useState<string | null>(null);
   const [verifiedFastLan, setVerifiedFastLan] = useState(false);
+
+  const updatePeerDraft = useCallback(
+    (targetPeer: OfficePcName, updater: (prev: ScopedComposerDraft) => ScopedComposerDraft) => {
+      if (onUpdatePeerDraft) {
+        onUpdatePeerDraft(targetPeer, updater);
+        return;
+      }
+      setLocalDraftsByPeer((prev) => {
+        const current = prev[targetPeer] ?? createEmptyScopedDraft();
+        const next = updater(current);
+        return { ...prev, [targetPeer]: next };
+      });
+    },
+    [onUpdatePeerDraft]
+  );
+
+  const setPeerSending = useCallback(
+    (targetPeer: OfficePcName, isSending: boolean) => {
+      if (onSetPeerSending) {
+        onSetPeerSending(targetPeer, isSending);
+        return;
+      }
+      setLocalSendingPeers((prev) => {
+        const next = new Set(prev);
+        if (isSending) {
+          next.add(targetPeer);
+        } else {
+          next.delete(targetPeer);
+        }
+        return next;
+      });
+    },
+    [onSetPeerSending]
+  );
+
+  const draftsRef = useRef(effectiveDraftsByPeer);
+  draftsRef.current = effectiveDraftsByPeer;
 
   // Message actions state
   const [printingId, setPrintingId] = useState<string | null>(null);
@@ -196,36 +265,56 @@ export function PcDirectChatPane({
     };
   }, []);
 
+  const handleEnqueueFiles = useCallback(
+    async (incomingFiles: File[], preRejected: RejectedFileEntry[] = []) => {
+      if (sending) return;
+      const targetPeer = peerPc;
+      const allowLargeLan = isFastLanReachable;
+      const maxBytes = isFastLanReachable
+        ? undefined
+        : isPeerOnline
+          ? BLUEPRINT_LIMITS.WIFI_FILE_SIZE_MAX_BYTES
+          : BLUEPRINT_LIMITS.CLOUD_FILE_SIZE_MAX_BYTES;
+
+      setActionError(null);
+      const currentItems = draftsRef.current[targetPeer]?.items ?? [];
+      const result = await enqueueDesktopFiles(currentItems, incomingFiles, {
+        allowAnyDesktopFile: true,
+        allowLargeLan,
+        maxBytes,
+        preRejected,
+      });
+
+      if (result.added.length > 0) {
+        updatePeerDraft(targetPeer, (prev) => ({
+          ...prev,
+          items: [...prev.items, ...result.added],
+        }));
+      }
+      if (result.errorMessage) {
+        setActionError(result.errorMessage);
+      }
+    },
+    [sending, peerPc, isFastLanReachable, isPeerOnline, updatePeerDraft]
+  );
+
   const handleFilePick = (e: ChangeEvent<HTMLInputElement>) => {
     const picked = Array.from(e.target.files || []);
     e.target.value = '';
     if (picked.length === 0) return;
-
-    setActionError(null);
-    const allowLargeLan = isDesktopPcLanAvailable();
-    const valid: File[] = [];
-    for (const file of picked) {
-      const err = validateSelectedFile(file, { allowLargeLan });
-      if (err) {
-        setActionError(getFriendlyErrorMessage(err));
-        continue;
-      }
-      valid.push(file);
-    }
-    if (valid.length > 0) {
-      setAttachedFiles((prev) => [...prev, ...valid].slice(0, 10));
-    }
+    void handleEnqueueFiles(picked);
   };
 
   const handleAutoSendVoice = useCallback(
     async (voiceNote: VoiceNoteAttachment) => {
       if (sending) return;
-      setSending(true);
+      const targetPeer = peerPc;
+      setPeerSending(targetPeer, true);
       setActionError(null);
       try {
         const res = await sendPcDirectVoiceMessage({
           fromPc: myPc,
-          toPc: peerPc,
+          toPc: targetPeer,
           voiceNote,
           note: '',
           officePcs,
@@ -237,10 +326,10 @@ export function PcDirectChatPane({
       } catch (err) {
         setActionError(getFriendlyErrorMessage(err));
       } finally {
-        setSending(false);
+        setPeerSending(targetPeer, false);
       }
     },
-    [myPc, peerPc, sending, officePcs, discoveredLanPcs, onLocalWifiMessageSent]
+    [myPc, peerPc, sending, officePcs, discoveredLanPcs, onLocalWifiMessageSent, setPeerSending]
   );
 
   const {
@@ -260,65 +349,170 @@ export function PcDirectChatPane({
     onError: setActionError,
   });
 
-  const handleSubmit = async (e?: FormEvent) => {
-    e?.preventDefault();
-    if (sending || recording) return;
+  const runBatchSend = useCallback(
+    async (onlyItemIds?: ReadonlySet<string>) => {
+      if (sending || recording || recordingLocked) return;
+      const targetPeer = peerPc;
+      const snapshotDraft = draftsRef.current[targetPeer] ?? createEmptyScopedDraft();
+      const snapshotItems = snapshotDraft.items.slice();
+      if (snapshotItems.length === 0) return;
 
-    const trimmed = composerText.trim();
-    if (!trimmed && attachedFiles.length === 0) return;
+      const snapshotNote = snapshotDraft.note;
+      const snapshotNoteDelivered = snapshotDraft.noteDelivered;
+      const snapshotOnlinePeers = onlinePeers;
+      const snapshotOfficePcs = officePcs;
+      const snapshotDiscoveredLan = discoveredLanPcs;
 
-    setSending(true);
-    setActionError(null);
-    setUploadPercent(0);
+      const controller = new AbortController();
+      abortControllersRef.current.set(targetPeer, controller);
+      setPeerSending(targetPeer, true);
+      setActionError(null);
 
-    try {
-
-      if (attachedFiles.length > 0) {
-        const filesToSend = attachedFiles.slice();
-        const perFilePct = new Array<number>(filesToSend.length).fill(0);
-
-        const updateAggregate = () => {
-          const sum = perFilePct.reduce((acc, val) => acc + val, 0);
-          setUploadPercent(Math.round(sum / filesToSend.length));
-        };
-
-        const results = await Promise.allSettled(
-          filesToSend.map((file, idx) =>
+      try {
+        const summary = await runDesktopSendBatch({
+          destination: targetPeer,
+          items: snapshotItems,
+          note: snapshotNote,
+          noteAlreadyDelivered: snapshotNoteDelivered,
+          onlyItemIds,
+          signal: controller.signal,
+          sendOne: ({ item, destination, note, signal, onProgress }) =>
             sendPcDirectFileMessage({
               fromPc: myPc,
-              toPc: peerPc,
-              file,
-              note: idx === 0 ? trimmed : '',
-              onlinePeers,
+              toPc: destination,
+              file: item.file,
+              note,
+              onlinePeers: snapshotOnlinePeers,
               mySessionId,
-              officePcs,
-              discoveredLanPcs,
-              onProgress: (pct) => {
-                perFilePct[idx] = pct;
-                updateAggregate();
-              },
-            }).then((res) => {
-              if (res.localWifiMessage) {
-                onLocalWifiMessageSent(res.localWifiMessage);
-              }
-              return res;
-            })
-          )
-        );
+              officePcs: snapshotOfficePcs,
+              discoveredLanPcs: snapshotDiscoveredLan,
+              signal,
+              onProgress,
+            }),
+          onItemStatus: (itemId, patch) => {
+            updatePeerDraft(targetPeer, (prev) => ({
+              ...prev,
+              items: prev.items.map((entry) =>
+                entry.id === itemId ? { ...entry, ...patch } : entry
+              ),
+            }));
+          },
+          onItemConfirmed: (_item, res) => {
+            if (res.localWifiMessage) {
+              onLocalWifiMessageSent(res.localWifiMessage);
+            }
+          },
+        });
 
-        const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
-        if (failed) {
-          setActionError(getFriendlyErrorMessage(failed.reason));
-        } else {
-          setAttachedFiles([]);
-          setComposerText('');
+        const confirmedSet = new Set(summary.confirmedIds);
+        updatePeerDraft(targetPeer, (prev) => {
+          const remaining = prev.items.filter((entry) => !confirmedSet.has(entry.id));
+          if (remaining.length === 0) {
+            return {
+              items: [],
+              note: '',
+              noteDelivered: false,
+            };
+          }
+          return {
+            items: remaining,
+            note: summary.noteDelivered ? '' : prev.note,
+            noteDelivered: summary.noteDelivered,
+          };
+        });
+
+        if (summary.firstError && !summary.canceled) {
+          setActionError(summary.firstError);
         }
-        return;
+      } catch (err) {
+        setActionError(getFriendlyErrorMessage(err));
+      } finally {
+        if (abortControllersRef.current.get(targetPeer) === controller) {
+          abortControllersRef.current.delete(targetPeer);
+        }
+        setPeerSending(targetPeer, false);
       }
+    },
+    [
+      sending,
+      recording,
+      recordingLocked,
+      peerPc,
+      myPc,
+      onlinePeers,
+      mySessionId,
+      officePcs,
+      discoveredLanPcs,
+      abortControllersRef,
+      setPeerSending,
+      updatePeerDraft,
+      onLocalWifiMessageSent,
+    ]
+  );
 
+  const handleCancelSending = useCallback(() => {
+    abortControllersRef.current.get(peerPc)?.abort();
+  }, [abortControllersRef, peerPc]);
+
+  const handleRemoveQueuedItem = useCallback(
+    (itemId: string) => {
+      if (sending) return;
+      updatePeerDraft(peerPc, (prev) => {
+        const nextItems = prev.items.filter((entry) => entry.id !== itemId);
+        return {
+          ...prev,
+          items: nextItems,
+          noteDelivered: nextItems.length === 0 ? false : prev.noteDelivered,
+        };
+      });
+    },
+    [sending, peerPc, updatePeerDraft]
+  );
+
+  const handleClearQueue = useCallback(() => {
+    if (sending) return;
+    updatePeerDraft(peerPc, (prev) => ({
+      ...prev,
+      items: [],
+      noteDelivered: false,
+    }));
+  }, [sending, peerPc, updatePeerDraft]);
+
+  const handleRetryFailed = useCallback(() => {
+    const failedIds = new Set(
+      queuedItems.filter((item) => item.status === 'failed').map((item) => item.id)
+    );
+    if (failedIds.size === 0) return;
+    void runBatchSend(failedIds);
+  }, [queuedItems, runBatchSend]);
+
+  const handleRetrySingleItem = useCallback(
+    (itemId: string) => {
+      void runBatchSend(new Set([itemId]));
+    },
+    [runBatchSend]
+  );
+
+  const handleSubmit = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (sending || recording || recordingLocked) return;
+
+    const trimmed = composerText.trim();
+    if (!trimmed && queuedItems.length === 0) return;
+
+    if (queuedItems.length > 0) {
+      await runBatchSend();
+      return;
+    }
+
+    const targetPeer = peerPc;
+    setPeerSending(targetPeer, true);
+    setActionError(null);
+
+    try {
       const textRes = await sendPcDirectTextMessage({
         fromPc: myPc,
-        toPc: peerPc,
+        toPc: targetPeer,
         note: trimmed,
         officePcs,
         discoveredLanPcs,
@@ -326,12 +520,14 @@ export function PcDirectChatPane({
       if (textRes.localWifiMessage) {
         onLocalWifiMessageSent(textRes.localWifiMessage);
       }
-      setComposerText('');
+      updatePeerDraft(targetPeer, (prev) => ({
+        ...prev,
+        note: '',
+      }));
     } catch (err) {
       setActionError(getFriendlyErrorMessage(err));
     } finally {
-      setSending(false);
-      setUploadPercent(0);
+      setPeerSending(targetPeer, false);
     }
   };
 
@@ -467,8 +663,22 @@ export function PcDirectChatPane({
 
 
 
+  const pcDestinationLabel = `PC: ${peerPc}`;
+  const pcTransportHint = isFastLanReachable
+    ? 'Fast LAN · Direct PC transfer'
+    : isPeerOnline
+      ? 'Direct Wi-Fi up to 250 MB · Cloud up to 50 MB'
+      : 'Cloud relay · up to 50 MB per file';
+
   return (
-    <section className="flex-1 flex flex-col min-w-0 bg-[#F1F5F9]">
+    <>
+      <ChatFileDropZone
+        destinationLabel={pcDestinationLabel}
+        transportHint={pcTransportHint}
+        disabled={sending || recording || recordingLocked || deleteDialog !== null || hasOpenModal}
+        onDropFiles={(files, rejected) => void handleEnqueueFiles(files, rejected)}
+        className="flex-1 flex flex-col min-w-0 bg-[#F1F5F9]"
+      >
       {/* Chat Header */}
       <header className="pwa-titlebar-drag pwa-wco-right-safe h-14 shrink-0 bg-white border-b border-slate-200/80 px-5 flex items-center justify-between gap-4">
         <div className="flex items-center gap-3 min-w-0">
@@ -773,45 +983,16 @@ export function PcDirectChatPane({
       {/* Bottom Direct PC Composer */}
       <div className="shrink-0 bg-white border-t border-slate-200 px-4 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-2">
         {/* Attached Files Queue */}
-        {attachedFiles.length > 0 && (
-          <div className="flex items-center gap-2 flex-wrap">
-            {attachedFiles.map((file, idx) => (
-              <div
-                key={`${file.name}-${file.size}-${idx}`}
-                className="inline-flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 max-w-[240px]"
-              >
-                <FileTypeIcon
-                  ext={file.name.split('.').pop()?.toLowerCase() || 'file'}
-                  mimeType={file.type}
-                  size="sm"
-                />
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold text-slate-900 truncate">{file.name}</p>
-                  <p className="text-[10px] text-slate-500 font-mono tabular-nums">
-                    {formatFileSize(file.size)}
-                  </p>
-                </div>
-                {!sending && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setAttachedFiles((prev) => prev.filter((_, i) => i !== idx))
-                    }
-                    aria-label={`Remove ${file.name}`}
-                    className="p-0.5 text-slate-400 hover:text-slate-900 cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-            ))}
-            {sending && (
-              <span className="text-xs font-mono tabular-nums font-semibold text-orange-700 ml-1">
-                {uploadPercent}%
-              </span>
-            )}
-          </div>
-        )}
+        <AttachmentQueueTray
+          items={queuedItems}
+          destinationLabel={pcDestinationLabel}
+          sending={sending}
+          onRemoveItem={handleRemoveQueuedItem}
+          onClearAll={handleClearQueue}
+          onRetryFailed={handleRetryFailed}
+          onRetryItem={handleRetrySingleItem}
+          onCancelSending={handleCancelSending}
+        />
 
         {/* Input Form with WhatsApp Hold-to-Record & Slide-Up-to-Lock Voice Note */}
         <form onSubmit={(e) => void handleSubmit(e)} className="flex items-end gap-2">
@@ -819,7 +1000,6 @@ export function PcDirectChatPane({
             ref={fileInputRef}
             type="file"
             multiple
-            accept={FILE_INPUT_ACCEPT}
             onChange={handleFilePick}
             className="sr-only"
           />
@@ -864,7 +1044,12 @@ export function PcDirectChatPane({
                   <AutoGrowTextarea
                     value={composerText}
                     disabled={sending}
-                    onChange={setComposerText}
+                    onChange={(nextVal) =>
+                      updatePeerDraft(peerPc, (prev) => ({
+                        ...prev,
+                        note: nextVal,
+                      }))
+                    }
                     onEnterSubmit={() => void handleSubmit()}
                     maxLength={BLUEPRINT_LIMITS.NOTE_MAX_LENGTH}
                     placeholder="Type a message..."
@@ -873,7 +1058,7 @@ export function PcDirectChatPane({
                 </div>
               )}
 
-              {!recording && (composerText.trim().length > 0 || attachedFiles.length > 0) ? (
+              {!recording && (composerText.trim().length > 0 || queuedItems.length > 0) ? (
                 <button
                   type="submit"
                   disabled={sending}
@@ -919,8 +1104,9 @@ export function PcDirectChatPane({
           )}
         </form>
       </div>
+      </ChatFileDropZone>
 
-      {/* Simple Local Delete Confirmation Dialog */}
+      {/* Simple Local Delete Confirmation Dialog (rendered outside drop zone) */}
       <DeleteActionModal
         open={deleteDialog !== null}
         mode={deleteDialog?.mode ?? 'message'}
@@ -928,6 +1114,6 @@ export function PcDirectChatPane({
         onConfirm={handleConfirmDelete}
         onCancel={() => setDeleteDialog(null)}
       />
-    </section>
+    </>
   );
 }

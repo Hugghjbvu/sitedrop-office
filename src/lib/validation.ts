@@ -334,9 +334,18 @@ export function inferMimeTypeFromFile(fileName: string, rawMimeType?: string): s
   return 'application/octet-stream';
 }
 
+export interface ValidateFileOptions {
+  /** Android/Desktop Fast LAN unlimited-size path (only controls >250 MB ceiling, never used alone to bypass desktop types). */
+  allowLargeLan?: boolean;
+  /** Desktop PC-to-mobile / PC-to-PC sends allow any ordinary non-empty file including unknown extensions and extensionless files. */
+  allowAnyDesktopFile?: boolean;
+  /** Optional explicit transport byte limit (e.g. 50 MB Cloud limit for PC-to-mobile returns). */
+  maxBytes?: number;
+}
+
 export function validateSelectedFile(
   file: File,
-  options?: { allowLargeLan?: boolean }
+  options?: ValidateFileOptions
 ): string | null {
   const nativeMeta = file as File & {
     __nativeShareId?: string;
@@ -348,6 +357,25 @@ export function validateSelectedFile(
 
   if (!file || (file.size < 1 && !isUnknownSizeNativeShare)) {
     return 'Selected file is empty.';
+  }
+
+  // Enforce explicit transport maxBytes limit when specified (e.g., 50 MB for Cloud-only PC->mobile returns)
+  if (
+    typeof options?.maxBytes === 'number' &&
+    options.maxBytes > 0 &&
+    file.size > options.maxBytes
+  ) {
+    const limitLabel = formatFileSize(options.maxBytes).replace(/\.0\s+/, ' ');
+    return `File exceeds the ${limitLabel} limit (${formatFileSize(file.size)}).`;
+  }
+
+  // Desktop PC-to-mobile / PC-to-PC: accept every ordinary non-empty file type (including unknown/no extension),
+  // while still enforcing transport size caps unless Fast LAN unlimited mode is active.
+  if (options?.allowAnyDesktopFile) {
+    if (!options.allowLargeLan && file.size > BLUEPRINT_LIMITS.WIFI_FILE_SIZE_MAX_BYTES) {
+      return 'Files over 250 MB require Fast LAN on the same Office Wi-Fi.';
+    }
+    return null;
   }
 
   // Android APK on Office Wi-Fi: allow ANY file type and UNLIMITED file size (1 GB - 10 GB+) over Fast LAN
@@ -381,6 +409,32 @@ export function validateSelectedFile(
   }
 
   return 'Unsupported file type. Supported: Photos, Videos, PDF, Office docs, CAD, ZIP/RAR archives, and APK/EXE files.';
+}
+
+/**
+ * Resolves schema-safe filename, extension (matching ^[a-z0-9]{1,12}$ with 'bin' fallback),
+ * and MIME type (preserving APK/EXE priority and falling back to application/octet-stream for unknown formats).
+ */
+export function resolveSchemaSafeFileMeta(file: Pick<File, 'name' | 'type'>): {
+  fileName: string;
+  fileExt: string;
+  mimeType: string;
+} {
+  const fileName = sanitizeFileName(file.name || 'file');
+  const rawExt = extractSafeExtension(fileName);
+  const inferredFromMime = rawExt ? '' : inferExtensionFromMimeType(file.type);
+  const candidateExt = rawExt || inferredFromMime || 'bin';
+  const fileExt =
+    BLUEPRINT_LIMITS.FILE_EXT_PATTERN.test(candidateExt) &&
+    candidateExt.length <= BLUEPRINT_LIMITS.FILE_EXT_MAX_LENGTH
+      ? candidateExt
+      : 'bin';
+
+  const mimeType = (
+    inferMimeTypeFromFile(fileName, file.type) || resolveSafeMimeType(fileExt)
+  ).slice(0, BLUEPRINT_LIMITS.MIME_TYPE_MAX_LENGTH);
+
+  return { fileName, fileExt, mimeType };
 }
 
 export function validateCloudFileSize(file: File): string | null {
@@ -477,8 +531,40 @@ export function getFileCategory(
   return 'File';
 }
 
-export function isTextOnlyTransfer(transfer: { fileExt: string; mimeType?: string }): boolean {
-  return transfer.fileExt.toLowerCase() === 'txt' || transfer.mimeType === 'text/plain';
+const SYNTHETIC_TEXT_MESSAGE_NAMES = new Set([
+  'quick message.txt',
+  'office_message.txt',
+  'pc_message.txt',
+]);
+
+/**
+ * Returns true ONLY for synthetic text-only chat messages (no uploaded/saved file payload).
+ * Regular user-attached .txt files always return false so they render with filename, size, and download/save.
+ */
+export function isTextOnlyTransfer(transfer: {
+  fileExt: string;
+  mimeType?: string;
+  fileName?: string;
+  fileUrl?: string;
+  storagePath?: string;
+  savedPath?: string;
+  chunkCount?: number;
+}): boolean {
+  if (transfer.fileUrl || transfer.storagePath || transfer.savedPath) {
+    return false;
+  }
+  if (typeof transfer.chunkCount === 'number' && transfer.chunkCount > 0) {
+    return false;
+  }
+  const lowerExt = (transfer.fileExt || '').toLowerCase();
+  const baseMime = (transfer.mimeType || '').split(';')[0].trim().toLowerCase();
+  if (lowerExt !== 'txt' && baseMime !== 'text/plain') {
+    return false;
+  }
+  if (typeof transfer.fileName === 'string' && transfer.fileName.trim().length > 0) {
+    return SYNTHETIC_TEXT_MESSAGE_NAMES.has(transfer.fileName.trim().toLowerCase());
+  }
+  return true;
 }
 
 export function isVoiceOnlyTransfer(transfer: {

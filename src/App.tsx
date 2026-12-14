@@ -5,6 +5,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { FilePreviewModal } from './components/FilePreviewModal';
 import { MobileMessengerView } from './components/MobileMessengerView';
 import { OfficeLoginView, OfficePcIdentityPicker } from './components/OfficeLoginView';
+import { installOutsideFileDropGuard } from './lib/desktopDrop';
 import {
   extractSavedFileUrlFromResult,
   extractSavedPathFromResult,
@@ -1992,6 +1993,7 @@ function OfficeDeskWorkspace({
         autoSaveError={autoSaveError}
         onDismissAutoSaveError={() => setAutoSaveError(null)}
         loading={transfersLoading}
+        hasOpenModal={previewItem !== null}
         onOpenPreview={(item) => setPreviewItem(item)}
         onToggleStatus={handleToggleStatus}
         onSendReply={handleSendReply}
@@ -2242,6 +2244,10 @@ function SiteDropRouter() {
 }
 
 export default function App() {
+  useEffect(() => {
+    return installOutsideFileDropGuard();
+  }, []);
+
   return (
     <ErrorBoundary>
       <SiteDropRouter />

@@ -29,6 +29,13 @@ import {
 } from 'lucide-react';
 import { copyLoadedImageToClipboard, copyTextToClipboard } from '../lib/copyImage';
 import { downloadTransferDirectly, printTransferDirectly } from '../lib/directPrint';
+import type { RejectedFileEntry } from '../lib/desktopDrop';
+import {
+  createEmptyScopedDraft,
+  enqueueDesktopFiles,
+  runDesktopSendBatch,
+  type ScopedComposerDraft,
+} from '../lib/desktopSendQueue';
 import { loadHiddenMessageIds } from '../lib/localHiddenStore';
 import {
   downloadOfficeReturnBlob,
@@ -45,7 +52,6 @@ import {
   type DesktopNotificationPermission,
 } from '../lib/pcAlerts';
 import {
-  FILE_INPUT_ACCEPT,
   IMAGE_INPUT_ACCEPT,
   formatFileSize,
   formatRelativeTime,
@@ -53,8 +59,6 @@ import {
   isDirectlyPrintable,
   isTextOnlyTransfer,
   isVoiceOnlyTransfer,
-  validateCloudFileSize,
-  validateSelectedFile,
 } from '../lib/validation';
 import { formatVoiceDuration } from '../lib/voiceNote';
 import { useAnimatedMount } from '../hooks/useAnimatedMount';
@@ -95,8 +99,10 @@ import {
   openDesktopSavedFileOrFolder,
 } from '../lib/pcAutoSave';
 import { resolveStaffAvatar } from '../lib/staffProfilesStore';
+import { AttachmentQueueTray } from './AttachmentQueueTray';
 import { AttachPopupMenu } from './AttachPopupMenu';
 import { AutoGrowTextarea } from './AutoGrowTextarea';
+import { ChatFileDropZone } from './ChatFileDropZone';
 import { DeleteActionModal } from './DeleteActionModal';
 import { ErrorBanner } from './ErrorBanner';
 import { FileTypeIcon } from './FileTypeIcon';
@@ -155,6 +161,7 @@ interface DesktopMessengerViewProps {
   autoSaveError: string | null;
   onDismissAutoSaveError: () => void;
   loading: boolean;
+  hasOpenModal?: boolean;
   onOpenPreview: (transfer: FileTransfer) => void;
   onToggleStatus: (transfer: FileTransfer) => Promise<void>;
   onSendReply: (transfer: FileTransfer, replyText: string, markDone?: boolean) => Promise<void>;
@@ -240,6 +247,7 @@ export function DesktopMessengerView({
   autoSaveError,
   onDismissAutoSaveError,
   loading,
+  hasOpenModal = false,
   onOpenPreview,
   onToggleStatus,
   onSendReply,
@@ -321,13 +329,63 @@ export function DesktopMessengerView({
   >(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  // Bottom WhatsApp-style Reply & Return File composer state
+  // Bottom WhatsApp-style Reply & Return File composer state (scoped per recipient)
   const [replyTarget, setReplyTarget] = useState<FileTransfer | null>(null);
   const [composerRecipient, setComposerRecipient] = useState<OfficeReturnRecipient>('Office Staff');
-  const [composerText, setComposerText] = useState('');
-  const [composerFile, setComposerFile] = useState<File | null>(null);
-  const [composerSending, setComposerSending] = useState(false);
-  const [composerProgress, setComposerProgress] = useState(0);
+  const [staffDrafts, setStaffDrafts] = useState<Record<string, ScopedComposerDraft>>(() => ({}));
+  const [staffSendingKeys, setStaffSendingKeys] = useState<Set<string>>(() => new Set());
+  const staffAbortControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const staffDraftsRef = useRef(staffDrafts);
+  staffDraftsRef.current = staffDrafts;
+
+  // Scoped drafts & send state for PC-to-PC chats (survives switching between Staff and Office PCs)
+  const [pcDrafts, setPcDrafts] = useState<Record<string, ScopedComposerDraft>>(() => ({}));
+  const [pcSendingPeers, setPcSendingPeers] = useState<Set<string>>(() => new Set());
+  const pcAbortControllersRef = useRef<Map<string, AbortController>>(new Map());
+
+  const handleUpdatePcDraft = useCallback(
+    (peerPc: OfficePcName, updater: (prev: ScopedComposerDraft) => ScopedComposerDraft) => {
+      setPcDrafts((prev) => {
+        const current = prev[peerPc] ?? createEmptyScopedDraft();
+        return { ...prev, [peerPc]: updater(current) };
+      });
+    },
+    []
+  );
+
+  const handleSetPcSending = useCallback((peerPc: OfficePcName, isSending: boolean) => {
+    setPcSendingPeers((prev) => {
+      const next = new Set(prev);
+      if (isSending) {
+        next.add(peerPc);
+      } else {
+        next.delete(peerPc);
+      }
+      return next;
+    });
+  }, []);
+
+  const updateStaffDraft = useCallback(
+    (draftKey: string, updater: (prev: ScopedComposerDraft) => ScopedComposerDraft) => {
+      setStaffDrafts((prev) => {
+        const current = prev[draftKey] ?? createEmptyScopedDraft();
+        return { ...prev, [draftKey]: updater(current) };
+      });
+    },
+    []
+  );
+
+  const setStaffDraftSending = useCallback((draftKey: string, isSending: boolean) => {
+    setStaffSendingKeys((prev) => {
+      const next = new Set(prev);
+      if (isSending) {
+        next.add(draftKey);
+      } else {
+        next.delete(draftKey);
+      }
+      return next;
+    });
+  }, []);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
@@ -948,100 +1006,289 @@ export function DesktopMessengerView({
     }
   };
 
+  // Draft key scoped to BOTH the active staff thread and the chosen mobile role,
+  // so switching threads or changing recipient role never carries attachments across chats.
+  const staffDraftKey = `${activeThread ? activeThread.key : selectedThreadKey || 'NONE'}::${composerRecipient}`;
+  const activeStaffDraft = staffDrafts[staffDraftKey] ?? createEmptyScopedDraft();
+  const composerText = activeStaffDraft.note;
+  const queuedStaffItems = activeStaffDraft.items;
+  const composerSending = staffSendingKeys.has(staffDraftKey);
+
+  // Mobile returns are matched strictly by recipientRole (not senderName).
+  // Clearly display the real role destination and warn whenever a role is shared.
+  const { mobileDestinationLabel, mobileSharedWarning } = useMemo(() => {
+    if (composerRecipient === 'All') {
+      return {
+        mobileDestinationLabel: 'All mobile roles (broadcast)',
+        mobileSharedWarning:
+          'Sending to All: every mobile staff role will receive these attached files.',
+      };
+    }
+
+    const matchingThreads = senderThreads.filter(
+      (t) => t.senderRole.trim().toLowerCase() === composerRecipient.trim().toLowerCase()
+    );
+    const label = `Mobile role: ${composerRecipient}`;
+
+    if (matchingThreads.length > 1) {
+      const sampleNames = matchingThreads
+        .slice(0, 3)
+        .map((t) => t.displayName)
+        .join(', ');
+      const extra = matchingThreads.length > 3 ? ` +${matchingThreads.length - 3} more` : '';
+      return {
+        mobileDestinationLabel: label,
+        mobileSharedWarning: `Shared role (${matchingThreads.length} people: ${sampleNames}${extra}) — everyone with the ${composerRecipient} role will receive these files.`,
+      };
+    }
+
+    if (activeThread?.senderName.trim()) {
+      return {
+        mobileDestinationLabel: label,
+        mobileSharedWarning: `Delivered to the ${composerRecipient} role (not privately to ${activeThread.senderName.trim()} alone).`,
+      };
+    }
+
+    return {
+      mobileDestinationLabel: label,
+      mobileSharedWarning: null,
+    };
+  }, [composerRecipient, senderThreads, activeThread]);
+
   const handleQuickChipClick = async (label: string, markDone: boolean) => {
     const target = replyTarget ?? latestPendingInView;
     if (!target) return;
+    const targetKey = staffDraftKey;
     setActionError(null);
-    setComposerSending(true);
+    setStaffDraftSending(targetKey, true);
     try {
       await onSendReply(target, label, markDone);
       setReplyTarget(null);
     } catch (err) {
       setActionError(getFriendlyErrorMessage(err));
     } finally {
-      setComposerSending(false);
+      setStaffDraftSending(targetKey, false);
     }
   };
 
+  const handleEnqueueStaffFiles = useCallback(
+    async (incomingFiles: File[], preRejected: RejectedFileEntry[] = []) => {
+      if (composerSending) return;
+      const targetKey = staffDraftKey;
+      setActionError(null);
+
+      const currentItems = staffDraftsRef.current[targetKey]?.items ?? [];
+      const result = await enqueueDesktopFiles(currentItems, incomingFiles, {
+        allowAnyDesktopFile: true,
+        maxBytes: BLUEPRINT_LIMITS.CLOUD_FILE_SIZE_MAX_BYTES,
+        preRejected,
+      });
+
+      if (result.added.length > 0) {
+        setReplyTarget(null);
+        updateStaffDraft(targetKey, (prev) => ({
+          ...prev,
+          items: [...prev.items, ...result.added],
+        }));
+      }
+      if (result.errorMessage) {
+        setActionError(result.errorMessage);
+      }
+    },
+    [composerSending, staffDraftKey, updateStaffDraft]
+  );
+
   const handleComposerFilePick = (e: ChangeEvent<HTMLInputElement>) => {
-    setActionError(null);
-    const chosen = e.target.files?.[0] ?? null;
+    const picked = Array.from(e.target.files || []);
     e.target.value = '';
-    if (!chosen) return;
-    const valErr = validateSelectedFile(chosen);
-    if (valErr) {
-      setActionError(getFriendlyErrorMessage(valErr));
-      return;
-    }
-    const sizeErr = validateCloudFileSize(chosen);
-    if (sizeErr) {
-      setActionError(getFriendlyErrorMessage(sizeErr));
-      return;
-    }
-    setReplyTarget(null);
-    setComposerFile(chosen);
+    if (picked.length === 0) return;
+    void handleEnqueueStaffFiles(picked);
   };
+
+  const runStaffBatchSend = useCallback(
+    async (onlyItemIds?: ReadonlySet<string>) => {
+      if (composerSending) return;
+      const targetKey = staffDraftKey;
+      const targetRecipient = composerRecipient;
+      const fromPc = receivingPc;
+      const snapshotDraft = staffDraftsRef.current[targetKey] ?? createEmptyScopedDraft();
+      const snapshotItems = snapshotDraft.items.slice();
+      if (snapshotItems.length === 0) return;
+
+      const snapshotNote = snapshotDraft.note;
+      const snapshotNoteDelivered = snapshotDraft.noteDelivered;
+
+      const controller = new AbortController();
+      staffAbortControllersRef.current.set(targetKey, controller);
+      setStaffDraftSending(targetKey, true);
+      setActionError(null);
+
+      try {
+        const summary = await runDesktopSendBatch({
+          destination: targetRecipient,
+          items: snapshotItems,
+          note: snapshotNote,
+          noteAlreadyDelivered: snapshotNoteDelivered,
+          onlyItemIds,
+          signal: controller.signal,
+          sendOne: ({ item, destination, note, signal, onProgress }) =>
+            sendOfficeReturnFile(
+              {
+                file: item.file,
+                fromPc,
+                recipientRole: destination,
+                note,
+                signal,
+              },
+              onProgress
+            ),
+          onItemStatus: (itemId, patch) => {
+            updateStaffDraft(targetKey, (prev) => ({
+              ...prev,
+              items: prev.items.map((entry) =>
+                entry.id === itemId ? { ...entry, ...patch } : entry
+              ),
+            }));
+          },
+        });
+
+        const confirmedSet = new Set(summary.confirmedIds);
+        updateStaffDraft(targetKey, (prev) => {
+          const remaining = prev.items.filter((entry) => !confirmedSet.has(entry.id));
+          if (remaining.length === 0) {
+            return {
+              items: [],
+              note: '',
+              noteDelivered: false,
+            };
+          }
+          return {
+            items: remaining,
+            note: summary.noteDelivered ? '' : prev.note,
+            noteDelivered: summary.noteDelivered,
+          };
+        });
+
+        if (summary.firstError && !summary.canceled) {
+          setActionError(summary.firstError);
+        }
+      } catch (err) {
+        setActionError(getFriendlyErrorMessage(err));
+      } finally {
+        if (staffAbortControllersRef.current.get(targetKey) === controller) {
+          staffAbortControllersRef.current.delete(targetKey);
+        }
+        setStaffDraftSending(targetKey, false);
+      }
+    },
+    [
+      composerSending,
+      staffDraftKey,
+      composerRecipient,
+      receivingPc,
+      setStaffDraftSending,
+      updateStaffDraft,
+    ]
+  );
+
+  const handleCancelStaffSending = useCallback(() => {
+    staffAbortControllersRef.current.get(staffDraftKey)?.abort();
+  }, [staffDraftKey]);
+
+  const handleRemoveStaffItem = useCallback(
+    (itemId: string) => {
+      if (composerSending) return;
+      updateStaffDraft(staffDraftKey, (prev) => {
+        const nextItems = prev.items.filter((entry) => entry.id !== itemId);
+        return {
+          ...prev,
+          items: nextItems,
+          noteDelivered: nextItems.length === 0 ? false : prev.noteDelivered,
+        };
+      });
+    },
+    [composerSending, staffDraftKey, updateStaffDraft]
+  );
+
+  const handleClearStaffQueue = useCallback(() => {
+    if (composerSending) return;
+    updateStaffDraft(staffDraftKey, (prev) => ({
+      ...prev,
+      items: [],
+      noteDelivered: false,
+    }));
+  }, [composerSending, staffDraftKey, updateStaffDraft]);
+
+  const handleRetryFailedStaff = useCallback(() => {
+    const failedIds = new Set(
+      queuedStaffItems.filter((item) => item.status === 'failed').map((item) => item.id)
+    );
+    if (failedIds.size === 0) return;
+    void runStaffBatchSend(failedIds);
+  }, [queuedStaffItems, runStaffBatchSend]);
+
+  const handleRetrySingleStaffItem = useCallback(
+    (itemId: string) => {
+      void runStaffBatchSend(new Set([itemId]));
+    },
+    [runStaffBatchSend]
+  );
 
   const handleComposerSubmit = async (e?: FormEvent) => {
     e?.preventDefault();
     const trimmed = composerText.trim();
-    if (composerSending || (!trimmed && !composerFile)) return;
+    if (composerSending || (!trimmed && queuedStaffItems.length === 0)) return;
 
+    if (queuedStaffItems.length > 0) {
+      await runStaffBatchSend();
+      return;
+    }
+
+    const targetKey = staffDraftKey;
+    const targetRecipient = composerRecipient;
     setActionError(null);
-    setComposerSending(true);
-    setComposerProgress(0);
+    setStaffDraftSending(targetKey, true);
 
     try {
-      if (composerFile) {
-        await sendOfficeReturnFile(
-          {
-            file: composerFile,
-            fromPc: receivingPc,
-            recipientRole: composerRecipient,
-            note: trimmed,
-          },
-          (pct) => setComposerProgress(pct)
-        );
-        setComposerFile(null);
-        setComposerText('');
-      } else if (replyTarget) {
+      if (replyTarget) {
         await onSendReply(replyTarget, trimmed, false);
         setReplyTarget(null);
-        setComposerText('');
+        updateStaffDraft(targetKey, (prev) => ({ ...prev, note: '' }));
       } else {
         await sendOfficeReturnTextMessage({
           fromPc: receivingPc,
-          recipientRole: composerRecipient,
+          recipientRole: targetRecipient,
           note: trimmed,
         });
-        setComposerText('');
+        updateStaffDraft(targetKey, (prev) => ({ ...prev, note: '' }));
       }
     } catch (err) {
       setActionError(getFriendlyErrorMessage(err));
     } finally {
-      setComposerSending(false);
-      setComposerProgress(0);
+      setStaffDraftSending(targetKey, false);
     }
   };
 
   const handleAutoSendOfficeVoice = useCallback(
     async (voiceNote: VoiceNoteAttachment) => {
       if (composerSending) return;
+      const targetKey = staffDraftKey;
+      const targetRecipient = composerRecipient;
       setActionError(null);
-      setComposerSending(true);
+      setStaffDraftSending(targetKey, true);
       try {
         await sendOfficeReturnVoiceNote({
           fromPc: receivingPc,
-          recipientRole: composerRecipient,
+          recipientRole: targetRecipient,
           voiceNote,
         });
       } catch (err) {
         setActionError(getFriendlyErrorMessage(err));
       } finally {
-        setComposerSending(false);
+        setStaffDraftSending(targetKey, false);
       }
     },
-    [composerRecipient, composerSending, receivingPc]
+    [composerRecipient, composerSending, receivingPc, staffDraftKey, setStaffDraftSending]
   );
 
   const {
@@ -1632,13 +1879,34 @@ export function DesktopMessengerView({
           messages={activePcThread.messages}
           savedIds={savedTransferIds}
           autoSaveError={autoSaveError}
+          hasOpenModal={hasOpenModal || managePcsModal.open || pcSelectorOpen}
+          draftsByPeer={pcDrafts}
+          onUpdatePeerDraft={handleUpdatePcDraft}
+          sendingPeers={pcSendingPeers}
+          onSetPeerSending={handleSetPcSending}
+          abortControllersRef={pcAbortControllersRef}
           onDismissAutoSaveError={onDismissAutoSaveError}
           onOpenPreview={onOpenPreview}
           onLocalWifiMessageSent={onLocalPcWifiMessageSent}
           onDeleteMessages={onDeletePcMessages}
         />
       ) : (
-      <section className="flex-1 flex flex-col min-w-0 bg-[#F1F5F9]">
+      <ChatFileDropZone
+        destinationLabel={mobileDestinationLabel}
+        transportHint="Cloud relay · up to 50 MB per file"
+        sharedWarning={mobileSharedWarning}
+        disabled={
+          composerSending ||
+          officeRecording ||
+          officeRecordingLocked ||
+          deleteDialog !== null ||
+          managePcsModal.open ||
+          pcSelectorOpen ||
+          hasOpenModal
+        }
+        onDropFiles={(files, rejected) => void handleEnqueueStaffFiles(files, rejected)}
+        className="flex-1 flex flex-col min-w-0 bg-[#F1F5F9]"
+      >
         {/* Chat Thread Header */}
         <header className="pwa-titlebar-drag pwa-wco-right-safe h-14 shrink-0 bg-white border-b border-slate-200/80 px-5 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
@@ -2248,7 +2516,6 @@ export function DesktopMessengerView({
                             type="button"
                             onClick={() => {
                               setReplyTarget(item);
-                              setComposerFile(null);
                               composerInputRef.current?.focus();
                             }}
                             aria-label="Reply"
@@ -2318,7 +2585,7 @@ export function DesktopMessengerView({
         <div className="shrink-0 bg-white border-t border-slate-200 px-4 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-2">
           {/* Quoted Reply Context OR Recipient Role + Quick Chips Strip */}
           <div className="flex items-center justify-between gap-2 flex-wrap">
-            {replyTarget ? (
+            {replyTarget && queuedStaffItems.length === 0 ? (
               <div className="flex items-center gap-2 bg-slate-100 rounded-lg px-2.5 py-1 text-xs text-slate-700 min-w-0 max-w-md">
                 <Reply className="w-3.5 h-3.5 text-orange-600 shrink-0" />
                 <span className="truncate">
@@ -2343,7 +2610,7 @@ export function DesktopMessengerView({
                   htmlFor="sitedrop-pc-recipient-select"
                   className="text-slate-500 font-medium whitespace-nowrap"
                 >
-                  To mobile:
+                  To mobile role:
                 </label>
                 <select
                   id="sitedrop-pc-recipient-select"
@@ -2367,7 +2634,7 @@ export function DesktopMessengerView({
             )}
 
             {/* 1-Tap Quick Reply Chips */}
-            {effectiveReplyTarget && !composerFile && (
+            {effectiveReplyTarget && queuedStaffItems.length === 0 && (
               <div className="flex items-center gap-1.5 flex-wrap">
                 {QUICK_REPLY_CHIPS.map((chip) => (
                   <button
@@ -2384,52 +2651,32 @@ export function DesktopMessengerView({
             )}
           </div>
 
-          {/* Attached File Chip for PC -> Mobile Send */}
-          {composerFile && (
-            <div className="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 animate-msg-in">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <FileTypeIcon
-                  ext={composerFile.name.split('.').pop()?.toLowerCase() || 'file'}
-                  size="sm"
-                />
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold text-slate-900 truncate">
-                    {composerFile.name}
-                  </p>
-                  <p className="text-[11px] text-slate-500 font-mono tabular-nums">
-                    {formatFileSize(composerFile.size)} · Sending to {composerRecipient}
-                  </p>
-                </div>
-              </div>
-              {composerSending ? (
-                <span className="text-xs font-mono tabular-nums text-orange-700 font-semibold">
-                  {composerProgress}%
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setComposerFile(null)}
-                  aria-label="Remove attached file"
-                  className="p-1 text-slate-400 hover:text-slate-900 transition-transform duration-150 active:scale-90 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              )}
-            </div>
-          )}
+          {/* Removable Multi-File Attachment Queue for PC -> Mobile Send */}
+          <AttachmentQueueTray
+            items={queuedStaffItems}
+            destinationLabel={mobileDestinationLabel}
+            sharedWarning={mobileSharedWarning}
+            sending={composerSending}
+            onRemoveItem={handleRemoveStaffItem}
+            onClearAll={handleClearStaffQueue}
+            onRetryFailed={handleRetryFailedStaff}
+            onRetryItem={handleRetrySingleStaffItem}
+            onCancelSending={handleCancelStaffSending}
+          />
 
           {/* Input Row */}
           <form onSubmit={(e) => void handleComposerSubmit(e)} className="flex items-end gap-2">
             <input
               ref={fileInputRef}
               type="file"
-              accept={FILE_INPUT_ACCEPT}
+              multiple
               onChange={handleComposerFilePick}
               className="sr-only"
             />
             <input
               ref={galleryInputRef}
               type="file"
+              multiple
               accept={IMAGE_INPUT_ACCEPT}
               onChange={handleComposerFilePick}
               className="sr-only"
@@ -2471,10 +2718,15 @@ export function DesktopMessengerView({
                       ref={composerInputRef}
                       value={composerText}
                       disabled={composerSending}
-                      onChange={setComposerText}
+                      onChange={(nextVal) =>
+                        updateStaffDraft(staffDraftKey, (prev) => ({
+                          ...prev,
+                          note: nextVal,
+                        }))
+                      }
                       onEnterSubmit={() => void handleComposerSubmit()}
                       maxLength={
-                        replyTarget
+                        replyTarget && queuedStaffItems.length === 0
                           ? BLUEPRINT_LIMITS.PC_REPLY_MAX_LENGTH
                           : BLUEPRINT_LIMITS.NOTE_MAX_LENGTH
                       }
@@ -2484,7 +2736,7 @@ export function DesktopMessengerView({
                   </div>
                 )}
 
-                {!officeRecording && (composerText.trim().length > 0 || Boolean(composerFile)) ? (
+                {!officeRecording && (composerText.trim().length > 0 || queuedStaffItems.length > 0) ? (
                   <button
                     type="submit"
                     disabled={composerSending}
@@ -2530,7 +2782,7 @@ export function DesktopMessengerView({
             )}
           </form>
         </div>
-      </section>
+      </ChatFileDropZone>
       )}
 
       {/* Simple Local Delete Confirmation Dialog */}

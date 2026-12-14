@@ -2,7 +2,9 @@ import {
   NativeShareUnavailableError,
   TransferCanceledError,
   UncertainDeliveryError,
+  getAndroidLanErrorCode,
   isNativeShareUnavailableError,
+  isPerFileLanError,
   isTransferCanceledError,
   isTransferTimeoutError,
   isUncertainDeliveryError,
@@ -479,6 +481,7 @@ export interface TransferBatchResult<TMeta = unknown> {
   failedRetryItems: TransferQueueItem<TMeta>[];
   skippedLargeNativeItems: TransferQueueItem<TMeta>[];
   unavailableShareItems: TransferQueueItem<TMeta>[];
+  itemErrors: Record<string, Error>;
   noteDelivered: boolean;
   canceled: boolean;
   usedFastLan: boolean;
@@ -540,6 +543,7 @@ export async function runTransferBatch<TMeta = unknown>(
   const uncertainSet = new Set<string>();
   const unavailableSet = new Set<string>();
   const skippedLargeSet = new Set<string>();
+  const itemErrors: Record<string, Error> = {};
 
   // Initialize per-item destination tracking maps
   for (const item of items) {
@@ -554,6 +558,13 @@ export async function runTransferBatch<TMeta = unknown>(
   let finalTransport: TransferMode | null = null;
   let firstError: Error | null = null;
   let canceled = signal.aborted;
+
+  const recordItemError = (itemId: string, err: Error) => {
+    itemErrors[itemId] = err;
+    if (firstError === null) {
+      firstError = err;
+    }
+  };
 
   const tracker = new BatchProgressTracker(
     items.map((item) => item.file),
@@ -574,6 +585,7 @@ export async function runTransferBatch<TMeta = unknown>(
   ) => {
     if (confirmedSet.has(item.id)) return;
     confirmedSet.add(item.id);
+    delete itemErrors[item.id];
     if (item.originalIndex === 0) {
       noteDelivered = true;
     }
@@ -595,6 +607,7 @@ export async function runTransferBatch<TMeta = unknown>(
         failedRetryItems: [],
         skippedLargeNativeItems: [],
         unavailableShareItems: [],
+        itemErrors: {},
         noteDelivered: false,
         canceled,
         usedFastLan: false,
@@ -616,16 +629,18 @@ export async function runTransferBatch<TMeta = unknown>(
     let shouldAttemptFallback = lanDestinations.length === 0;
 
     if (lanDestinations.length > 0) {
-      const hasOver50MbFile = items.some(
+      const hasEligibleFallbackFile = items.some(
         (item) =>
-          item.file.size > BLUEPRINT_LIMITS.CLOUD_FILE_SIZE_MAX_BYTES ||
-          isOversizedNativeFile(item.file)
+          !isOversizedNativeFile(item.file) &&
+          item.file.size <=
+            (canUseDirectWifi()
+              ? BLUEPRINT_LIMITS.WIFI_FILE_SIZE_MAX_BYTES
+              : BLUEPRINT_LIMITS.CLOUD_FILE_SIZE_MAX_BYTES)
       );
 
       let lanConfirmedAny = false;
       let stopSchedulingLan = false;
       let lanNextSlot = 0;
-      let lanFatalError: Error | null = null;
 
       tracker.setTransport('wifi', { isFastLan: true, connectingWifi: false });
       tracker.flush();
@@ -669,7 +684,17 @@ export async function runTransferBatch<TMeta = unknown>(
               // Native share handle unavailable — do not try other IPs
               return { ok: false, error: toError(err, 'Shared file unavailable.'), uncertain: false };
             }
-            lastErr = toError(err, `Local Wi-Fi upload to ${group.pcName} failed.`);
+            const errObj = toError(err, `Local Wi-Fi upload to ${group.pcName} failed.`);
+            const androidCode = getAndroidLanErrorCode(errObj);
+            if (
+              androidCode === 'PICK_MISSING' ||
+              androidCode === 'SOURCE_READ' ||
+              androidCode === 'PC_HTTP_500'
+            ) {
+              // File-specific / PC-disk failure: trying an alternate IP for the same PC won't help
+              return { ok: false, error: errObj, uncertain: false };
+            }
+            lastErr = errObj;
             // Try next alternate IP for this logical PC if available
           } finally {
             releasePermit();
@@ -680,7 +705,7 @@ export async function runTransferBatch<TMeta = unknown>(
       };
 
       const runLanWorker = async () => {
-        while (!stopSchedulingLan && !signal.aborted && lanFatalError === null) {
+        while (!stopSchedulingLan && !signal.aborted) {
           const slotIndex = lanNextSlot++;
           if (slotIndex >= total) break;
 
@@ -758,11 +783,11 @@ export async function runTransferBatch<TMeta = unknown>(
               if (outcome.uncertain) {
                 uncertainDests.add(group.pcKey);
                 itemHadUncertain = true;
-                if (firstError === null) firstError = outcome.error;
+                recordItemError(item.id, outcome.error);
               } else if (isNativeShareUnavailableError(outcome.error)) {
                 itemUnavailableErr = outcome.error;
                 unavailableSet.add(item.id);
-                if (firstError === null) firstError = outcome.error;
+                recordItemError(item.id, outcome.error);
                 break;
               } else {
                 itemTransportErr = outcome.error;
@@ -794,8 +819,8 @@ export async function runTransferBatch<TMeta = unknown>(
               // Do not risk duplicating the note if item 0 may already have reached PC
               noteDelivered = true;
             }
-            if (itemTransportErr && firstError === null) {
-              firstError = itemTransportErr;
+            if (itemTransportErr && !itemErrors[item.id]) {
+              recordItemError(item.id, itemTransportErr);
             }
             continue;
           }
@@ -806,12 +831,31 @@ export async function runTransferBatch<TMeta = unknown>(
           }
 
           if (itemTransportErr) {
-            onClearLanCache?.();
             // Do NOT release native shared file on retryable LAN failure!
+            const perFileErr = isPerFileLanError(itemTransportErr);
+            const androidCode = getAndroidLanErrorCode(itemTransportErr);
+
+            // Clear stale LAN cache for network/stream errors (not local picker/source read issues)
+            if (
+              androidCode !== 'PICK_MISSING' &&
+              androidCode !== 'SOURCE_READ' &&
+              androidCode !== 'PC_HTTP_500'
+            ) {
+              onClearLanCache?.();
+            }
+
+            if (perFileErr) {
+              // Per-file LAN failure (PICK_MISSING, SOURCE_READ, LAN_STREAM, PC_HTTP_500):
+              // NEVER fail the entire batch — record error for this file and continue remaining files!
+              recordItemError(item.id, itemTransportErr);
+              continue;
+            }
+
             const canFallBackToCloud =
               !lanConfirmedAny &&
-              !(lanPingSucceeded && hasOver50MbFile) &&
-              confirmedDests.size === 0;
+              confirmedDests.size === 0 &&
+              hasEligibleFallbackFile &&
+              !(lanPingSucceeded && !hasEligibleFallbackFile);
 
             if (canFallBackToCloud) {
               // Stop scheduling NEW LAN work immediately; allow any already in-flight LAN worker to settle cleanly!
@@ -826,13 +870,10 @@ export async function runTransferBatch<TMeta = unknown>(
               return;
             }
 
-            // Already confirmed some LAN deliveries or verified LAN with >50 MB files:
-            // keep failed item(s) intact for LAN retry instead of misleading Cloud fallback.
-            stopSchedulingLan = true;
-            if (lanFatalError === null) {
-              lanFatalError = itemTransportErr;
-            }
-            return;
+            // Already confirmed some LAN deliveries, multi-PC partial failure, or LAN-only oversized batch:
+            // keep failed item(s) intact for LAN retry AND continue sending all remaining files!
+            recordItemError(item.id, itemTransportErr);
+            continue;
           }
         }
       };
@@ -843,11 +884,6 @@ export async function runTransferBatch<TMeta = unknown>(
       if (signal.aborted) {
         canceled = true;
         throw new TransferCanceledError();
-      }
-
-      if (lanFatalError !== null) {
-        firstError = lanFatalError;
-        shouldAttemptFallback = false;
       }
 
       if (fellBackFromLan) {
@@ -872,6 +908,10 @@ export async function runTransferBatch<TMeta = unknown>(
         if (isOversizedNativeFile(item.file)) {
           // Keep oversized native shared files UNRELEASED for LAN retry
           skippedLargeSet.add(item.id);
+          recordItemError(
+            item.id,
+            new Error('Files over 50 MB require Office Wi-Fi with the PC app open.')
+          );
           continue;
         }
 
@@ -882,60 +922,73 @@ export async function runTransferBatch<TMeta = unknown>(
       if (fallbackEntries.length === 0) {
         if (skippedLargeSet.size > 0 && confirmedSet.size === 0 && uncertainSet.size === 0) {
           firstError = new Error(
-            'Shared files over 50 MB require Office Wi-Fi Fast LAN with the PC app open.'
+            'Files over 50 MB require Office Wi-Fi with the PC app open.'
           );
         }
       } else {
-        const oversizedForWebRtc = fallbackEntries.find(
-          ({ item }) => item.file.size > BLUEPRINT_LIMITS.WIFI_FILE_SIZE_MAX_BYTES
-        );
-        if (oversizedForWebRtc) {
-          firstError = new Error(
-            'Files over 250 MB require the SiteDrop Windows app open on the same Office Wi-Fi.'
+        // Wait for WebRTC preconnector AT MOST ONCE per batch (never per file)
+        if (canUseDirectWifi() && !hasOpenWifiChannel() && waitForOpenWifiChannelOnce) {
+          tracker.setTransport('wifi', { isFastLan: false, connectingWifi: true });
+          tracker.flush();
+          await waitForOpenWifiChannelOnce();
+          if (signal.aborted) {
+            canceled = true;
+            throw new TransferCanceledError();
+          }
+        }
+
+        const wifiOpen = hasOpenWifiChannel();
+        const resolvedMode: TransferMode = wifiOpen ? 'wifi' : 'cloud';
+        finalTransport = resolvedMode;
+        onResolvedFallbackMode?.(resolvedMode);
+        tracker.setTransport(resolvedMode, { isFastLan: false, connectingWifi: false });
+        tracker.flush();
+
+        if (!wifiOpen && !isOnline()) {
+          const offlineErr = new Error(
+            'Connect to Office Wi-Fi with the PC app open, or turn on internet.'
           );
+          for (const { item } of fallbackEntries) {
+            recordItemError(item.id, offlineErr);
+          }
         } else {
-          // Wait for WebRTC preconnector AT MOST ONCE per batch (never per file)
-          if (canUseDirectWifi() && !hasOpenWifiChannel() && waitForOpenWifiChannelOnce) {
-            tracker.setTransport('wifi', { isFastLan: false, connectingWifi: true });
-            tracker.flush();
-            await waitForOpenWifiChannelOnce();
-            if (signal.aborted) {
-              canceled = true;
-              throw new TransferCanceledError();
+          // Apply size limits PER FILE (never reject the whole batch because one file exceeds the limit)
+          const eligibleEntries: Array<{ item: TransferQueueItem<TMeta>; slotIndex: number }> = [];
+          for (const entry of fallbackEntries) {
+            if (entry.item.file.size > BLUEPRINT_LIMITS.WIFI_FILE_SIZE_MAX_BYTES) {
+              recordItemError(
+                entry.item.id,
+                new Error(
+                  'Files over 250 MB require the SiteDrop Windows app open on the same Office Wi-Fi.'
+                )
+              );
+              continue;
             }
+            if (!wifiOpen && entry.item.file.size > BLUEPRINT_LIMITS.CLOUD_FILE_SIZE_MAX_BYTES) {
+              recordItemError(
+                entry.item.id,
+                new Error('Files over 50 MB require Office Wi-Fi with the PC app open.')
+              );
+              continue;
+            }
+            eligibleEntries.push(entry);
           }
 
-          const wifiOpen = hasOpenWifiChannel();
-          const resolvedMode: TransferMode = wifiOpen ? 'wifi' : 'cloud';
-          finalTransport = resolvedMode;
-          onResolvedFallbackMode?.(resolvedMode);
-          tracker.setTransport(resolvedMode, { isFastLan: false, connectingWifi: false });
-          tracker.flush();
-
-          if (!wifiOpen && !isOnline()) {
-            firstError = new Error(
-              'Connect to Office Wi-Fi with the PC app open, or turn on internet.'
-            );
-          } else if (
-            !wifiOpen &&
-            fallbackEntries.some(
-              ({ item }) => item.file.size > BLUEPRINT_LIMITS.CLOUD_FILE_SIZE_MAX_BYTES
-            )
-          ) {
-            firstError = new Error('Files over 50 MB require Office Wi-Fi with the PC app open.');
-          } else {
+          if (eligibleEntries.length > 0) {
             // Execute fallback uploads:
             // - Over Cloud: up to maxConcurrency (2) concurrent workers, with 1-at-a-time serialized native hydration
             // - Over WebRTC DataChannel: 1 sequential stream (matches existing WebRTC channel protocol)
-            const fallbackConcurrency = wifiOpen ? 1 : Math.min(maxConcurrency, fallbackEntries.length);
+            const fallbackConcurrency = wifiOpen
+              ? 1
+              : Math.min(maxConcurrency, eligibleEntries.length);
             let nextFallbackIdx = 0;
 
             const runFallbackWorker = async () => {
               while (!signal.aborted) {
                 const entryIdx = nextFallbackIdx++;
-                if (entryIdx >= fallbackEntries.length) break;
+                if (entryIdx >= eligibleEntries.length) break;
 
-                const { item, slotIndex } = fallbackEntries[entryIdx];
+                const { item, slotIndex } = eligibleEntries[entryIdx];
                 const lazyFile = item.file as NativeLazySharedFile;
                 let fileToUpload: File | null = item.file;
 
@@ -1027,20 +1080,19 @@ export async function runTransferBatch<TMeta = unknown>(
                   if (isUncertainDeliveryError(err)) {
                     uncertainSet.add(item.id);
                     if (item.originalIndex === 0) noteDelivered = true;
-                    if (firstError === null) firstError = toError(err, 'Delivery confirmation lost.');
+                    recordItemError(item.id, toError(err, 'Delivery confirmation lost.'));
                   } else if (isNativeShareUnavailableError(err)) {
                     unavailableSet.add(item.id);
-                    if (firstError === null) {
-                      firstError = toError(
+                    recordItemError(
+                      item.id,
+                      toError(
                         err,
                         'Shared file could not be read from device. Please share it again.'
-                      );
-                    }
+                      )
+                    );
                   } else {
                     // Retryable failure: DO NOT release native shared file! Keep it ready for retry.
-                    if (firstError === null) {
-                      firstError = toError(err, 'Could not send file.');
-                    }
+                    recordItemError(item.id, toError(err, 'Could not send file.'));
                   }
                 }
               }
@@ -1107,6 +1159,7 @@ export async function runTransferBatch<TMeta = unknown>(
     failedRetryItems,
     skippedLargeNativeItems,
     unavailableShareItems,
+    itemErrors,
     noteDelivered,
     canceled,
     usedFastLan,

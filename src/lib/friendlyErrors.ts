@@ -104,11 +104,32 @@ export function getFriendlyErrorMessage(error: unknown): string {
   if (name === 'NativeShareUnavailableError') {
     return 'Shared file is no longer available on this device. Please share it again.';
   }
+  if (name === 'UncertainDeliveryError' || combined.includes('ack_lost')) {
+    return 'Upload finished, but PC confirmation was lost. Check the PC before resending.';
+  }
+  if (combined.includes('pick_missing')) {
+    return 'Selected file could not be read from gallery. Please pick it again and retry.';
+  }
+  if (combined.includes('source_read')) {
+    return 'Could not read file from phone storage. Check file access and retry.';
+  }
+  if (combined.includes('pc_connect')) {
+    return 'Could not connect to the Office PC on local Wi-Fi. Make sure the PC app is open on the same Wi-Fi.';
+  }
+  if (combined.includes('lan_stream')) {
+    return 'Local Wi-Fi transfer was interrupted while streaming. Tap Retry to send again.';
+  }
+  if (combined.includes('pc_http_500')) {
+    return 'The Office PC could not save this file. Check disk space or the Auto-Save folder on the PC and retry.';
+  }
   if (name === 'TransferTimeoutError') {
     return 'Transfer stalled with no progress. Check connection and try again.';
   }
-  if (name === 'UncertainDeliveryError') {
-    return 'Upload finished, but PC confirmation was lost. Check the PC before resending.';
+  if (combined.includes('could not start native fast lan transfer')) {
+    return 'Selected file could not be read from gallery. Please pick it again and retry.';
+  }
+  if (combined.includes('could not reach office pc on local wi-fi')) {
+    return 'Could not connect to the Office PC on local Wi-Fi. Make sure the PC app is open on the same Wi-Fi.';
   }
 
   // 1. Offline / Network failures

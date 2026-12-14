@@ -47,7 +47,38 @@ export class NativeShareUnavailableError extends Error {
   }
 }
 
+export type AndroidLanErrorCode =
+  | 'PICK_MISSING'
+  | 'SOURCE_READ'
+  | 'PC_CONNECT'
+  | 'LAN_STREAM'
+  | 'PC_HTTP_500'
+  | 'ACK_LOST';
+
+const ANDROID_LAN_ERROR_CODES: readonly AndroidLanErrorCode[] = [
+  'PICK_MISSING',
+  'SOURCE_READ',
+  'PC_CONNECT',
+  'LAN_STREAM',
+  'PC_HTTP_500',
+  'ACK_LOST',
+];
+
+export class LanTransferError extends Error {
+  readonly code: AndroidLanErrorCode;
+  readonly statusCode?: number;
+
+  constructor(code: AndroidLanErrorCode, message: string, statusCode?: number) {
+    super(message);
+    this.name = 'LanTransferError';
+    this.code = code;
+    this.statusCode = statusCode;
+  }
+}
+
 export class UncertainDeliveryError extends Error {
+  readonly code: AndroidLanErrorCode = 'ACK_LOST';
+
   constructor(
     message = 'Upload finished sending, but PC confirmation was lost. Check the PC before retrying.'
   ) {
@@ -78,7 +109,98 @@ export function isNativeShareUnavailableError(error: unknown): boolean {
 export function isUncertainDeliveryError(error: unknown): boolean {
   if (error instanceof UncertainDeliveryError) return true;
   if (error instanceof Error && error.name === 'UncertainDeliveryError') return true;
+  if (error instanceof LanTransferError && error.code === 'ACK_LOST') return true;
   return false;
+}
+
+export function isLanTransferError(error: unknown): error is LanTransferError {
+  if (error instanceof LanTransferError) return true;
+  return (
+    error instanceof Error &&
+    error.name === 'LanTransferError' &&
+    'code' in error &&
+    typeof (error as { code?: unknown }).code === 'string'
+  );
+}
+
+export function parseAndroidLanErrorCode(
+  statusCode: number,
+  detail: string
+): AndroidLanErrorCode | null {
+  const candidates: string[] = [];
+  const trimmed = (detail || '').trim();
+  if (trimmed) {
+    candidates.push(trimmed);
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+        for (const key of ['code', 'errorCode', 'error', 'message', 'reason']) {
+          if (typeof parsed[key] === 'string' && parsed[key].trim()) {
+            candidates.push(parsed[key].trim());
+          }
+        }
+      } catch {
+        // Ignore malformed JSON
+      }
+    }
+  }
+
+  for (const text of candidates) {
+    const upper = text.toUpperCase();
+    for (const code of ANDROID_LAN_ERROR_CODES) {
+      if (
+        upper === code ||
+        upper.startsWith(`${code}:`) ||
+        upper.startsWith(`${code} `) ||
+        upper.includes(code)
+      ) {
+        return code;
+      }
+    }
+  }
+
+  if (Number.isFinite(statusCode) && statusCode >= 500) {
+    return 'PC_HTTP_500';
+  }
+
+  return null;
+}
+
+export function getAndroidLanErrorCode(error: unknown): AndroidLanErrorCode | null {
+  if (isUncertainDeliveryError(error)) return 'ACK_LOST';
+  if (isLanTransferError(error)) return error.code;
+  if (error && typeof error === 'object' && 'code' in error) {
+    const rawCode = String((error as { code?: unknown }).code || '').toUpperCase();
+    if (ANDROID_LAN_ERROR_CODES.includes(rawCode as AndroidLanErrorCode)) {
+      return rawCode as AndroidLanErrorCode;
+    }
+  }
+  const msg =
+    typeof error === 'string'
+      ? error
+      : error instanceof Error
+        ? error.message
+        : '';
+  return parseAndroidLanErrorCode(0, msg);
+}
+
+/**
+ * Returns true when a LAN upload error applies to a single file (or single transfer stream)
+ * rather than proving the target PC is completely unreachable on the network.
+ * Per-file errors must NEVER abort the remaining files in a bulk transfer batch.
+ */
+export function isPerFileLanError(error: unknown): boolean {
+  if (isNativeShareUnavailableError(error) || isUncertainDeliveryError(error)) {
+    return true;
+  }
+  const code = getAndroidLanErrorCode(error);
+  return (
+    code === 'PICK_MISSING' ||
+    code === 'SOURCE_READ' ||
+    code === 'LAN_STREAM' ||
+    code === 'PC_HTTP_500' ||
+    code === 'ACK_LOST'
+  );
 }
 
 export interface LanUploadResult {
@@ -327,6 +449,29 @@ function ensureGlobalLanCallbacksRegistered(): void {
       settleNativeLanUpload(uploadId, { ok: false, error: new TransferCanceledError() });
       return;
     }
+
+    const androidCode = parseAndroidLanErrorCode(resolvedStatus, detail);
+    if (androidCode === 'ACK_LOST') {
+      settleNativeLanUpload(uploadId, {
+        ok: false,
+        error: new UncertainDeliveryError(
+          detail || 'ACK_LOST: Upload finished, but PC confirmation was lost.'
+        ),
+      });
+      return;
+    }
+    if (androidCode) {
+      settleNativeLanUpload(uploadId, {
+        ok: false,
+        error: new LanTransferError(
+          androidCode,
+          detail || `${androidCode}: Local Wi-Fi transfer failed.`,
+          resolvedStatus
+        ),
+      });
+      return;
+    }
+
     if (lowerDetail.includes('timeout') || lowerDetail.includes('timed out')) {
       settleNativeLanUpload(uploadId, {
         ok: false,
@@ -507,7 +652,9 @@ function resolveLanEndpointForPc(
   const normalizedTarget = normalizePcKey(pcName);
   if (!normalizedTarget || normalizedTarget === 'all pcs') return null;
 
-  if (!options?.skipCache) {
+  if (options?.skipCache) {
+    clearCachedLanPc(normalizedTarget);
+  } else {
     const cached = getFreshCachedLanPc(normalizedTarget);
     if (cached) return cached;
   }
@@ -812,7 +959,11 @@ export function uploadFileToLanPc(
         } else {
           settleNativeLanUpload(uploadId, {
             ok: false,
-            error: new Error('Could not start native Fast LAN transfer.'),
+            error: new LanTransferError(
+              'PICK_MISSING',
+              'PICK_MISSING: Could not locate the selected file from gallery.',
+              0
+            ),
           });
         }
       }
@@ -926,6 +1077,14 @@ export function uploadFileToLanPc(
           statusCode: xhr.status,
           body: xhr.responseText || '',
         });
+      } else if (xhr.status >= 500) {
+        settleError(
+          new LanTransferError(
+            'PC_HTTP_500',
+            `PC_HTTP_500: Office PC failed to save file (HTTP ${xhr.status}).`,
+            xhr.status
+          )
+        );
       } else {
         settleError(new Error(`LAN upload failed (HTTP ${xhr.status}).`));
       }
@@ -935,11 +1094,13 @@ export function uploadFileToLanPc(
       if (lastUploadedBytes > 0 && file.size > 0 && lastUploadedBytes >= file.size) {
         settleError(
           new UncertainDeliveryError(
-            'Upload finished sending, but PC confirmation was lost. Check the PC before retrying.'
+            'ACK_LOST: Upload finished sending, but PC confirmation was lost. Check the PC before retrying.'
           )
         );
       } else {
-        settleError(new Error('Could not reach Office PC on local Wi-Fi.'));
+        settleError(
+          new LanTransferError('PC_CONNECT', 'PC_CONNECT: Could not reach Office PC on local Wi-Fi.', 0)
+        );
       }
     };
 

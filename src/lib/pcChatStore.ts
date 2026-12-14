@@ -26,6 +26,7 @@ import {
 } from '../types';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import {
+  TransferCanceledError,
   extractNonLoopbackIpv4s,
   isValidNonLoopbackIpv4,
   normalizeLanPort,
@@ -48,11 +49,8 @@ import {
   uploadFileToSupabaseStorage,
 } from './supabaseStorage';
 import {
-  extractSafeExtension,
   generateTransferDocId,
-  inferExtensionFromMimeType,
-  inferMimeTypeFromFile,
-  resolveSafeMimeType,
+  resolveSchemaSafeFileMeta,
   sanitizeFileName,
   sanitizeNote,
   sanitizeTransferMode,
@@ -310,11 +308,16 @@ export function isPcVoiceOnlyMessage(
 }
 
 export function isPcTextOnlyMessage(
-  msg: Pick<PcDirectMessage, 'fileName' | 'fileExt' | 'mimeType' | 'note' | 'fileUrl' | 'voiceNoteData'>
+  msg: Pick<
+    PcDirectMessage,
+    'fileName' | 'fileExt' | 'mimeType' | 'note' | 'fileUrl' | 'storagePath' | 'savedPath' | 'voiceNoteData'
+  >
 ): boolean {
   if (isPcVoiceOnlyMessage(msg)) return false;
   return (
     !msg.fileUrl &&
+    !msg.storagePath &&
+    !msg.savedPath &&
     (msg.fileName === 'PC_Message.txt' || msg.fileName === 'Quick Message.txt') &&
     (msg.fileExt === 'txt' || msg.mimeType === 'text/plain') &&
     msg.note.trim().length > 0
@@ -697,24 +700,30 @@ export async function sendPcDirectFileMessage(input: {
   mySessionId?: string;
   officePcs?: readonly OfficePc[];
   discoveredLanPcs?: readonly DesktopLanPcEndpoint[];
+  signal?: AbortSignal;
   onProgress?: (percent: number, mode: TransferMode) => void;
 }): Promise<SendPcFileResult> {
+  if (input.signal?.aborted) {
+    throw new TransferCanceledError();
+  }
   if (input.fromPc === input.toPc) {
     throw new Error('Cannot send a file to the same PC.');
   }
 
   const allowLargeLan = isDesktopPcLanAvailable();
-  const validationError = validateSelectedFile(input.file, { allowLargeLan });
+  const validationError = validateSelectedFile(input.file, {
+    allowAnyDesktopFile: true,
+    allowLargeLan,
+  });
   if (validationError) {
     throw new Error(validationError);
   }
 
-  const cleanFileName = sanitizeFileName(input.file.name);
-  const cleanFileExt =
-    extractSafeExtension(cleanFileName) || inferExtensionFromMimeType(input.file.type) || 'bin';
-  const cleanMimeType = (
-    inferMimeTypeFromFile(cleanFileName, input.file.type) || resolveSafeMimeType(cleanFileExt)
-  ).slice(0, BLUEPRINT_LIMITS.MIME_TYPE_MAX_LENGTH);
+  const {
+    fileName: cleanFileName,
+    fileExt: cleanFileExt,
+    mimeType: cleanMimeType,
+  } = resolveSchemaSafeFileMeta(input.file);
   const cleanNote = sanitizeNote(input.note || '');
   const pairKey = buildPcPairKey(input.fromPc, input.toPc);
   const messageId = generateTransferDocId();
@@ -726,6 +735,9 @@ export async function sendPcDirectFileMessage(input: {
     const endpoint = await resolveDesktopPeerLanEndpoint(input.toPc, input.officePcs ?? [], {
       discoveredOverride: input.discoveredLanPcs,
     });
+    if (input.signal?.aborted) {
+      throw new TransferCanceledError();
+    }
     if (endpoint) {
       let unsubscribeProgress: (() => void) | undefined;
       try {
@@ -825,8 +837,13 @@ export async function sendPcDirectFileMessage(input: {
         targetPc: input.toPc,
         taskTag: 'Save',
         note: cleanNote,
+        signal: input.signal,
         onProgress: (pct) => input.onProgress?.(pct, 'wifi'),
       });
+
+      if (input.signal?.aborted) {
+        throw new TransferCanceledError();
+      }
 
       if (deliveredViaWifi) {
         const localCopy = await saveLocalPcWifiMessage({
@@ -849,6 +866,10 @@ export async function sendPcDirectFileMessage(input: {
     }
   }
 
+  if (input.signal?.aborted) {
+    throw new TransferCanceledError();
+  }
+
   // 3. Priority 3: Cloud Relay — Direct binary upload to Supabase Storage (up to 50 MB, ZERO compression)
   const cloudSizeError = validateCloudFileSize(input.file);
   if (cloudSizeError) {
@@ -856,6 +877,9 @@ export async function sendPcDirectFileMessage(input: {
   }
 
   await ensureSharedOffice();
+  if (input.signal?.aborted) {
+    throw new TransferCanceledError();
+  }
   input.onProgress?.(2, 'cloud');
 
   const targetStoragePath = buildStoragePath('pc-messages', messageId, cleanFileName);
@@ -865,8 +889,13 @@ export async function sendPcDirectFileMessage(input: {
     cleanMimeType,
     (pct) => {
       input.onProgress?.(Math.min(96, Math.max(2, Math.round(pct * 0.96))), 'cloud');
-    }
+    },
+    input.signal
   );
+  if (input.signal?.aborted) {
+    void deleteFileFromSupabaseStorage(uploaded.storagePath);
+    throw new TransferCanceledError();
+  }
 
   const path = `offices/${SHARED_OFFICE_ID}/pcMessages/${messageId}`;
   const ref = doc(db, 'offices', SHARED_OFFICE_ID, 'pcMessages', messageId);
