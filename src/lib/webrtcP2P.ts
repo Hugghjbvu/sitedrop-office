@@ -36,6 +36,8 @@ import {
 } from './networkMode';
 import {
   extractSafeExtension,
+  inferExtensionFromMimeType,
+  inferMimeTypeFromFile,
   resolveSafeMimeType,
   sanitizeFileName,
   sanitizeNote,
@@ -622,9 +624,13 @@ export function startWebRtcReceiver(options: {
 
               // Reassemble 100% original uncompressed bytes into a Blob
               const safeName = sanitizeFileName(currentMeta.fileName);
-              const safeExt = extractSafeExtension(safeName) || currentMeta.fileExt || 'bin';
+              const safeExt =
+                extractSafeExtension(safeName) ||
+                currentMeta.fileExt ||
+                inferExtensionFromMimeType(currentMeta.mimeType) ||
+                'bin';
               const safeMime =
-                currentMeta.mimeType ||
+                inferMimeTypeFromFile(safeName, currentMeta.mimeType) ||
                 resolveSafeMimeType(safeExt) ||
                 'application/octet-stream';
               const blob = new Blob(chunksToSave, { type: safeMime });
@@ -943,8 +949,10 @@ async function streamFileOverOpenChannel(
   if (channel.readyState !== 'open') return false;
 
   const cleanFileName = sanitizeFileName(input.file.name);
-  const cleanFileExt = extractSafeExtension(cleanFileName) || 'bin';
-  const cleanMimeType = resolveSafeMimeType(cleanFileExt);
+  const cleanFileExt =
+    extractSafeExtension(cleanFileName) || inferExtensionFromMimeType(input.file.type) || 'bin';
+  const cleanMimeType =
+    inferMimeTypeFromFile(cleanFileName, input.file.type) || resolveSafeMimeType(cleanFileExt);
 
   let cleanupAckListeners = () => {};
   const ackPromise = new Promise<boolean>((resolve) => {

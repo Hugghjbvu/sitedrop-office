@@ -4,7 +4,12 @@
  * with real-time XMLHttpRequest upload progress and supports clean deletion.
  */
 
-import { TransferCanceledError } from './lanTransfer';
+import {
+  DEFAULT_XHR_INACTIVITY_TIMEOUT_MS,
+  NativeShareUnavailableError,
+  TransferCanceledError,
+  TransferTimeoutError,
+} from './lanTransfer';
 
 const DEFAULT_SUPABASE_URL = 'https://xgnlaagceqliflzvhhge.supabase.co';
 const DEFAULT_SUPABASE_PUBLISHABLE_KEY =
@@ -19,17 +24,17 @@ function readEnvOrDefault(raw: unknown, fallback: string): string {
 }
 
 export const SUPABASE_URL = readEnvOrDefault(
-  import.meta.env.VITE_SUPABASE_URL,
+  import.meta.env?.VITE_SUPABASE_URL,
   DEFAULT_SUPABASE_URL
 ).replace(/\/+$/, '');
 
 export const SUPABASE_KEY = readEnvOrDefault(
-  import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || import.meta.env.VITE_SUPABASE_ANON_KEY,
+  import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY || import.meta.env?.VITE_SUPABASE_ANON_KEY,
   DEFAULT_SUPABASE_PUBLISHABLE_KEY
 );
 
 export const SUPABASE_STORAGE_BUCKET = readEnvOrDefault(
-  import.meta.env.VITE_SUPABASE_STORAGE_BUCKET,
+  import.meta.env?.VITE_SUPABASE_STORAGE_BUCKET,
   DEFAULT_SUPABASE_BUCKET
 );
 
@@ -116,11 +121,20 @@ export function uploadFileToSupabaseStorage(
   file: File,
   storagePath: string,
   mimeType: string,
-  onProgress?: (percent: number) => void,
-  signal?: AbortSignal
+  onProgress?: (percent: number, uploadedBytes?: number) => void,
+  signal?: AbortSignal,
+  inactivityTimeoutMs = DEFAULT_XHR_INACTIVITY_TIMEOUT_MS
 ): Promise<SupabaseUploadResult> {
   if (signal?.aborted) {
     return Promise.reject(new TransferCanceledError());
+  }
+
+  // Never upload an unhydrated zero-byte native placeholder to Cloud storage
+  const nativeMeta = file as File & { __nativeShareId?: string };
+  if (nativeMeta.__nativeShareId) {
+    return Promise.reject(
+      new NativeShareUnavailableError('Shared file must be read from device before Cloud upload.')
+    );
   }
 
   const encodedPath = encodeStoragePath(storagePath);
@@ -130,6 +144,8 @@ export function uploadFileToSupabaseStorage(
   return new Promise<SupabaseUploadResult>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', endpoint, true);
+    // Never impose a fixed total duration on a progressing upload
+    xhr.timeout = 0;
     xhr.setRequestHeader('apikey', SUPABASE_KEY);
     if (isLegacyJwtKey(SUPABASE_KEY)) {
       xhr.setRequestHeader('Authorization', `Bearer ${SUPABASE_KEY}`);
@@ -138,43 +154,103 @@ export function uploadFileToSupabaseStorage(
     xhr.setRequestHeader('x-upsert', 'true');
     xhr.setRequestHeader('cache-control', '3600');
 
-    const onAbort = () => {
-      xhr.abort();
+    let settled = false;
+    let abortedByWatchdog = false;
+    let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
+    const timeoutMs =
+      typeof inactivityTimeoutMs === 'number' && inactivityTimeoutMs > 0
+        ? inactivityTimeoutMs
+        : DEFAULT_XHR_INACTIVITY_TIMEOUT_MS;
+
+    const clearWatchdog = () => {
+      if (watchdogTimer !== null) {
+        clearTimeout(watchdogTimer);
+        watchdogTimer = null;
+      }
     };
+
+    const armWatchdog = () => {
+      clearWatchdog();
+      watchdogTimer = setTimeout(() => {
+        if (settled) return;
+        abortedByWatchdog = true;
+        try {
+          xhr.abort();
+        } catch {
+          // Ignore abort error
+        }
+        settleError(new TransferTimeoutError('Cloud upload stalled due to network inactivity.'));
+      }, timeoutMs);
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      abortedByWatchdog = false;
+      try {
+        xhr.abort();
+      } catch {
+        // Ignore abort error
+      }
+      settleError(new TransferCanceledError());
+    };
+
     const cleanup = () => {
+      clearWatchdog();
       signal?.removeEventListener('abort', onAbort);
     };
+
+    const settleOk = (result: SupabaseUploadResult) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      onProgress?.(100, file.size);
+      resolve(result);
+    };
+
+    const settleError = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
     signal?.addEventListener('abort', onAbort, { once: true });
 
     xhr.upload.onprogress = (event) => {
+      armWatchdog();
       if (!event.lengthComputable || event.total <= 0) return;
       const pct = Math.max(1, Math.min(99, Math.round((event.loaded / event.total) * 100)));
-      onProgress?.(pct);
+      onProgress?.(pct, event.loaded);
     };
 
     xhr.onload = () => {
-      cleanup();
       if (xhr.status >= 200 && xhr.status < 300) {
-        onProgress?.(100);
-        resolve({
+        settleOk({
           storagePath,
           fileUrl: getPublicFileUrl(storagePath),
         });
       } else {
-        reject(new Error(extractSupabaseErrorMessage(xhr.status, xhr.responseText || '')));
+        settleError(new Error(extractSupabaseErrorMessage(xhr.status, xhr.responseText || '')));
       }
     };
 
     xhr.onerror = () => {
-      cleanup();
-      reject(new Error('Network error while uploading file to Cloud storage.'));
+      settleError(new Error('Network error while uploading file to Cloud storage.'));
+    };
+
+    xhr.ontimeout = () => {
+      settleError(new TransferTimeoutError('Cloud upload timed out.'));
     };
 
     xhr.onabort = () => {
-      cleanup();
-      reject(new TransferCanceledError());
+      if (abortedByWatchdog) {
+        settleError(new TransferTimeoutError('Cloud upload stalled due to network inactivity.'));
+      } else {
+        settleError(new TransferCanceledError());
+      }
     };
 
+    armWatchdog();
     xhr.send(file);
   });
 }

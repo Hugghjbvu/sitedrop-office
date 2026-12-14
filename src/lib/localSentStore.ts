@@ -1,9 +1,31 @@
 import type { LocalSentItem } from '../types';
 
 const STORAGE_KEY = 'sitedrop_mobile_sent_v1';
-const MAX_STORED_ITEMS = 65;
+export const MAX_STORED_LOCAL_SENT_ITEMS = 65;
+const FLUSH_DEBOUNCE_MS = 150;
 
-export function loadLocalSentItems(): LocalSentItem[] {
+let cachedItems: LocalSentItem[] | null = null;
+let dirty = false;
+let flushTimer: ReturnType<typeof setTimeout> | null = null;
+let lifecycleListenersRegistered = false;
+
+function registerLifecycleFlush(): void {
+  if (lifecycleListenersRegistered || typeof window === 'undefined') return;
+  lifecycleListenersRegistered = true;
+  window.addEventListener('pagehide', () => {
+    flushLocalSentStore();
+  });
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        flushLocalSentStore();
+      }
+    });
+  }
+}
+
+function readFromStorage(): LocalSentItem[] {
+  if (typeof localStorage === 'undefined') return [];
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return [];
@@ -18,41 +40,16 @@ export function loadLocalSentItems(): LocalSentItem[] {
   }
 }
 
-export function saveLocalSentItem(item: LocalSentItem): LocalSentItem[] {
-  const existing = loadLocalSentItems().filter((x) => x.id !== item.id);
-  const next = [...existing, item].slice(-MAX_STORED_ITEMS);
-  persistItems(next);
-  return next;
-}
-
-export function updateLocalSentItemThumb(
-  id: string,
-  imageThumbDataUrl: string
-): LocalSentItem[] {
-  const existing = loadLocalSentItems();
-  let changed = false;
-  const next = existing.map((entry) => {
-    if (entry.id === id) {
-      changed = true;
-      return { ...entry, imageThumbDataUrl };
-    }
-    return entry;
-  });
-  if (changed) {
-    persistItems(next);
+function ensureCache(): LocalSentItem[] {
+  registerLifecycleFlush();
+  if (cachedItems === null) {
+    cachedItems = readFromStorage();
   }
-  return next;
+  return cachedItems;
 }
 
-export function removeLocalSentItems(ids: string[]): LocalSentItem[] {
-  if (ids.length === 0) return loadLocalSentItems();
-  const removeSet = new Set(ids);
-  const next = loadLocalSentItems().filter((x) => !removeSet.has(x.id));
-  persistItems(next);
-  return next;
-}
-
-function persistItems(items: LocalSentItem[]): void {
+function persistItemsNow(items: LocalSentItem[]): void {
+  if (typeof localStorage === 'undefined') return;
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
   } catch {
@@ -69,6 +66,86 @@ function persistItems(items: LocalSentItem[]): void {
     }
   }
 }
+
+export function flushLocalSentStore(): void {
+  if (flushTimer !== null) {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+  }
+  if (!dirty || cachedItems === null) return;
+  dirty = false;
+  persistItemsNow(cachedItems);
+}
+
+function scheduleFlush(immediate = false): void {
+  dirty = true;
+  if (immediate) {
+    flushLocalSentStore();
+    return;
+  }
+  if (flushTimer === null) {
+    flushTimer = setTimeout(() => {
+      flushTimer = null;
+      flushLocalSentStore();
+    }, FLUSH_DEBOUNCE_MS);
+  }
+}
+
+export function resetLocalSentStoreCacheForTests(): void {
+  if (flushTimer !== null) {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+  }
+  cachedItems = null;
+  dirty = false;
+}
+
+export function loadLocalSentItems(): LocalSentItem[] {
+  return [...ensureCache()];
+}
+
+export function saveLocalSentItem(
+  item: LocalSentItem,
+  options?: { immediate?: boolean }
+): LocalSentItem[] {
+  const existing = ensureCache().filter((x) => x.id !== item.id);
+  const next = [...existing, item].slice(-MAX_STORED_LOCAL_SENT_ITEMS);
+  cachedItems = next;
+  scheduleFlush(Boolean(options?.immediate));
+  return [...next];
+}
+
+export function updateLocalSentItemThumb(
+  id: string,
+  imageThumbDataUrl: string
+): LocalSentItem[] {
+  const existing = ensureCache();
+  let changed = false;
+  const next = existing.map((entry) => {
+    if (entry.id === id) {
+      changed = true;
+      return { ...entry, imageThumbDataUrl };
+    }
+    return entry;
+  });
+  if (changed) {
+    cachedItems = next;
+    scheduleFlush(false);
+  }
+  return [...next];
+}
+
+export function removeLocalSentItems(ids: string[]): LocalSentItem[] {
+  if (ids.length === 0) return loadLocalSentItems();
+  const removeSet = new Set(ids);
+  const next = ensureCache().filter((x) => !removeSet.has(x.id));
+  cachedItems = next;
+  scheduleFlush(true);
+  return [...next];
+}
+
+// Serial 1-at-a-time queue for background chat thumbnail generation so bulk sends never spike CPU/RAM
+let thumbQueueChain: Promise<unknown> = Promise.resolve();
 
 /**
  * Creates a small local-only preview thumbnail for displaying sent photos inside
@@ -107,4 +184,17 @@ export async function createChatThumbDataUrl(file: File): Promise<string | undef
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
+}
+
+/**
+ * Runs createChatThumbDataUrl through a bounded 1-at-a-time queue so background
+ * thumbnail decoding never competes with active transfers or freezes the UI thread.
+ */
+export function enqueueChatThumbDataUrl(file: File): Promise<string | undefined> {
+  const next = thumbQueueChain.then(
+    () => createChatThumbDataUrl(file),
+    () => createChatThumbDataUrl(file)
+  );
+  thumbQueueChain = next.catch(() => undefined);
+  return next;
 }

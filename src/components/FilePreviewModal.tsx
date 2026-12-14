@@ -307,7 +307,11 @@ export function FilePreviewModal({
         {/* Header Bar */}
         <div className="px-4 sm:px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 bg-white">
           <div className="flex items-center gap-3 min-w-0 flex-1">
-            <FileTypeIcon ext={isText ? 'txt' : viewTransfer.fileExt} size="sm" />
+            <FileTypeIcon
+              ext={isText ? 'txt' : viewTransfer.fileExt}
+              mimeType={isText ? 'text/plain' : viewTransfer.mimeType}
+              size="sm"
+            />
             <div className="min-w-0">
               <h2 className="font-display text-base font-semibold text-slate-900 truncate">
                 {isText ? 'Quick Message' : viewTransfer.fileName}
@@ -576,7 +580,11 @@ export function FilePreviewModal({
           ) : (
             <div className="max-w-md mx-auto bg-white border border-slate-200 rounded-xl p-8 text-center m-6">
               <div className="flex justify-center mb-4">
-                <FileTypeIcon ext={viewTransfer.fileExt} size="md" />
+                <FileTypeIcon
+                  ext={viewTransfer.fileExt}
+                  mimeType={viewTransfer.mimeType}
+                  size="md"
+                />
               </div>
               <h3 className="font-display text-base font-semibold text-slate-900 break-all">
                 {viewTransfer.fileName}
@@ -587,8 +595,9 @@ export function FilePreviewModal({
               {showOpenFolder ? (
                 <>
                   <p className="text-sm text-slate-600 mt-4 leading-relaxed">
-                    This {category} file is already saved on your PC. Open the folder to view or
-                    play it directly in your desktop app.
+                    {category === 'APK' || category === 'EXE'
+                      ? `This ${category} file is saved on your PC. Open the folder to locate it.`
+                      : `This ${category} file is already saved on your PC. Open the folder to view or play it directly in your desktop app.`}
                   </p>
                   <button
                     type="button"
@@ -602,13 +611,17 @@ export function FilePreviewModal({
               ) : (
                 <>
                   <p className="text-sm text-slate-600 mt-4 leading-relaxed">
-                    Download this {category} file to open or print it directly in{' '}
-                    {category === 'Excel'
-                      ? 'Microsoft Excel'
-                      : category === 'Word'
-                        ? 'Microsoft Word'
-                        : 'your desktop viewer'}
-                    .
+                    {category === 'APK'
+                      ? 'Download this Android APK package to save it to your device. Files are never installed or run automatically.'
+                      : category === 'EXE'
+                        ? 'Download this Windows EXE file to save it to your computer. Files are never executed or installed automatically.'
+                        : `Download this ${category} file to open or print it directly in ${
+                            category === 'Excel'
+                              ? 'Microsoft Excel'
+                              : category === 'Word'
+                                ? 'Microsoft Word'
+                                : 'your desktop viewer'
+                          }.`}
                   </p>
                   {objectUrl && (
                     <a

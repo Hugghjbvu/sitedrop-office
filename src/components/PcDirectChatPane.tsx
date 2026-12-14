@@ -561,9 +561,9 @@ export function PcDirectChatPane({
             const isMine = msg.fromPc === myPc;
             const isText = isPcTextOnlyMessage(msg);
             const isVoice = isPcVoiceOnlyMessage(msg);
-            const category = getFileCategory(msg.fileExt);
+            const category = getFileCategory(msg.fileExt, msg.mimeType);
             const isImage = !isText && !isVoice && category === 'Image';
-            const canPrint = !isText && !isVoice && isDirectlyPrintable(msg.fileExt);
+            const canPrint = !isText && !isVoice && isDirectlyPrintable(msg.fileExt, msg.mimeType);
             const clock = formatRelativeTime(msg.createdAt ? msg.createdAt.toDate() : null).clock;
             const adapted = pcMessageToTransferAdapter(msg);
             const isAutoSaved = Boolean(msg.savedPath || savedIds.has(msg.id));
@@ -611,13 +611,13 @@ export function PcDirectChatPane({
                         onClick={() => onOpenPreview(adapted)}
                         className="w-full flex items-center gap-2.5 p-2.5 rounded-xl bg-white/80 hover:bg-white border border-slate-200/80 text-left transition-colors cursor-pointer"
                       >
-                        <FileTypeIcon ext={msg.fileExt} size="sm" />
+                        <FileTypeIcon ext={msg.fileExt} mimeType={msg.mimeType} size="sm" />
                         <div className="min-w-0 flex-1">
                           <p className="text-[13px] font-semibold text-slate-900 truncate">
                             {msg.fileName}
                           </p>
                           <p className="text-[11px] text-slate-500 font-mono tabular-nums mt-0.5">
-                            {formatFileSize(msg.fileSize)}
+                            {category} · {formatFileSize(msg.fileSize)}
                           </p>
                         </div>
                       </button>
@@ -782,6 +782,7 @@ export function PcDirectChatPane({
               >
                 <FileTypeIcon
                   ext={file.name.split('.').pop()?.toLowerCase() || 'file'}
+                  mimeType={file.type}
                   size="sm"
                 />
                 <div className="min-w-0">

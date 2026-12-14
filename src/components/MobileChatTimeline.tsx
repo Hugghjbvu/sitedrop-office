@@ -107,7 +107,7 @@ export const MobileChatTimeline = memo(function MobileChatTimeline({
           const isVoice = isVoiceOnlyTransfer(ret) && Boolean(ret.fileUrl);
           const isImg =
             !isVoice &&
-            getFileCategory(ret.fileExt) === 'Image' &&
+            getFileCategory(ret.fileExt, ret.mimeType) === 'Image' &&
             ret.fileExt.toLowerCase() !== 'heic';
           const isPdf = ret.fileExt.toLowerCase() === 'pdf';
           const isBusy = downloadingReturnId === ret.id;
@@ -160,13 +160,13 @@ export const MobileChatTimeline = memo(function MobileChatTimeline({
                     ) : null}
 
                     <div className="flex items-center gap-2.5 bg-slate-50 border border-slate-200/80 rounded-xl p-2">
-                      <FileTypeIcon ext={ret.fileExt} size="sm" />
+                      <FileTypeIcon ext={ret.fileExt} mimeType={ret.mimeType} size="sm" />
                       <div className="min-w-0 flex-1">
                         <p className="text-xs font-semibold text-slate-900 truncate">
                           {ret.fileName}
                         </p>
                         <p className="text-[11px] text-slate-500 font-mono tabular-nums">
-                          {getFileCategory(ret.fileExt)} · {formatFileSize(ret.fileSize)}
+                          {getFileCategory(ret.fileExt, ret.mimeType)} · {formatFileSize(ret.fileSize)}
                         </p>
                       </div>
                     </div>

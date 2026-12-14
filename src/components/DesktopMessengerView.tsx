@@ -1786,7 +1786,7 @@ export function DesktopMessengerView({
                       ) : (
                         <>
                           <div className="flex items-center gap-2.5 bg-white/10 rounded-xl p-2">
-                            <FileTypeIcon ext={ret.fileExt} size="sm" />
+                            <FileTypeIcon ext={ret.fileExt} mimeType={ret.mimeType} size="sm" />
                             <div className="min-w-0 flex-1">
                               <p className="text-xs font-semibold text-white truncate">
                                 {ret.fileName}
@@ -2038,7 +2038,7 @@ export function DesktopMessengerView({
                           title={item.fileName}
                           className="w-full flex items-center gap-2.5 bg-slate-50/90 hover:bg-slate-100/90 border border-slate-200/70 rounded-xl p-2.5 text-left transition-colors cursor-pointer"
                         >
-                          <FileTypeIcon ext={item.fileExt} size="sm" />
+                          <FileTypeIcon ext={item.fileExt} mimeType={item.mimeType} size="sm" />
                           <div className="min-w-0 flex-1">
                             <p
                               className={`text-[13px] font-semibold truncate ${

@@ -31,11 +31,87 @@ export class TransferCanceledError extends Error {
   }
 }
 
+export class TransferTimeoutError extends Error {
+  constructor(message = 'Transfer stalled due to network inactivity.') {
+    super(message);
+    this.name = 'TransferTimeoutError';
+  }
+}
+
+export class NativeShareUnavailableError extends Error {
+  constructor(
+    message = 'Shared file is no longer available on this device. Please share it again.'
+  ) {
+    super(message);
+    this.name = 'NativeShareUnavailableError';
+  }
+}
+
+export class UncertainDeliveryError extends Error {
+  constructor(
+    message = 'Upload finished sending, but PC confirmation was lost. Check the PC before retrying.'
+  ) {
+    super(message);
+    this.name = 'UncertainDeliveryError';
+  }
+}
+
 export function isTransferCanceledError(error: unknown): boolean {
   if (error instanceof TransferCanceledError) return true;
   if (error instanceof Error && error.name === 'AbortError') return true;
   if (error instanceof Error && error.name === 'TransferCanceledError') return true;
   return false;
+}
+
+export function isTransferTimeoutError(error: unknown): boolean {
+  if (error instanceof TransferTimeoutError) return true;
+  if (error instanceof Error && error.name === 'TransferTimeoutError') return true;
+  return false;
+}
+
+export function isNativeShareUnavailableError(error: unknown): boolean {
+  if (error instanceof NativeShareUnavailableError) return true;
+  if (error instanceof Error && error.name === 'NativeShareUnavailableError') return true;
+  return false;
+}
+
+export function isUncertainDeliveryError(error: unknown): boolean {
+  if (error instanceof UncertainDeliveryError) return true;
+  if (error instanceof Error && error.name === 'UncertainDeliveryError') return true;
+  return false;
+}
+
+export interface LanUploadResult {
+  acknowledgedBytes?: number;
+  statusCode?: number;
+  body?: string;
+}
+
+export function parseAckBytesFromBody(body: unknown): number | undefined {
+  if (typeof body !== 'string' || !body.trim()) return undefined;
+  try {
+    const parsed = JSON.parse(body) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return undefined;
+    for (const key of [
+      'fileSize',
+      'bytes',
+      'receivedBytes',
+      'bytesReceived',
+      'writtenBytes',
+      'bytesWritten',
+      'size',
+    ]) {
+      const val = parsed[key];
+      const num =
+        typeof val === 'number' ? val : typeof val === 'string' && val.trim() ? Number(val) : NaN;
+      if (Number.isFinite(num) && num > 0) {
+        return Math.round(num);
+      }
+    }
+  } catch {
+    // Plain text ack such as "OK"
+  }
+  return undefined;
 }
 
 const IPV4_REGEX = /^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$/;
@@ -97,13 +173,17 @@ export function normalizeLanPort(rawPort: unknown): number {
 }
 
 interface PendingNativeLanUpload {
+  expectedBytes: number;
+  lastUploadedBytes: number;
   onProgress?: (percent: number, uploadedBytes: number) => void;
-  resolve: () => void;
+  resolve: (result: LanUploadResult) => void;
   reject: (error: Error) => void;
   cleanup: () => void;
+  settled: boolean;
 }
 
 const LAN_CACHE_TTL_MS = 60_000;
+export const DEFAULT_XHR_INACTIVITY_TIMEOUT_MS = 45_000;
 
 interface CachedLanEndpointEntry {
   endpoint: DiscoveredLanPc;
@@ -119,6 +199,16 @@ const activeNativeLanUploads = new Map<string, PendingNativeLanUpload>();
 const verifiedLanEndpointCache = new Map<string, CachedLanEndpointEntry>();
 const pingResultCache = new Map<string, CachedPingEntry>();
 let globalCallbacksRegistered = false;
+
+export function resetLanTransferStateForTests(): void {
+  for (const [, entry] of activeNativeLanUploads) {
+    entry.cleanup();
+  }
+  activeNativeLanUploads.clear();
+  verifiedLanEndpointCache.clear();
+  pingResultCache.clear();
+  globalCallbacksRegistered = false;
+}
 
 function normalizePcKey(pcName: string): string {
   return pcName.trim().toLowerCase();
@@ -157,6 +247,27 @@ export function clearCachedLanPc(pcName?: string): void {
   verifiedLanEndpointCache.delete(key);
 }
 
+function settleNativeLanUpload(
+  uploadId: string,
+  outcome: { ok: true; result: LanUploadResult } | { ok: false; error: Error }
+): void {
+  const entry = activeNativeLanUploads.get(uploadId);
+  if (!entry || entry.settled) return;
+  entry.settled = true;
+  activeNativeLanUploads.delete(uploadId);
+  entry.cleanup();
+
+  if (outcome.ok) {
+    const finalBytes =
+      outcome.result.acknowledgedBytes ??
+      (entry.lastUploadedBytes > 0 ? entry.lastUploadedBytes : entry.expectedBytes);
+    entry.onProgress?.(100, finalBytes);
+    entry.resolve(outcome.result);
+  } else {
+    entry.reject(outcome.error);
+  }
+}
+
 function ensureGlobalLanCallbacksRegistered(): void {
   if (typeof window === 'undefined' || globalCallbacksRegistered) return;
   globalCallbacksRegistered = true;
@@ -167,11 +278,15 @@ function ensureGlobalLanCallbacksRegistered(): void {
     uploadedBytes: number
   ) => {
     const entry = activeNativeLanUploads.get(uploadId);
-    if (!entry) return;
+    if (!entry || entry.settled) return;
+    // Never report 100% before PC acknowledgement arrives
     const safePct = Number.isFinite(percent)
       ? Math.max(0, Math.min(99, Math.round(percent)))
       : 0;
     const safeBytes = Number.isFinite(uploadedBytes) && uploadedBytes >= 0 ? uploadedBytes : 0;
+    if (safeBytes > entry.lastUploadedBytes) {
+      entry.lastUploadedBytes = safeBytes;
+    }
     entry.onProgress?.(safePct, safeBytes);
   };
 
@@ -182,24 +297,63 @@ function ensureGlobalLanCallbacksRegistered(): void {
     bodyOrError: string
   ) => {
     const entry = activeNativeLanUploads.get(uploadId);
-    if (!entry) return;
-    activeNativeLanUploads.delete(uploadId);
-    entry.cleanup();
+    if (!entry || entry.settled) return;
+
+    // Compatibility: handle both 4-arg (uploadId, ok, statusCode, body) and 3-arg (uploadId, ok, body)
+    const resolvedStatus = typeof statusCode === 'number' ? statusCode : ok ? 200 : 0;
+    const resolvedBody =
+      typeof bodyOrError === 'string'
+        ? bodyOrError
+        : typeof statusCode === 'string'
+          ? statusCode
+          : '';
 
     if (ok) {
-      entry.onProgress?.(100, 0);
-      entry.resolve();
+      const acknowledgedBytes = parseAckBytesFromBody(resolvedBody);
+      settleNativeLanUpload(uploadId, {
+        ok: true,
+        result: {
+          acknowledgedBytes,
+          statusCode: resolvedStatus,
+          body: resolvedBody,
+        },
+      });
       return;
     }
 
-    const detail = typeof bodyOrError === 'string' ? bodyOrError.trim() : '';
-    if (detail.toLowerCase().includes('cancel')) {
-      entry.reject(new TransferCanceledError());
+    const detail = resolvedBody.trim();
+    const lowerDetail = detail.toLowerCase();
+    if (lowerDetail.includes('cancel')) {
+      settleNativeLanUpload(uploadId, { ok: false, error: new TransferCanceledError() });
       return;
     }
-    entry.reject(
-      new Error(detail || `LAN upload failed (HTTP ${statusCode || 0}).`)
-    );
+    if (lowerDetail.includes('timeout') || lowerDetail.includes('timed out')) {
+      settleNativeLanUpload(uploadId, {
+        ok: false,
+        error: new TransferTimeoutError(detail || 'Local Wi-Fi transfer timed out.'),
+      });
+      return;
+    }
+    if (
+      lowerDetail.includes('ack') ||
+      lowerDetail.includes('unexpected end') ||
+      (resolvedStatus === 0 &&
+        entry.expectedBytes > 0 &&
+        entry.lastUploadedBytes >= entry.expectedBytes &&
+        (lowerDetail.includes('eof') || lowerDetail.includes('reset') || lowerDetail.includes('closed')))
+    ) {
+      settleNativeLanUpload(uploadId, {
+        ok: false,
+        error: new UncertainDeliveryError(
+          detail || 'Upload finished sending, but PC acknowledgement was lost.'
+        ),
+      });
+      return;
+    }
+    settleNativeLanUpload(uploadId, {
+      ok: false,
+      error: new Error(detail || `LAN upload failed (HTTP ${resolvedStatus || 0}).`),
+    });
   };
 }
 
@@ -216,6 +370,15 @@ function hasNativeLanUploader(): boolean {
   if (!isAndroidNativeApp()) return false;
   try {
     return typeof window.siteDropAndroid?.uploadToLan === 'function';
+  } catch {
+    return false;
+  }
+}
+
+function hasNativeSharedLanUploader(): boolean {
+  if (!isAndroidNativeApp()) return false;
+  try {
+    return typeof window.siteDropAndroid?.uploadSharedToLan === 'function';
   } catch {
     return false;
   }
@@ -443,12 +606,7 @@ export function cancelNativeLanUpload(uploadId: string): void {
   } catch {
     // Ignore native cancellation error
   }
-  const entry = activeNativeLanUploads.get(uploadId);
-  if (entry) {
-    activeNativeLanUploads.delete(uploadId);
-    entry.cleanup();
-    entry.reject(new TransferCanceledError());
-  }
+  settleNativeLanUpload(uploadId, { ok: false, error: new TransferCanceledError() });
 }
 
 export function generateLanUploadId(): string {
@@ -523,19 +681,21 @@ export interface UploadFileToLanOptions {
   uploadId?: string;
   signal?: AbortSignal;
   onProgress?: (percent: number, uploadedBytes?: number) => void;
+  inactivityTimeoutMs?: number;
 }
 
 /**
  * Streams a raw uncompressed file directly to a verified Office PC over Fast LAN.
- * Prefers Android's native disk-streaming bridge (`window.siteDropAndroid.uploadToLan`)
- * for unlimited file sizes (1 GB - 10 GB+) with zero RAM buffering and zero mixed-content blocks.
+ * Prefers Android's share-ID streaming bridge (`uploadSharedToLan`) for native shared files
+ * and falls back to `uploadToLan` for older APKs or ordinary picker files.
+ * Never sends a zero-byte native placeholder over XHR.
  */
 export function uploadFileToLanPc(
   pc: DiscoveredLanPc,
   file: File,
   meta: LanUploadMeta,
   options?: UploadFileToLanOptions
-): Promise<void> {
+): Promise<LanUploadResult> {
   const signal = options?.signal;
   const onProgress = options?.onProgress;
 
@@ -552,22 +712,34 @@ export function uploadFileToLanPc(
     return Promise.reject(new Error('Invalid LAN PC address.'));
   }
 
+  const nativeMeta = file as File & {
+    __nativeShareId?: string;
+    __nativeSizeUnknown?: boolean;
+  };
+  const nativeShareId =
+    typeof nativeMeta.__nativeShareId === 'string' ? nativeMeta.__nativeShareId.trim() : '';
+  const isSizeUnknown = Boolean(nativeMeta.__nativeSizeUnknown);
+
   const realFileName = meta.fileName.trim() || file.name.trim() || 'file';
   const realMimeType = inferMimeTypeFromFile(realFileName, meta.mimeType || file.type);
-  const realFileSize =
+  const rawMetaSize =
     typeof meta.fileSize === 'number' && Number.isFinite(meta.fileSize) && meta.fileSize >= 0
       ? meta.fileSize
       : file.size;
+  const realFileSize = isSizeUnknown && rawMetaSize <= 0 ? 0 : rawMetaSize;
   const queryString = buildLanUploadQueryString(meta, realFileName, realMimeType, realFileSize);
   const uploadUrl = `${baseUrl}/upload?${queryString}`;
 
+  const useShareIdBridge = Boolean(nativeShareId) && hasNativeSharedLanUploader();
+  const useLegacyNativeBridge = !useShareIdBridge && hasNativeLanUploader();
+
   // Primary path: Native Android disk-to-socket streaming (unlimited file sizes, zero RAM buffering)
-  if (hasNativeLanUploader()) {
+  if (useShareIdBridge || useLegacyNativeBridge) {
     ensureGlobalLanCallbacksRegistered();
     const uploadId = options?.uploadId || generateLanUploadId();
     const headersJson = buildLanUploadHeadersJson(meta, realFileName, realMimeType, realFileSize);
 
-    return new Promise<void>((resolve, reject) => {
+    return new Promise<LanUploadResult>((resolve, reject) => {
       const onAbort = () => {
         cancelNativeLanUpload(uploadId);
       };
@@ -577,49 +749,95 @@ export function uploadFileToLanPc(
       };
 
       activeNativeLanUploads.set(uploadId, {
+        expectedBytes: realFileSize,
+        lastUploadedBytes: 0,
         onProgress: (pct, bytes) => onProgress?.(pct, bytes),
         resolve,
         reject,
         cleanup,
+        settled: false,
       });
 
       signal?.addEventListener('abort', onAbort, { once: true });
 
       let started = false;
       try {
-        started = Boolean(
-          window.siteDropAndroid?.uploadToLan?.(
-            uploadUrl,
-            file.name || realFileName,
-            realFileSize,
-            realMimeType,
-            headersJson,
-            uploadId
-          )
-        );
+        if (useShareIdBridge) {
+          started = Boolean(
+            window.siteDropAndroid?.uploadSharedToLan?.(
+              uploadUrl,
+              nativeShareId,
+              realMimeType,
+              headersJson,
+              uploadId
+            )
+          );
+        } else {
+          started = Boolean(
+            window.siteDropAndroid?.uploadToLan?.(
+              uploadUrl,
+              file.name || realFileName,
+              realFileSize,
+              realMimeType,
+              headersJson,
+              uploadId
+            )
+          );
+        }
       } catch (err) {
-        activeNativeLanUploads.delete(uploadId);
-        cleanup();
-        reject(
-          err instanceof Error
-            ? err
-            : new Error('Could not start native Fast LAN transfer.')
-        );
+        if (useShareIdBridge) {
+          settleNativeLanUpload(uploadId, {
+            ok: false,
+            error: new NativeShareUnavailableError(),
+          });
+          return;
+        }
+        settleNativeLanUpload(uploadId, {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err
+              : new Error('Could not start native Fast LAN transfer.'),
+        });
         return;
       }
 
       if (!started) {
-        activeNativeLanUploads.delete(uploadId);
-        cleanup();
-        reject(new Error('Could not start native Fast LAN transfer.'));
+        // When uploadSharedToLan returns false, do NOT guess by filename — report unavailable share cleanly
+        if (useShareIdBridge) {
+          settleNativeLanUpload(uploadId, {
+            ok: false,
+            error: new NativeShareUnavailableError(),
+          });
+        } else {
+          settleNativeLanUpload(uploadId, {
+            ok: false,
+            error: new Error('Could not start native Fast LAN transfer.'),
+          });
+        }
       }
     });
   }
 
-  // Legacy fallback for older Android APK wrappers without uploadToLan
-  return new Promise<void>((resolve, reject) => {
+  // Never send a zero-byte native placeholder over XHR
+  if (nativeShareId) {
+    return Promise.reject(
+      new NativeShareUnavailableError(
+        'This shared file requires the SiteDrop Android app to stream directly over Fast LAN.'
+      )
+    );
+  }
+
+  // Legacy XHR fallback for older Android APK wrappers without uploadToLan
+  const inactivityMs =
+    typeof options?.inactivityTimeoutMs === 'number' && options.inactivityTimeoutMs > 0
+      ? options.inactivityTimeoutMs
+      : DEFAULT_XHR_INACTIVITY_TIMEOUT_MS;
+
+  return new Promise<LanUploadResult>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', uploadUrl, true);
+    // Never impose a fixed total duration on a progressing transfer
     xhr.timeout = 0;
 
     try {
@@ -628,48 +846,116 @@ export function uploadFileToLanPc(
       // Some WebViews restrict Content-Type override
     }
 
+    let settled = false;
+    let abortedByWatchdog = false;
+    let lastUploadedBytes = 0;
+    let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearWatchdog = () => {
+      if (watchdogTimer !== null) {
+        clearTimeout(watchdogTimer);
+        watchdogTimer = null;
+      }
+    };
+
+    const armWatchdog = () => {
+      clearWatchdog();
+      watchdogTimer = setTimeout(() => {
+        if (settled) return;
+        abortedByWatchdog = true;
+        try {
+          xhr.abort();
+        } catch {
+          // Ignore abort error
+        }
+        settleError(new TransferTimeoutError('Local Wi-Fi transfer stalled due to inactivity.'));
+      }, inactivityMs);
+    };
+
     const onAbort = () => {
-      xhr.abort();
+      if (settled) return;
+      abortedByWatchdog = false;
+      try {
+        xhr.abort();
+      } catch {
+        // Ignore abort error
+      }
+      settleError(new TransferCanceledError());
     };
 
     const cleanup = () => {
+      clearWatchdog();
       signal?.removeEventListener('abort', onAbort);
+    };
+
+    const settleOk = (result: LanUploadResult) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      onProgress?.(100, result.acknowledgedBytes ?? (lastUploadedBytes || file.size));
+      resolve(result);
+    };
+
+    const settleError = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
     };
 
     signal?.addEventListener('abort', onAbort, { once: true });
 
     xhr.upload.onprogress = (event) => {
+      armWatchdog();
+      if (event.loaded > lastUploadedBytes) {
+        lastUploadedBytes = event.loaded;
+      }
       if (event.lengthComputable && event.total > 0) {
         const pct = Math.min(99, Math.round((event.loaded / event.total) * 100));
         onProgress?.(pct, event.loaded);
+      } else if (event.loaded > 0) {
+        onProgress?.(1, event.loaded);
       }
     };
 
     xhr.onload = () => {
-      cleanup();
       if (xhr.status >= 200 && xhr.status < 300) {
-        onProgress?.(100, file.size);
-        resolve();
+        const acknowledgedBytes = parseAckBytesFromBody(xhr.responseText);
+        settleOk({
+          acknowledgedBytes,
+          statusCode: xhr.status,
+          body: xhr.responseText || '',
+        });
       } else {
-        reject(new Error(`LAN upload failed (HTTP ${xhr.status}).`));
+        settleError(new Error(`LAN upload failed (HTTP ${xhr.status}).`));
       }
     };
 
     xhr.onerror = () => {
-      cleanup();
-      reject(new Error('Could not reach Office PC on local Wi-Fi.'));
+      if (lastUploadedBytes > 0 && file.size > 0 && lastUploadedBytes >= file.size) {
+        settleError(
+          new UncertainDeliveryError(
+            'Upload finished sending, but PC confirmation was lost. Check the PC before retrying.'
+          )
+        );
+      } else {
+        settleError(new Error('Could not reach Office PC on local Wi-Fi.'));
+      }
     };
 
     xhr.ontimeout = () => {
-      cleanup();
-      reject(new Error('Local Wi-Fi transfer timed out.'));
+      settleError(new TransferTimeoutError('Local Wi-Fi transfer timed out.'));
     };
 
     xhr.onabort = () => {
-      cleanup();
-      reject(new TransferCanceledError());
+      if (abortedByWatchdog) {
+        settleError(new TransferTimeoutError('Local Wi-Fi transfer stalled due to inactivity.'));
+      } else {
+        settleError(new TransferCanceledError());
+      }
     };
 
+    armWatchdog();
     xhr.send(file);
   });
 }

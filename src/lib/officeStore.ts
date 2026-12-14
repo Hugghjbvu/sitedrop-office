@@ -51,6 +51,8 @@ import {
   extractSafeExtension,
   generateTransferDocId,
   getOrCreateSenderDeviceId,
+  inferExtensionFromMimeType,
+  inferMimeTypeFromFile,
   resolveSafeMimeType,
   sanitizeFileName,
   sanitizeNote,
@@ -148,6 +150,7 @@ export async function ensureSharedOffice(): Promise<Office> {
 
 export interface CreateTransferInput {
   file: File;
+  transferId?: string;
   senderRole: SenderRole;
   senderName: string;
   senderAvatar?: string;
@@ -190,6 +193,7 @@ export interface UploadProgress {
   completedChunks: number;
   totalChunks: number;
   percent: number;
+  uploadedBytes?: number;
 }
 
 export interface SendTransferResult {
@@ -320,11 +324,12 @@ async function sendTransferCore(
       ? 'txt'
       : kind === 'voice'
         ? getAudioExtForMime(input.voiceNote?.mimeType || 'audio/webm')
-        : extractSafeExtension(cleanFileName);
-  const cleanMimeType = resolveSafeMimeType(cleanFileExt).slice(
-    0,
-    BLUEPRINT_LIMITS.MIME_TYPE_MAX_LENGTH
-  );
+        : extractSafeExtension(cleanFileName) || inferExtensionFromMimeType(input.file.type) || 'bin';
+  const cleanMimeType = (
+    kind === 'file'
+      ? inferMimeTypeFromFile(cleanFileName, input.file.type) || resolveSafeMimeType(cleanFileExt)
+      : resolveSafeMimeType(cleanFileExt)
+  ).slice(0, BLUEPRINT_LIMITS.MIME_TYPE_MAX_LENGTH);
   const cleanSenderRole = sanitizeSenderRole(input.senderRole);
   const cleanSenderName = sanitizeSenderName(input.senderName);
   const cleanSenderAvatar = sanitizeSenderAvatar(input.senderAvatar);
@@ -345,7 +350,10 @@ async function sendTransferCore(
     ? Math.max(1, Math.min(35, Math.round(input.voiceNote!.durationSec)))
     : 0;
 
-  const transferId = generateTransferDocId();
+  const transferId =
+    typeof input.transferId === 'string' && input.transferId.trim().length > 0
+      ? input.transferId.trim()
+      : generateTransferDocId();
 
   // 1. Stream immediately over pre-connected Direct Wi-Fi DataChannel (0ms handshake!)
   //    On cellular SIM data (or offline), skip WebRTC checks completely and go straight to Cloud Mode.
@@ -385,12 +393,14 @@ async function sendTransferCore(
               voiceNoteDurationSec: voiceDurationSec,
               signal: input.signal,
               onProgress: (percent) => {
+                const safePct = Math.min(99, Math.max(0, Math.round(percent)));
                 onProgress?.({
                   mode: 'wifi',
                   stage: 'transferring',
-                  completedChunks: percent === 100 ? 1 : 0,
+                  completedChunks: 0,
                   totalChunks: 1,
-                  percent,
+                  percent: safePct,
+                  uploadedBytes: Math.round((safePct / 100) * input.file.size),
                 });
               },
             },
@@ -510,13 +520,17 @@ async function sendTransferCore(
       input.file,
       targetStoragePath,
       cleanMimeType,
-      (percent) => {
+      (percent, uploadedBytes) => {
         onProgress?.({
           mode: 'cloud',
           stage: 'transferring',
-          completedChunks: percent === 100 ? 1 : 0,
+          completedChunks: 0,
           totalChunks: 1,
           percent: Math.min(96, Math.max(2, Math.round(percent * 0.96))),
+          uploadedBytes:
+            typeof uploadedBytes === 'number'
+              ? Math.min(input.file.size, uploadedBytes)
+              : Math.round((Math.min(96, percent) / 100) * input.file.size),
         });
       },
       input.signal
@@ -1283,11 +1297,12 @@ async function sendOfficeReturnCore(
       ? 'txt'
       : kind === 'voice'
         ? getAudioExtForMime(input.file.type || 'audio/webm')
-        : extractSafeExtension(cleanFileName);
-  const cleanMimeType = resolveSafeMimeType(cleanFileExt).slice(
-    0,
-    BLUEPRINT_LIMITS.MIME_TYPE_MAX_LENGTH
-  );
+        : extractSafeExtension(cleanFileName) || inferExtensionFromMimeType(input.file.type) || 'bin';
+  const cleanMimeType = (
+    kind === 'file'
+      ? inferMimeTypeFromFile(cleanFileName, input.file.type) || resolveSafeMimeType(cleanFileExt)
+      : resolveSafeMimeType(cleanFileExt)
+  ).slice(0, BLUEPRINT_LIMITS.MIME_TYPE_MAX_LENGTH);
   const cleanNote = sanitizeNote(input.note);
   const cleanFromPc = sanitizeTargetPc(input.fromPc, DEFAULT_OFFICE_PC_NAMES[0]);
 

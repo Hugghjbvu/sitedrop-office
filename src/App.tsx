@@ -22,13 +22,16 @@ import {
   type AutoSaveTarget,
 } from './lib/pcAutoSave';
 import {
+  flushPcLocalHistoryStore,
   loadPcDirectHistoryMessages,
   loadPcHistoryTransfers,
   removePcDirectHistoryMessages,
   removePcHistoryTransfers,
   updatePcHistoryTransferFields,
   upsertPcDirectHistoryMessage,
+  upsertPcDirectHistoryMessagesBatch,
   upsertPcHistoryTransfer,
+  upsertPcHistoryTransfersBatch,
 } from './lib/pcLocalHistoryStore';
 import { subscribeStaffProfiles } from './lib/staffProfilesStore';
 import { db, handleFirestoreError, OperationType } from './lib/firebase';
@@ -477,6 +480,90 @@ function OfficeDeskWorkspace({
       return '';
     };
 
+    let pendingBatch: Array<{ transfer: FileTransfer; skipOsNotification: boolean }> = [];
+    let flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const flushPendingLanTransfers = () => {
+      if (flushTimer !== null) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+      if (pendingBatch.length === 0) return;
+      const batch = pendingBatch;
+      pendingBatch = [];
+
+      const transfersOnly = batch.map((entry) => entry.transfer);
+      const addedSavedIds: string[] = [];
+      const addedSavedPaths: Array<[string, string]> = [];
+
+      for (const t of transfersOnly) {
+        if (!savedIdsRef.current.has(t.id)) {
+          savedIdsRef.current.add(t.id);
+          addedSavedIds.push(t.id);
+        }
+        if (t.savedPath) {
+          addedSavedPaths.push([t.id, t.savedPath]);
+        }
+      }
+
+      if (addedSavedIds.length > 0) {
+        setSavedTransferIds((prev) => {
+          const next = new Set(prev);
+          for (const id of addedSavedIds) next.add(id);
+          persistSavedIds(next);
+          return next;
+        });
+      }
+
+      if (addedSavedPaths.length > 0) {
+        setSavedTransferPaths((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const [id, path] of addedSavedPaths) {
+            if (next[id] !== path) {
+              next[id] = path;
+              changed = true;
+            }
+          }
+          if (!changed) return prev;
+          persistSavedPaths(next);
+          return next;
+        });
+      }
+
+      setLocalHistoryTransfers(upsertPcHistoryTransfersBatch(transfersOnly));
+
+      setWifiTransfers((prev) => {
+        const incomingIds = new Set(transfersOnly.map((t) => t.id));
+        const kept = prev.filter((existing) => !incomingIds.has(existing.id));
+        return [...transfersOnly.slice().reverse(), ...kept];
+      });
+
+      if (alertsEnabledRef.current) {
+        for (const { transfer, skipOsNotification } of batch) {
+          if (!alertedIdsRef.current.has(transfer.id)) {
+            alertedIdsRef.current.add(transfer.id);
+            notifyIncomingTransfer(transfer, {
+              skipOsNotification,
+              coalesceChime: true,
+            });
+          }
+        }
+      }
+    };
+
+    const scheduleFlushLanTransfers = () => {
+      if (flushTimer === null) {
+        flushTimer = setTimeout(flushPendingLanTransfers, 100);
+      }
+    };
+
+    const handlePageHide = () => {
+      flushPendingLanTransfers();
+      flushPcLocalHistoryStore();
+    };
+    window.addEventListener('pagehide', handlePageHide);
+
     const unsubscribe = subscribeLan((rawItem: any) => {
       if (!rawItem || typeof rawItem !== 'object') return;
       const rawTransferId = safeDecodeUriValue(
@@ -587,34 +674,18 @@ function OfficeDeskWorkspace({
         updatedAt: nowTs,
       };
 
-      // Already saved once on disk by SiteDrop Desktop -> mark as Saved & persist metadata in PC localStorage history
-      savedIdsRef.current.add(transfer.id);
-      setSavedTransferIds((prev) => {
-        if (prev.has(transfer.id)) return prev;
-        const next = new Set(prev);
-        next.add(transfer.id);
-        persistSavedIds(next);
-        return next;
-      });
-      if (cleanSavedPath) {
-        recordSavedTransferPath(transfer.id, cleanSavedPath);
-      }
-      setLocalHistoryTransfers(upsertPcHistoryTransfer(transfer));
+      // Electron desktop main process emits native Windows LAN alerts; avoid duplicate OS toasts
+      // while preserving in-app chimes, urgent alerts, and sound settings.
+      const skipOsNotification =
+        Boolean(window.siteDropDesktop?.isDesktopApp) && rawItem.nativeNotified !== false;
 
-      setWifiTransfers((prev) => {
-        const withoutDup = prev.filter((existing) => existing.id !== transfer.id);
-        return [transfer, ...withoutDup];
-      });
-
-      if (!alertedIdsRef.current.has(transfer.id)) {
-        alertedIdsRef.current.add(transfer.id);
-        if (alertsEnabledRef.current) {
-          notifyIncomingTransfer(transfer);
-        }
-      }
+      pendingBatch.push({ transfer, skipOsNotification });
+      scheduleFlushLanTransfers();
     });
 
     return () => {
+      window.removeEventListener('pagehide', handlePageHide);
+      flushPendingLanTransfers();
       if (typeof unsubscribe === 'function') {
         unsubscribe();
       }
@@ -652,6 +723,93 @@ function OfficeDeskWorkspace({
       );
       return matched ? matched.name : cleaned;
     };
+
+    let pendingPcBatch: Array<{
+      message: PcDirectMessage;
+      skipOsNotification: boolean;
+      shouldAlert: boolean;
+    }> = [];
+    let pcFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const flushPendingLanPcMessages = () => {
+      if (pcFlushTimer !== null) {
+        clearTimeout(pcFlushTimer);
+        pcFlushTimer = null;
+      }
+      if (pendingPcBatch.length === 0) return;
+      const batch = pendingPcBatch;
+      pendingPcBatch = [];
+
+      const messagesOnly = batch.map((entry) => entry.message);
+      const addedSavedIds: string[] = [];
+      const addedSavedPaths: Array<[string, string]> = [];
+
+      for (const msg of messagesOnly) {
+        if (msg.savedPath) {
+          if (!savedIdsRef.current.has(msg.id)) {
+            savedIdsRef.current.add(msg.id);
+            addedSavedIds.push(msg.id);
+          }
+          addedSavedPaths.push([msg.id, msg.savedPath]);
+        }
+      }
+
+      if (addedSavedIds.length > 0) {
+        setSavedTransferIds((prev) => {
+          const next = new Set(prev);
+          for (const id of addedSavedIds) next.add(id);
+          persistSavedIds(next);
+          return next;
+        });
+      }
+
+      if (addedSavedPaths.length > 0) {
+        setSavedTransferPaths((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const [id, path] of addedSavedPaths) {
+            if (next[id] !== path) {
+              next[id] = path;
+              changed = true;
+            }
+          }
+          if (!changed) return prev;
+          persistSavedPaths(next);
+          return next;
+        });
+      }
+
+      setLocalHistoryPcMessages(upsertPcDirectHistoryMessagesBatch(messagesOnly));
+      setWifiPcMessages((prev) => {
+        const incomingIds = new Set(messagesOnly.map((m) => m.id));
+        const kept = prev.filter((existing) => !incomingIds.has(existing.id));
+        return [...kept, ...messagesOnly];
+      });
+
+      if (alertsEnabledRef.current) {
+        for (const { message, skipOsNotification, shouldAlert } of batch) {
+          if (shouldAlert && !alertedIdsRef.current.has(message.id)) {
+            alertedIdsRef.current.add(message.id);
+            notifyIncomingPcMessage(message, {
+              skipOsNotification,
+              coalesceChime: true,
+            });
+          }
+        }
+      }
+    };
+
+    const scheduleFlushLanPcMessages = () => {
+      if (pcFlushTimer === null) {
+        pcFlushTimer = setTimeout(flushPendingLanPcMessages, 100);
+      }
+    };
+
+    const handlePageHide = () => {
+      flushPendingLanPcMessages();
+      flushPcLocalHistoryStore();
+    };
+    window.addEventListener('pagehide', handlePageHide);
 
     const unsubscribe = subscribeLanPc((rawItem) => {
       if (!rawItem || typeof rawItem !== 'object') return;
@@ -761,35 +919,23 @@ function OfficeDeskWorkspace({
         updatedAt: nowTs,
       };
 
-      if (cleanSavedPath) {
-        savedIdsRef.current.add(message.id);
-        setSavedTransferIds((prev) => {
-          if (prev.has(message.id)) return prev;
-          const next = new Set(prev);
-          next.add(message.id);
-          persistSavedIds(next);
-          return next;
-        });
-        recordSavedTransferPath(message.id, cleanSavedPath);
-      }
-
-      setLocalHistoryPcMessages(upsertPcDirectHistoryMessage(message));
-      setWifiPcMessages((prev) => {
-        const withoutDup = prev.filter((existing) => existing.id !== message.id);
-        return [...withoutDup, message];
-      });
-
       const isForThisPc = toPc.trim().toLowerCase() === myPcRef.current.trim().toLowerCase();
       const isFromAnotherPc = fromPc.trim().toLowerCase() !== myPcRef.current.trim().toLowerCase();
-      if (isForThisPc && isFromAnotherPc && !alertedIdsRef.current.has(message.id)) {
-        alertedIdsRef.current.add(message.id);
-        if (alertsEnabledRef.current) {
-          notifyIncomingPcMessage(message);
-        }
-      }
+      const skipOsNotification =
+        Boolean(window.siteDropDesktop?.isDesktopApp) &&
+        (rawItem as { nativeNotified?: boolean }).nativeNotified !== false;
+
+      pendingPcBatch.push({
+        message,
+        skipOsNotification,
+        shouldAlert: isForThisPc && isFromAnotherPc,
+      });
+      scheduleFlushLanPcMessages();
     });
 
     return () => {
+      window.removeEventListener('pagehide', handlePageHide);
+      flushPendingLanPcMessages();
       if (typeof unsubscribe === 'function') {
         unsubscribe();
       }
@@ -857,7 +1003,8 @@ function OfficeDeskWorkspace({
       if (relayInFlightTransferIdsRef.current.has(transfer.id)) return;
       relayInFlightTransferIdsRef.current.add(transfer.id);
       try {
-        setLocalHistoryTransfers(upsertPcHistoryTransfer(transfer));
+        // Durable local save confirmation BEFORE deleting Cloud relay
+        setLocalHistoryTransfers(upsertPcHistoryTransfer(transfer, { immediate: true }));
         await relayDeleteDeliveredTransfer(transfer);
         setCloudTransfers((prev) => prev.filter((item) => item.id !== transfer.id));
       } catch (err) {
@@ -968,7 +1115,7 @@ function OfficeDeskWorkspace({
         recordSavedTransferPath(transfer.id, savedPath);
       }
 
-      // Step (b): Persist message into PC's localStorage chat history immediately
+      // Step (b): Persist message durably into PC's localStorage chat history BEFORE deleting Cloud relay
       const persistedTransfer: FileTransfer = isCloudRelay
         ? {
             ...transfer,
@@ -982,7 +1129,9 @@ function OfficeDeskWorkspace({
             savedPath,
             savedLocally: true,
           };
-      setLocalHistoryTransfers(upsertPcHistoryTransfer(persistedTransfer));
+      setLocalHistoryTransfers(
+        upsertPcHistoryTransfer(persistedTransfer, { immediate: isCloudRelay })
+      );
 
       // Step (c): ONLY AFTER disk save succeeded and localStorage persisted, delete from Firestore & Supabase
       if (isCloudRelay && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
@@ -1022,7 +1171,8 @@ function OfficeDeskWorkspace({
       if (relayInFlightPcMsgIdsRef.current.has(message.id)) return;
       relayInFlightPcMsgIdsRef.current.add(message.id);
       try {
-        setLocalHistoryPcMessages(upsertPcDirectHistoryMessage(message));
+        // Durable local save confirmation BEFORE deleting Cloud relay
+        setLocalHistoryPcMessages(upsertPcDirectHistoryMessage(message, { immediate: true }));
         await relayDeleteDeliveredPcMessage(message);
         setCloudPcMessages((prev) => prev.filter((m) => m.id !== message.id));
       } catch (err) {
@@ -1117,7 +1267,9 @@ function OfficeDeskWorkspace({
             ...message,
             savedPath,
           };
-      setLocalHistoryPcMessages(upsertPcDirectHistoryMessage(persistedMsg));
+      setLocalHistoryPcMessages(
+        upsertPcDirectHistoryMessage(persistedMsg, { immediate: isCloudRelay })
+      );
 
       if (isCloudRelay && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
         try {

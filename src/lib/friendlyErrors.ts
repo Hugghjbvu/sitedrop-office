@@ -97,9 +97,18 @@ export function getFriendlyErrorMessage(error: unknown): string {
   const { name, code, message } = extractErrorInfo(error);
   const combined = `${name} ${code} ${message}`.toLowerCase();
 
-  // 0. Explicit Office Wi-Fi / Internet offline prompt (Mobile Staff Chat)
+  // 0. Explicit Office Wi-Fi / Internet offline prompt & typed transfer errors
   if (combined.includes('connect to office wi-fi with the pc app open')) {
     return 'Connect to Office Wi-Fi with the PC app open, or turn on internet.';
+  }
+  if (name === 'NativeShareUnavailableError') {
+    return 'Shared file is no longer available on this device. Please share it again.';
+  }
+  if (name === 'TransferTimeoutError') {
+    return 'Transfer stalled with no progress. Check connection and try again.';
+  }
+  if (name === 'UncertainDeliveryError') {
+    return 'Upload finished, but PC confirmation was lost. Check the PC before resending.';
   }
 
   // 1. Offline / Network failures

@@ -1,4 +1,5 @@
 import {
+  AppWindow,
   File,
   FileArchive,
   FileSpreadsheet,
@@ -9,16 +10,18 @@ import {
   MessageSquareText,
   Mic,
   Presentation,
+  Smartphone,
 } from 'lucide-react';
 import { getFileCategory } from '../lib/validation';
 
 interface FileTypeIconProps {
   ext: string;
+  mimeType?: string;
   size?: 'sm' | 'md';
 }
 
-export function FileTypeIcon({ ext, size = 'md' }: FileTypeIconProps) {
-  const category = getFileCategory(ext);
+export function FileTypeIcon({ ext, mimeType, size = 'md' }: FileTypeIconProps) {
+  const category = getFileCategory(ext, mimeType);
   const boxClass = size === 'sm' ? 'w-9 h-9 rounded-lg' : 'w-10 h-10 rounded-lg';
   const iconClass = size === 'sm' ? 'w-4 h-4' : 'w-5 h-5';
 
@@ -117,6 +120,28 @@ export function FileTypeIcon({ ext, size = 'md' }: FileTypeIconProps) {
         className={`${boxClass} bg-teal-50 border border-teal-200/80 text-teal-700 flex items-center justify-center shrink-0`}
       >
         <Layers className={iconClass} />
+      </div>
+    );
+  }
+
+  if (category === 'APK') {
+    return (
+      <div
+        aria-hidden="true"
+        className={`${boxClass} bg-lime-50 border border-lime-300/80 text-lime-700 flex items-center justify-center shrink-0`}
+      >
+        <Smartphone className={iconClass} />
+      </div>
+    );
+  }
+
+  if (category === 'EXE') {
+    return (
+      <div
+        aria-hidden="true"
+        className={`${boxClass} bg-sky-50 border border-sky-200/80 text-sky-700 flex items-center justify-center shrink-0`}
+      >
+        <AppWindow className={iconClass} />
       </div>
     );
   }

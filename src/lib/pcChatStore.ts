@@ -50,6 +50,7 @@ import {
 import {
   extractSafeExtension,
   generateTransferDocId,
+  inferExtensionFromMimeType,
   inferMimeTypeFromFile,
   resolveSafeMimeType,
   sanitizeFileName,
@@ -709,7 +710,8 @@ export async function sendPcDirectFileMessage(input: {
   }
 
   const cleanFileName = sanitizeFileName(input.file.name);
-  const cleanFileExt = extractSafeExtension(cleanFileName);
+  const cleanFileExt =
+    extractSafeExtension(cleanFileName) || inferExtensionFromMimeType(input.file.type) || 'bin';
   const cleanMimeType = (
     inferMimeTypeFromFile(cleanFileName, input.file.type) || resolveSafeMimeType(cleanFileExt)
   ).slice(0, BLUEPRINT_LIMITS.MIME_TYPE_MAX_LENGTH);

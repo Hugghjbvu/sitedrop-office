@@ -12,7 +12,7 @@ interface AttachPopupMenuProps {
 
 /**
  * Unified WhatsApp-style Attach button with spring-animated floating popup menu
- * above the composer offering Camera, Gallery, and Document actions.
+ * above the composer offering Camera, Gallery, and Files / Documents actions.
  */
 export function AttachPopupMenu({
   disabled = false,
@@ -66,7 +66,7 @@ export function AttachPopupMenu({
         disabled={disabled}
         aria-expanded={open}
         aria-haspopup="menu"
-        aria-label="Attach photo, camera, or document"
+        aria-label="Attach photo, camera, or files and documents"
         title="Attach"
         onClick={() => setOpen((v) => !v)}
         className={`w-11 h-11 rounded-full flex items-center justify-center shrink-0 transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-40 ${
@@ -90,7 +90,7 @@ export function AttachPopupMenu({
         <div
           role="menu"
           aria-label="Attach options"
-          className={`absolute left-0 bottom-full mb-2.5 w-48 bg-white border border-slate-200/90 rounded-2xl shadow-xl p-1.5 z-40 origin-bottom-left ${
+          className={`absolute left-0 bottom-full mb-2.5 w-56 bg-white border border-slate-200/90 rounded-2xl shadow-xl p-1.5 z-40 origin-bottom-left ${
             closing ? 'animate-attach-out' : 'animate-attach-in'
           }`}
         >
@@ -133,7 +133,9 @@ export function AttachPopupMenu({
             <span className="w-9 h-9 rounded-full bg-sky-50 text-sky-600 flex items-center justify-center shrink-0">
               <FileText className="w-[18px] h-[18px]" />
             </span>
-            <span className="text-sm font-semibold text-slate-800">Document</span>
+            <span className="text-sm font-semibold text-slate-800 whitespace-nowrap">
+              Files / Documents
+            </span>
           </button>
         </div>
       )}

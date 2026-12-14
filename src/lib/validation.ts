@@ -65,6 +65,9 @@ export const ACCEPTED_FILE_EXTENSIONS = [
   'ogg',
   'aac',
   'flac',
+  // App Packages & Executables
+  'apk',
+  'exe',
 ] as const;
 
 export const EXT_TO_SAFE_MIME: Record<string, string> = {
@@ -132,6 +135,9 @@ export const EXT_TO_SAFE_MIME: Record<string, string> = {
   ogg: 'audio/ogg',
   aac: 'audio/aac',
   flac: 'audio/flac',
+  // App Packages & Executables
+  apk: 'application/vnd.android.package-archive',
+  exe: 'application/vnd.microsoft.portable-executable',
 };
 
 export const DOCUMENT_INPUT_ACCEPT = '*/*';
@@ -270,6 +276,9 @@ export const MIME_TO_SAFE_EXT: Record<string, string> = {
   'audio/aac': 'aac',
   'audio/flac': 'flac',
   'audio/webm': 'webm',
+  'application/vnd.android.package-archive': 'apk',
+  'application/vnd.microsoft.portable-executable': 'exe',
+  'application/x-msdownload': 'exe',
 };
 
 export function extractSafeExtension(fileName: string): string {
@@ -299,6 +308,17 @@ export function inferMimeTypeFromFile(fileName: string, rawMimeType?: string): s
   const ext = extractSafeExtension(fileName);
   const extMime = ext ? EXT_TO_SAFE_MIME[ext] : undefined;
 
+  // Always prioritize original .apk and .exe extensions over incorrect/generic provider MIME types
+  // (e.g., Android/Windows providers reporting APKs as application/zip or EXEs as application/octet-stream)
+  if ((ext === 'apk' || ext === 'exe') && extMime) {
+    return extMime;
+  }
+
+  // Normalize legacy Windows EXE MIME alias to canonical portable-executable MIME when no conflicting ext
+  if (cleanedMime === 'application/x-msdownload' && (!ext || ext === 'exe')) {
+    return EXT_TO_SAFE_MIME.exe;
+  }
+
   if (
     cleanedMime &&
     cleanedMime.includes('/') &&
@@ -318,7 +338,15 @@ export function validateSelectedFile(
   file: File,
   options?: { allowLargeLan?: boolean }
 ): string | null {
-  if (!file || file.size < 1) {
+  const nativeMeta = file as File & {
+    __nativeShareId?: string;
+    __nativeSizeUnknown?: boolean;
+  };
+  const isUnknownSizeNativeShare = Boolean(
+    nativeMeta?.__nativeShareId && nativeMeta?.__nativeSizeUnknown
+  );
+
+  if (!file || (file.size < 1 && !isUnknownSizeNativeShare)) {
     return 'Selected file is empty.';
   }
 
@@ -331,16 +359,28 @@ export function validateSelectedFile(
     return 'Files over 250 MB require the SiteDrop Windows app open on the same Office Wi-Fi.';
   }
 
-  const mime = (file.type || '').toLowerCase();
+  const ext = extractSafeExtension(file.name);
+  if (ext && ACCEPTED_FILE_EXTENSIONS.includes(ext as (typeof ACCEPTED_FILE_EXTENSIONS)[number])) {
+    return null;
+  }
+
+  const mime = (file.type || '').split(';')[0].trim().toLowerCase();
   if (mime.startsWith('video/') || mime.startsWith('image/')) {
     return null;
   }
 
-  const ext = extractSafeExtension(file.name);
-  if (!ACCEPTED_FILE_EXTENSIONS.includes(ext as (typeof ACCEPTED_FILE_EXTENSIONS)[number])) {
-    return 'Unsupported file type. Supported: Photos, Videos, PDF, Office docs, CAD, and ZIP/RAR archives.';
+  // Allow extensionless files when the provider supplies an explicit APK/EXE MIME type
+  if (!ext) {
+    const inferredExt = inferExtensionFromMimeType(mime);
+    if (
+      inferredExt &&
+      ACCEPTED_FILE_EXTENSIONS.includes(inferredExt as (typeof ACCEPTED_FILE_EXTENSIONS)[number])
+    ) {
+      return null;
+    }
   }
-  return null;
+
+  return 'Unsupported file type. Supported: Photos, Videos, PDF, Office docs, CAD, ZIP/RAR archives, and APK/EXE files.';
 }
 
 export function validateCloudFileSize(file: File): string | null {
@@ -384,13 +424,26 @@ export function getFileCategory(
   | 'PowerPoint'
   | 'Archive'
   | 'CAD'
+  | 'APK'
+  | 'EXE'
   | 'Text'
   | 'Voice'
   | 'File' {
   const lower = (ext || '').toLowerCase();
   const mime = (mimeType || '').split(';')[0].trim().toLowerCase();
 
-  // Check explicit MIME type first so files always classify accurately
+  // Prioritize explicit .apk and .exe extensions over potentially wrong provider MIME types
+  if (lower === 'apk') return 'APK';
+  if (lower === 'exe') return 'EXE';
+
+  // Check explicit MIME type so extensionless or normalized files classify accurately
+  if (mime === 'application/vnd.android.package-archive') return 'APK';
+  if (
+    mime === 'application/vnd.microsoft.portable-executable' ||
+    mime === 'application/x-msdownload'
+  ) {
+    return 'EXE';
+  }
   if (mime.startsWith('image/') && !mime.includes('dwg') && !mime.includes('dxf')) {
     return 'Image';
   }

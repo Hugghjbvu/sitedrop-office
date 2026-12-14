@@ -1,5 +1,7 @@
 const CACHE_NAME = 'sitedrop-app-cache-v1';
+const APP_CACHE_PREFIX = 'sitedrop-app-cache-';
 const SHARE_CACHE_NAME = 'sitedrop-share-target-v1';
+const SHARE_WRITE_CONCURRENCY = 4;
 const APP_SHELL = ['./', './index.html', './manifest.json', './icon.svg', './icon-192.png', './icon-512.png'];
 
 function isLocalLanOrBypassHost(url) {
@@ -36,6 +38,38 @@ function isLocalLanOrBypassHost(url) {
   return false;
 }
 
+function generateShareBatchId() {
+  const rand =
+    typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function'
+      ? Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) =>
+          b.toString(16).padStart(2, '0')
+        ).join('')
+      : Math.random().toString(36).slice(2, 10);
+  return `b_${Date.now()}_${rand}`;
+}
+
+function isQuotaError(err) {
+  if (!err) return false;
+  const name = typeof err.name === 'string' ? err.name : '';
+  const msg = typeof err.message === 'string' ? err.message : String(err);
+  return name === 'QuotaExceededError' || /quota|storage full|disk full/i.test(msg);
+}
+
+function resolveScopeBase(requestUrl) {
+  if (self.registration && self.registration.scope) {
+    return self.registration.scope;
+  }
+  try {
+    const parsed = new URL(requestUrl || self.location.href);
+    if (parsed.pathname.includes('/sitedrop-office/')) {
+      return `${parsed.origin}/sitedrop-office/`;
+    }
+    return `${parsed.origin}/`;
+  } catch {
+    return '/sitedrop-office/';
+  }
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
@@ -65,7 +99,13 @@ self.addEventListener('activate', (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((key) => key !== CACHE_NAME && key !== SHARE_CACHE_NAME)
+            // Delete ONLY obsolete SiteDrop app-shell caches; preserve share-target and unrelated same-origin caches
+            .filter(
+              (key) =>
+                key.startsWith(APP_CACHE_PREFIX) &&
+                key !== CACHE_NAME &&
+                key !== SHARE_CACHE_NAME
+            )
             .map((key) => caches.delete(key))
         )
       )
@@ -74,10 +114,24 @@ self.addEventListener('activate', (event) => {
 });
 
 async function handleShareTarget(request) {
-  const scopeBase = self.registration ? self.registration.scope : self.location.href;
+  const scopeBase = resolveScopeBase(request.url);
+  const batchId = generateShareBatchId();
+  const writtenKeys = [];
+  let cacheRef = null;
 
   try {
     const formData = await request.formData();
+
+    // Collect optional shared text / title / url
+    const textParts = [];
+    for (const field of ['title', 'text', 'url']) {
+      const val = formData.get(field);
+      if (typeof val === 'string' && val.trim()) {
+        const trimmed = val.trim();
+        if (!textParts.includes(trimmed)) textParts.push(trimmed);
+      }
+    }
+    const sharedText = textParts.join('\n');
 
     // Collect ALL shared files from formData.getAll('files')
     let sharedFiles = formData
@@ -93,48 +147,77 @@ async function handleShareTarget(request) {
       }
     }
 
-    if (sharedFiles.length > 0) {
-      const cache = await caches.open(SHARE_CACHE_NAME);
-      const existingKeys = await cache.keys();
-      await Promise.all(existingKeys.map((key) => cache.delete(key)));
-
+    if (sharedFiles.length > 0 || sharedText) {
+      cacheRef = await caches.open(SHARE_CACHE_NAME);
       const sharedAt = Date.now();
-      const metaFiles = [];
+      const metaFiles = new Array(sharedFiles.length);
 
-      for (let i = 0; i < sharedFiles.length; i++) {
-        const file = sharedFiles[i];
-        const fileName =
-          typeof file.name === 'string' && file.name.trim().length > 0
-            ? file.name.trim()
-            : `shared_file_${i + 1}`;
-        const mimeType = file.type || 'application/octet-stream';
-        const fileCacheUrl = new URL(`./__sitedrop_shared_file_${i}`, scopeBase).href;
+      // Write files with bounded concurrency into namespaced batch keys without erasing unread batches
+      let nextIdx = 0;
+      let writeErr = null;
+      const workerCount = Math.min(SHARE_WRITE_CONCURRENCY, Math.max(1, sharedFiles.length));
 
-        // Store original uncompressed bytes for every shared file
-        await cache.put(
-          fileCacheUrl,
-          new Response(file, {
-            headers: {
-              'Content-Type': mimeType,
-            },
-          })
-        );
+      const writeWorker = async () => {
+        while (writeErr === null) {
+          const i = nextIdx++;
+          if (i >= sharedFiles.length) break;
 
-        metaFiles.push({
-          index: i,
-          name: fileName,
-          type: mimeType,
-          size: file.size,
-        });
+          const file = sharedFiles[i];
+          const fileName =
+            typeof file.name === 'string' && file.name.trim().length > 0
+              ? file.name.trim()
+              : `shared_file_${i + 1}`;
+          const mimeType = file.type || 'application/octet-stream';
+          const fileCacheUrl = new URL(
+            `./__sitedrop_shared_batch_${batchId}_file_${i}`,
+            scopeBase
+          ).href;
+
+          try {
+            // Store original uncompressed bytes for every shared file
+            await cacheRef.put(
+              fileCacheUrl,
+              new Response(file, {
+                headers: {
+                  'Content-Type': mimeType,
+                },
+              })
+            );
+            writtenKeys.push(fileCacheUrl);
+            metaFiles[i] = {
+              index: i,
+              name: fileName,
+              type: mimeType,
+              size: file.size,
+            };
+          } catch (err) {
+            if (writeErr === null) writeErr = err;
+            break;
+          }
+        }
+      };
+
+      if (sharedFiles.length > 0) {
+        await Promise.all(Array.from({ length: workerCount }, () => writeWorker()));
       }
 
-      const metaCacheUrl = new URL('./__sitedrop_shared_meta', scopeBase).href;
-      await cache.put(
+      if (writeErr !== null) {
+        throw writeErr;
+      }
+
+      // Commit metadata LAST so consumers only ever see complete, atomic batches
+      const metaCacheUrl = new URL(
+        `./__sitedrop_shared_batch_${batchId}_meta`,
+        scopeBase
+      ).href;
+      await cacheRef.put(
         metaCacheUrl,
         new Response(
           JSON.stringify({
+            batchId,
             count: metaFiles.length,
             sharedAt,
+            text: sharedText || undefined,
             files: metaFiles,
           }),
           {
@@ -144,12 +227,26 @@ async function handleShareTarget(request) {
           }
         )
       );
+      writtenKeys.push(metaCacheUrl);
     }
-  } catch {
-    // Still redirect cleanly into the app if parsing shared formData fails
-  }
 
-  return Response.redirect('/sitedrop-office/?shared=1', 303);
+    const redirectUrl = new URL(
+      `./?shared=1&shareBatch=${encodeURIComponent(batchId)}`,
+      scopeBase
+    ).href;
+    return Response.redirect(redirectUrl, 303);
+  } catch (err) {
+    // Clean up ONLY this failed batch's partial writes — preserve earlier unread batches
+    if (cacheRef && writtenKeys.length > 0) {
+      await Promise.allSettled(writtenKeys.map((keyUrl) => cacheRef.delete(keyUrl)));
+    }
+    const errCode = isQuotaError(err) ? 'quota' : 'failed';
+    const redirectUrl = new URL(
+      `./?shared=1&shareError=${errCode}`,
+      scopeBase
+    ).href;
+    return Response.redirect(redirectUrl, 303);
+  }
 }
 
 self.addEventListener('fetch', (event) => {
@@ -173,7 +270,9 @@ self.addEventListener('fetch', (event) => {
     (url.pathname === '/sitedrop-office/share-target' ||
       url.pathname.endsWith('/share-target'))
   ) {
-    event.respondWith(handleShareTarget(request));
+    const sharePromise = handleShareTarget(request);
+    event.waitUntil(sharePromise);
+    event.respondWith(sharePromise);
     return;
   }
 
@@ -199,11 +298,18 @@ self.addEventListener('fetch', (event) => {
             const reqClone = response.clone();
             const rootClone = response.clone();
             const indexClone = response.clone();
-            void caches.open(CACHE_NAME).then((cache) => {
-              void cache.put(request, reqClone);
-              void cache.put('./', rootClone);
-              void cache.put('./index.html', indexClone);
-            });
+            event.waitUntil(
+              caches
+                .open(CACHE_NAME)
+                .then((cache) =>
+                  Promise.allSettled([
+                    cache.put(request, reqClone),
+                    cache.put('./', rootClone),
+                    cache.put('./index.html', indexClone),
+                  ])
+                )
+                .catch(() => undefined)
+            );
           }
           return response;
         })
@@ -226,7 +332,12 @@ self.addEventListener('fetch', (event) => {
       .then((response) => {
         if (response && response.ok && (response.type === 'basic' || response.type === 'default')) {
           const clone = response.clone();
-          void caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+          event.waitUntil(
+            caches
+              .open(CACHE_NAME)
+              .then((cache) => cache.put(request, clone))
+              .catch(() => undefined)
+          );
         }
         return response;
       })

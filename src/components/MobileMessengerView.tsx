@@ -28,7 +28,8 @@ import { useAnimatedMount, useAnimatedValue } from '../hooks/useAnimatedMount';
 import { copyImageUrlToClipboard } from '../lib/copyImage';
 import { hideMessageIdsLocally, loadHiddenMessageIds } from '../lib/localHiddenStore';
 import {
-  createChatThumbDataUrl,
+  enqueueChatThumbDataUrl,
+  flushLocalSentStore,
   loadLocalSentItems,
   removeLocalSentItems,
   saveLocalSentItem,
@@ -58,7 +59,8 @@ import { syncStaffProfileToFirestore } from '../lib/staffProfilesStore';
 import {
   clearSharedQueryParam,
   consumeNativeAndroidShare,
-  consumeSharedFiles,
+  consumeSharedFilesWithDetails,
+  getSharedErrorParam,
   hasSharedQueryParam,
   hydrateNativeSharedFile,
   releaseNativeSharedFile,
@@ -79,6 +81,15 @@ import {
   uploadFileToLanPc,
   type DiscoveredLanPc,
 } from '../lib/lanTransfer';
+import {
+  DEFAULT_PROGRESS_THROTTLE_MS,
+  MAX_CONCURRENT_UPLOADS,
+  deduplicateLanDestinations,
+  isUnknownSizeFile,
+  runTransferBatch,
+  type ProgressSnapshot,
+  type TransferQueueItem,
+} from '../lib/transferQueueEngine';
 import {
   extractSafeExtension,
   formatFileSize,
@@ -177,8 +188,11 @@ function getOrInitFirstJoinedAt(): number {
 
 interface SelectedFileItem {
   id: string;
+  transferId: string;
   file: File;
   previewUrl: string | null;
+  confirmedDestinations?: Set<string>;
+  uncertainDestinations?: Set<string>;
 }
 
 interface BatchProgress {
@@ -219,7 +233,7 @@ interface MobileMessengerViewProps {
 
 const MAX_PREVIEW_THUMBNAILS = 8;
 const SMART_SUMMARY_THRESHOLD = 12;
-const BULK_UPLOAD_CONCURRENCY = 2;
+const BULK_UPLOAD_CONCURRENCY = MAX_CONCURRENT_UPLOADS;
 
 function createSelectedFileItem(file: File, allowPreview = true): SelectedFileItem {
   const ext = file.name.split('.').pop()?.toLowerCase() || '';
@@ -233,6 +247,7 @@ function createSelectedFileItem(file: File, allowPreview = true): SelectedFileIt
       : null;
   return {
     id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    transferId: generateTransferDocId(),
     file,
     previewUrl,
   };
@@ -626,7 +641,7 @@ export function MobileMessengerView({
   }, []);
 
   const appendFiles = useCallback(
-    (incomingFiles: File[]) => {
+    (incomingFiles: File[], options?: { fromShare?: boolean }) => {
       if (incomingFiles.length === 0) return;
       setErrorMsg(null);
       const valid: File[] = [];
@@ -644,12 +659,18 @@ export function MobileMessengerView({
 
       if (valid.length > 0) {
         setSelectedItems((prev) => {
-          const seen = new Set<string>(prev.map((item) => getFileDedupKey(item.file)));
+          const prevSeen = new Set<string>(prev.map((item) => getFileDedupKey(item.file)));
           const uniqueIncoming: File[] = [];
           for (const f of valid) {
+            const nativeId = (f as NativeLazySharedFile).__nativeShareId;
+            if (options?.fromShare && !nativeId) {
+              // Preserve duplicate filenames with identical sizes and distinct bytes inside PWA share batches
+              uniqueIncoming.push(f);
+              continue;
+            }
             const key = getFileDedupKey(f);
-            if (!seen.has(key)) {
-              seen.add(key);
+            if (!prevSeen.has(key)) {
+              prevSeen.add(key);
               uniqueIncoming.push(f);
             }
           }
@@ -657,9 +678,24 @@ export function MobileMessengerView({
 
           const projectedTotal = prev.length + uniqueIncoming.length;
           const allowPreviewsForBatch = projectedTotal <= SMART_SUMMARY_THRESHOLD;
-          let existingPreviewCount = prev.reduce((count, item) => count + (item.previewUrl ? 1 : 0), 0);
 
-          const next = [...prev];
+          // Revoke unused object URLs immediately when crossing into >12 bulk summary mode
+          const baseItems = allowPreviewsForBatch
+            ? prev
+            : prev.map((item) => {
+                if (item.previewUrl) {
+                  URL.revokeObjectURL(item.previewUrl);
+                  return { ...item, previewUrl: null };
+                }
+                return item;
+              });
+
+          let existingPreviewCount = baseItems.reduce(
+            (count, item) => count + (item.previewUrl ? 1 : 0),
+            0
+          );
+
+          const next = [...baseItems];
           for (const f of uniqueIncoming) {
             const allowPreview =
               allowPreviewsForBatch && existingPreviewCount < MAX_PREVIEW_THUMBNAILS;
@@ -678,15 +714,36 @@ export function MobileMessengerView({
     [isCellular]
   );
 
-  // Consume Android Share Target files (?shared=1) into composer tray
+  // Consume PWA Web Share Target batches (?shared=1 / ?shareBatch=...) into composer tray
   useEffect(() => {
     if (!hasSharedQueryParam()) return;
     let cancelled = false;
+    const shareError = getSharedErrorParam();
     clearSharedQueryParam();
-    void consumeSharedFiles().then((shared) => {
-      if (!cancelled && shared.length > 0) {
-        appendFiles(shared);
-      }
+
+    if (shareError === 'quota') {
+      setErrorMsg(
+        'Device storage is full — could not import all shared files. Free up space and share again.'
+      );
+    } else if (shareError === 'failed') {
+      setErrorMsg('Some shared files could not be imported. Please share them again.');
+    }
+
+    void consumeSharedFilesWithDetails({
+      onAccepted: (shared, info) => {
+        if (cancelled) return;
+        if (shared.length > 0) {
+          appendFiles(shared, { fromShare: true });
+        }
+        if (info.text) {
+          setNote((prev) => {
+            const existing = prev.trim();
+            if (!existing) return info.text;
+            if (existing.includes(info.text)) return prev;
+            return `${existing}\n${info.text}`;
+          });
+        }
+      },
     });
     return () => {
       cancelled = true;
@@ -705,7 +762,7 @@ export function MobileMessengerView({
     const handleNativeShare = () => {
       const { files, text } = consumeNativeAndroidShare();
       if (files.length > 0) {
-        appendFiles(files);
+        appendFiles(files, { fromShare: true });
       }
       if (text) {
         setNote((prev) => {
@@ -992,6 +1049,7 @@ export function MobileMessengerView({
     const controller = activeTransferAbortRef.current;
     activeTransferAbortRef.current = null;
     if (controller) {
+      // Abort once; runTransferBatch awaits all in-flight workers before releasing native handles
       controller.abort();
     }
     setPendingOutgoing((prev) => {
@@ -1046,18 +1104,21 @@ export function MobileMessengerView({
           (progress) => setBatchProgress({ currentIndex: 1, total: 1, fileProgress: progress })
         );
 
-        const nextLocal = saveLocalSentItem({
-          id: result.transferId,
-          fileName: finalNote,
-          fileExt: 'txt',
-          fileSize: 0,
-          note: finalNote,
-          taskTag: sentTag,
-          targetPc: sentTarget,
-          transferMode: result.mode,
-          isTextOnly: true,
-          createdAtMs: Date.now(),
-        });
+        const nextLocal = saveLocalSentItem(
+          {
+            id: result.transferId,
+            fileName: finalNote,
+            fileExt: 'txt',
+            fileSize: 0,
+            note: finalNote,
+            taskTag: sentTag,
+            targetPc: sentTarget,
+            transferMode: result.mode,
+            isTextOnly: true,
+            createdAtMs: Date.now(),
+          },
+          { immediate: true }
+        );
         setLocalSentItems(nextLocal);
         setNote('');
         setUrgent(false);
@@ -1070,13 +1131,12 @@ export function MobileMessengerView({
       return;
     }
 
-    // 3. One or more files (100% original uncompressed bytes):
+    // 2. One or more files (100% original uncompressed bytes):
     //    Priority 1: Native Android Fast LAN (unlimited file sizes, direct disk-to-PC streaming, works offline on Office Wi-Fi)
     //    Priority 2: Direct Wi-Fi / WebRTC (cap at 250 MB)
     //    Priority 3: Cloud / Supabase (cap at 50 MB)
     const queue = [...selectedItems];
     const total = queue.length;
-    const completedIds = new Set<string>();
     const queueIdSet = new Set(queue.map((item) => item.id));
     const baseCreatedAtMs = Date.now();
     const abortController = new AbortController();
@@ -1128,15 +1188,24 @@ export function MobileMessengerView({
       // Wake Lock unavailable or blocked — continue transfer normally
     }
 
-    // Helper: immediately finalize bubble & queue thumbnail creation asynchronously in background
+    // Helper: immediately finalize bubble & queue bounded serial thumbnail creation in background
     const finalizeSentItem = (
       item: SelectedFileItem,
       idx: number,
-      result: { transferId: string; mode: TransferMode; fileUrl?: string }
+      result: {
+        transferId: string;
+        mode: TransferMode;
+        fileUrl?: string;
+        acknowledgedBytes?: number;
+      }
     ) => {
       if (signal.aborted) return;
       const ext = item.file.name.split('.').pop()?.toLowerCase() || 'file';
       const previewUrl = item.previewUrl;
+      const realSize =
+        typeof result.acknowledgedBytes === 'number' && result.acknowledgedBytes > 0
+          ? result.acknowledgedBytes
+          : item.file.size;
 
       if (previewUrl) {
         setSessionPreviewUrls((prev) => ({ ...prev, [result.transferId]: previewUrl }));
@@ -1146,7 +1215,7 @@ export function MobileMessengerView({
         id: result.transferId,
         fileName: item.file.name,
         fileExt: ext,
-        fileSize: item.file.size,
+        fileSize: realSize,
         note: idx === 0 ? finalNote : '',
         taskTag: sentTag,
         targetPc: sentTarget,
@@ -1156,28 +1225,53 @@ export function MobileMessengerView({
       });
       setLocalSentItems(nextLocal);
       setPendingOutgoing((prev) => prev.filter((p) => p.tempId !== item.id));
-      completedIds.add(item.id);
 
-      // Generate and save lightweight local chat thumbnail in the background so it NEVER
-      // blocks the next file over Fast LAN, Direct Wi-Fi, or Cloud.
+      // Generate lightweight local chat thumbnail serially in the background ONLY for small batches (<= 12)
       if (previewUrl) {
-        const transferId = result.transferId;
-        void createChatThumbDataUrl(item.file).then((thumb) => {
-          if (thumb) {
-            const updated = updateLocalSentItemThumb(transferId, thumb);
-            if (isMountedRef.current) {
-              setLocalSentItems(updated);
-              setSessionPreviewUrls((prev) => {
-                if (!(transferId in prev)) return prev;
-                const copy = { ...prev };
-                delete copy[transferId];
-                return copy;
-              });
+        if (total <= SMART_SUMMARY_THRESHOLD) {
+          const transferId = result.transferId;
+          void enqueueChatThumbDataUrl(item.file).then((thumb) => {
+            if (thumb) {
+              const updated = updateLocalSentItemThumb(transferId, thumb);
+              if (isMountedRef.current) {
+                setLocalSentItems(updated);
+                setSessionPreviewUrls((prev) => {
+                  if (!(transferId in prev)) return prev;
+                  const copy = { ...prev };
+                  delete copy[transferId];
+                  return copy;
+                });
+              }
+              URL.revokeObjectURL(previewUrl);
             }
-            URL.revokeObjectURL(previewUrl);
-          }
-        });
+          });
+        } else {
+          URL.revokeObjectURL(previewUrl);
+        }
       }
+    };
+
+    const emitBatchSnapshot = (snap: ProgressSnapshot) => {
+      if (signal.aborted || !isMountedRef.current) return;
+      setBatchProgress({
+        currentIndex: snap.activeIndex,
+        total: snap.total,
+        parallel: snap.total > 1,
+        completedCount: snap.completedCount,
+        aggregatePercent: snap.percent,
+        isFastLan: snap.isFastLan,
+        connectingWifi: snap.connectingWifi,
+        fileProgress: snap.mode
+          ? {
+              mode: snap.mode,
+              stage: snap.connectingWifi ? 'connecting' : 'transferring',
+              completedChunks: snap.completedCount,
+              totalChunks: snap.total,
+              percent: snap.percent,
+              uploadedBytes: snap.uploadedBytes,
+            }
+          : null,
+      });
     };
 
     try {
@@ -1189,70 +1283,59 @@ export function MobileMessengerView({
           ? await resolveMatchingLanPcsAsync(sentTarget, mergedOfficePcsRef.current)
           : [];
       if (signal.aborted) throw new TransferCanceledError();
-      const lanPingSucceeded = matchingLanPcs.length > 0;
+
+      const deduplicatedLanDestinations = deduplicateLanDestinations(matchingLanPcs);
+      const lanPingSucceeded = deduplicatedLanDestinations.length > 0;
       if (lanPingSucceeded && initialOptimisticMode !== 'wifi') {
         setPendingOutgoing((prev) =>
           prev.map((p) => (queueIdSet.has(p.tempId) ? { ...p, transferMode: 'wifi' } : p))
         );
       }
 
-      // -----------------------------------------------------------------------
-      // Priority 1: Native Android Fast LAN (unlimited file sizes, direct to PC disk, max 2 parallel)
-      // -----------------------------------------------------------------------
-      if (matchingLanPcs.length > 0) {
-        let lanTransferredAny = false;
-        let lanFellBack = false;
-        let lanFirstFatalError: unknown = null;
-        let lanCompletedCount = 0;
-        let lanNextIndex = 0;
-        const lanPerFilePercent = new Array<number>(total).fill(0);
-        const hasOver50MbFile = queue.some(
-          (q) =>
-            q.file.size > BLUEPRINT_LIMITS.CLOUD_FILE_SIZE_MAX_BYTES ||
-            Boolean((q.file as NativeLazySharedFile).__nativeIsLarge)
-        );
+      const queueItems: TransferQueueItem<SelectedFileItem>[] = queue.map((item, idx) => ({
+        id: item.id,
+        transferId: item.transferId,
+        file: item.file,
+        originalIndex: idx,
+        confirmedDestinations: item.confirmedDestinations,
+        uncertainDestinations: item.uncertainDestinations,
+        meta: item,
+      }));
 
-        const updateLanProgress = () => {
-          if (signal.aborted) return;
-          const sum = lanPerFilePercent.reduce((acc, p) => acc + p, 0);
-          const avg = Math.min(100, Math.round(sum / total));
-          setBatchProgress({
-            currentIndex: Math.min(total, lanCompletedCount + 1),
-            total,
-            parallel: total > 1,
-            completedCount: lanCompletedCount,
-            aggregatePercent: avg,
-            isFastLan: true,
-            fileProgress: {
-              mode: 'wifi',
-              stage: 'transferring',
-              completedChunks: lanCompletedCount,
-              totalChunks: total,
-              percent: avg,
-            },
-          });
-        };
+      const result = await runTransferBatch<SelectedFileItem>({
+        items: queueItems,
+        lanDestinations: deduplicatedLanDestinations,
+        lanPingSucceeded,
+        signal,
+        maxConcurrency: BULK_UPLOAD_CONCURRENCY,
+        progressThrottleMs: DEFAULT_PROGRESS_THROTTLE_MS,
+        canUseDirectWifi: () => !isDirectWifiBlockedByNetwork() && matchingPeers.length > 0,
+        hasOpenWifiChannel: () => Boolean(preconnectorRef.current?.hasOpenChannel()),
+        waitForOpenWifiChannelOnce: async () => {
+          const opened = await preconnectorRef.current?.waitForOpenChannel(2_500);
+          return Boolean(opened);
+        },
+        isOnline: () => typeof navigator === 'undefined' || navigator.onLine !== false,
+        onClearLanCache: () => clearCachedLanPc(sentTarget),
+        onResolvedFallbackMode: (resolvedMode) => {
+          if (resolvedMode !== initialOptimisticMode) {
+            setPendingOutgoing((prev) =>
+              prev.map((p) => (queueIdSet.has(p.tempId) ? { ...p, transferMode: resolvedMode } : p))
+            );
+          }
+        },
+        uploadToLan: ({ endpoint, item, includeNote, signal: itemSignal, onProgress }) => {
+          const baseFileName = sanitizeFileName(item.file.name);
+          const extFromName = extractSafeExtension(baseFileName);
+          const inferredMimeType = inferMimeTypeFromFile(baseFileName, item.file.type);
+          const extFromMime = !extFromName ? inferExtensionFromMimeType(inferredMimeType) : '';
+          const realFileName =
+            !extFromName && extFromMime ? `${baseFileName}.${extFromMime}` : baseFileName;
 
-        updateLanProgress();
-
-        const runLanWorker = async () => {
-          while (
-            lanNextIndex < total &&
-            !signal.aborted &&
-            !lanFellBack &&
-            lanFirstFatalError === null
-          ) {
-            const i = lanNextIndex++;
-            const item = queue[i];
-            const lazyFile = item.file as NativeLazySharedFile;
-            const transferId = generateTransferDocId();
-            const baseFileName = sanitizeFileName(item.file.name);
-            const extFromName = extractSafeExtension(baseFileName);
-            const inferredMimeType = inferMimeTypeFromFile(baseFileName, item.file.type);
-            const extFromMime = !extFromName ? inferExtensionFromMimeType(inferredMimeType) : '';
-            const realFileName =
-              !extFromName && extFromMime ? `${baseFileName}.${extFromMime}` : baseFileName;
-            const meta = {
+          return uploadFileToLanPc(
+            endpoint,
+            item.file,
+            {
               senderName: sanitizeSenderName(profile.name),
               senderRole: sanitizeSenderRole(profile.role),
               fileName: realFileName,
@@ -1260,368 +1343,128 @@ export function MobileMessengerView({
               fileSize: item.file.size,
               taskTag: sentTag,
               urgent: sentUrgent,
-              note: i === 0 ? finalNote : '',
+              note: includeNote ? finalNote : '',
               targetPc: sentTarget,
-              transferId,
-            };
-
-            const perPcPercent = new Array<number>(matchingLanPcs.length).fill(0);
-            const lanResults = await Promise.allSettled(
-              matchingLanPcs.map((pc, pcIdx) =>
-                // Pass placeholder File directly WITHOUT hydrateNativeSharedFile so Android streams from disk
-                uploadFileToLanPc(pc, item.file, meta, {
-                  uploadId: generateLanUploadId(),
-                  signal,
-                  onProgress: (pct) => {
-                    if (signal.aborted) return;
-                    perPcPercent[pcIdx] = pct;
-                    const avgPct = Math.round(
-                      perPcPercent.reduce((acc, val) => acc + val, 0) / matchingLanPcs.length
-                    );
-                    lanPerFilePercent[i] = avgPct;
-                    updateLanProgress();
-                  },
-                })
-              )
-            );
-
-            if (signal.aborted) return;
-
-            const anyCanceled = lanResults.some(
-              (res) => res.status === 'rejected' && isTransferCanceledError(res.reason)
-            );
-            if (anyCanceled) {
-              throw new TransferCanceledError();
-            }
-
-            const anySucceeded = lanResults.some((res) => res.status === 'fulfilled');
-            if (!anySucceeded) {
-              clearCachedLanPc(sentTarget);
-              const firstRejected = lanResults.find(
-                (res): res is PromiseRejectedResult => res.status === 'rejected'
-              );
-              // Never fall back to Cloud and show "Files over 50 MB require Office Wi-Fi..."
-              // when pingLanPc already succeeded for the selected PC's LAN IP.
-              if (!lanTransferredAny && !(lanPingSucceeded && hasOver50MbFile)) {
-                lanFellBack = true;
-                return;
-              }
-              releaseNativeSharedFile(lazyFile);
-              if (lanFirstFatalError === null) {
-                lanFirstFatalError =
-                  firstRejected?.reason instanceof Error
-                    ? firstRejected.reason
-                    : new Error('Local Wi-Fi transfer was interrupted.');
-              }
-              return;
-            }
-
-            lanTransferredAny = true;
-            lanPerFilePercent[i] = 100;
-            lanCompletedCount += 1;
-            finalizeSentItem(item, i, { transferId, mode: 'wifi' });
-            releaseNativeSharedFile(lazyFile);
-            updateLanProgress();
-          }
-        };
-
-        const lanWorkerCount = Math.min(BULK_UPLOAD_CONCURRENCY, total);
-        await Promise.all(Array.from({ length: lanWorkerCount }, () => runLanWorker()));
-
-        if (signal.aborted) throw new TransferCanceledError();
-        if (lanFirstFatalError !== null) {
-          throw lanFirstFatalError instanceof Error
-            ? lanFirstFatalError
-            : new Error(String(lanFirstFatalError || 'Local Wi-Fi transfer was interrupted.'));
-        }
-
-        if (!lanFellBack) {
-          return;
-        }
-      }
-
-      if (signal.aborted) throw new TransferCanceledError();
-
-      // -----------------------------------------------------------------------
-      // Priority 2 (WebRTC Direct Wi-Fi <= 250 MB) & Priority 3 (Cloud <= 50 MB)
-      // -----------------------------------------------------------------------
-      // Separate native shared files > 50 MB (__nativeIsLarge) so smaller files in a mixed batch still upload cleanly
-      const skippedLargeNativeItems: SelectedFileItem[] = [];
-      const nonLargeQueue: Array<{ item: SelectedFileItem; originalIndex: number }> = [];
-      for (let i = 0; i < queue.length; i++) {
-        const entry = queue[i];
-        const lazyFile = entry.file as NativeLazySharedFile;
-        if (lazyFile.__nativeShareId && lazyFile.__nativeIsLarge) {
-          skippedLargeNativeItems.push(entry);
-        } else {
-          nonLargeQueue.push({ item: entry, originalIndex: i });
-        }
-      }
-
-      if (nonLargeQueue.length === 0 && skippedLargeNativeItems.length > 0) {
-        throw new Error(
-          'Shared files over 50 MB require Office Wi-Fi Fast LAN with the PC app open.'
-        );
-      }
-
-      const oversizedForWebRtc = nonLargeQueue.find(
-        ({ item }) => item.file.size > BLUEPRINT_LIMITS.WIFI_FILE_SIZE_MAX_BYTES
-      );
-      if (oversizedForWebRtc) {
-        throw new Error(
-          'Files over 250 MB require the SiteDrop Windows app open on the same Office Wi-Fi.'
-        );
-      }
-
-      // On Wi-Fi with online Office PCs, wait briefly for Direct Wi-Fi channel to open/reconnect
-      // (e.g. right after returning from the mobile Gallery picker). Skips in 0ms on Cellular SIM or if already open.
-      if (
-        !isDirectWifiBlockedByNetwork() &&
-        matchingPeers.length > 0 &&
-        !preconnectorRef.current?.hasOpenChannel()
-      ) {
-        setBatchProgress({
-          currentIndex: 1,
-          total: nonLargeQueue.length,
-          completedCount: 0,
-          fileProgress: null,
-          connectingWifi: true,
-        });
-        await preconnectorRef.current?.waitForOpenChannel(2_500);
-        if (signal.aborted) throw new TransferCanceledError();
-      }
-
-      const wifiChannelOpen = Boolean(preconnectorRef.current?.hasOpenChannel());
-      const resolvedBatchMode: TransferMode = wifiChannelOpen ? 'wifi' : 'cloud';
-      if (resolvedBatchMode !== initialOptimisticMode) {
-        setPendingOutgoing((prev) =>
-          prev.map((p) => (queueIdSet.has(p.tempId) ? { ...p, transferMode: resolvedBatchMode } : p))
-        );
-      }
-
-      // Neither Fast LAN nor Direct Wi-Fi nor Internet is reachable -> fail fast with friendly prompt
-      if (!wifiChannelOpen && typeof navigator !== 'undefined' && navigator.onLine === false) {
-        throw new Error(OFFLINE_NO_LAN_ERROR);
-      }
-
-      // Enforce 50 MB limit ONLY when actually falling back to Cloud (Supabase Storage)
-      if (!wifiChannelOpen) {
-        const oversizedForCloud = nonLargeQueue.find(
-          ({ item }) => item.file.size > BLUEPRINT_LIMITS.CLOUD_FILE_SIZE_MAX_BYTES
-        );
-        if (oversizedForCloud) {
-          throw new Error('Files over 50 MB require Office Wi-Fi with the PC app open.');
-        }
-      }
-
-      const uploadTotal = nonLargeQueue.length;
-      const useParallelCloud = uploadTotal > 1 && !wifiChannelOpen;
-
-      if (useParallelCloud) {
-        const perFilePercent = new Array<number>(uploadTotal).fill(0);
-        let completedCount = 0;
-        let activeMode: TransferMode | null = 'cloud';
-
-        const updateParallelProgress = (mode?: TransferMode) => {
-          if (signal.aborted) return;
-          if (mode) {
-            activeMode = mode;
-          }
-          const sum = perFilePercent.reduce((acc, p) => acc + p, 0);
-          const avg = Math.min(100, Math.round(sum / uploadTotal));
-          setBatchProgress({
-            currentIndex: Math.min(uploadTotal, completedCount + 1),
-            total: uploadTotal,
-            parallel: true,
-            completedCount,
-            aggregatePercent: avg,
-            fileProgress: activeMode
-              ? {
-                  mode: activeMode,
-                  stage: 'transferring',
-                  completedChunks: completedCount,
-                  totalChunks: uploadTotal,
-                  percent: avg,
-                }
-              : null,
-          });
-        };
-
-        updateParallelProgress('cloud');
-
-        let nextIndex = 0;
-        let firstError: unknown = null;
-
-        const runWorker = async () => {
-          while (nextIndex < uploadTotal && !signal.aborted) {
-            const slotIdx = nextIndex++;
-            const { item, originalIndex } = nonLargeQueue[slotIdx];
-            const lazyFile = item.file as NativeLazySharedFile;
-            let fileToUpload: File = item.file;
-            let shouldReleaseNative = false;
-
-            try {
-              if (lazyFile.__nativeShareId) {
-                const hydrated = hydrateNativeSharedFile(lazyFile);
-                if (!hydrated) {
-                  throw new Error(
-                    'Shared file could not be read from device. Please share it again.'
-                  );
-                }
-                fileToUpload = hydrated;
-                shouldReleaseNative = true;
-              }
-
-              const result = await sendFileTransfer(
-                {
-                  file: fileToUpload,
-                  senderRole: profile.role,
-                  senderName: profile.name,
-                  senderAvatar: profile.avatar,
-                  targetPc: sentTarget,
-                  taskTag: sentTag,
-                  note: originalIndex === 0 ? finalNote : '',
-                  voiceNote: null,
-                  knownPeers: matchingPeers,
-                  preconnector: preconnectorRef.current,
-                  signal,
-                },
-                (progress) => {
-                  perFilePercent[slotIdx] = progress.percent;
-                  updateParallelProgress(progress.mode);
-                }
-              );
-
-              if (signal.aborted) return;
-              perFilePercent[slotIdx] = 100;
-              completedCount += 1;
-              finalizeSentItem(item, originalIndex, result);
-              updateParallelProgress(result.mode);
-            } catch (err) {
-              if (isTransferCanceledError(err) || signal.aborted) {
-                return;
-              }
-              if (firstError === null) {
-                firstError = err;
-              }
-            } finally {
-              // Immediately release Android native shared cache entry so RAM stays flat across 300-400 files
-              if (shouldReleaseNative || lazyFile.__nativeShareId) {
-                releaseNativeSharedFile(lazyFile);
-              }
-            }
-          }
-        };
-
-        const workerCount = Math.min(BULK_UPLOAD_CONCURRENCY, uploadTotal);
-        await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
-
-        if (signal.aborted) throw new TransferCanceledError();
-
-        if (firstError !== null) {
-          throw firstError instanceof Error
-            ? firstError
-            : new Error(String(firstError || 'Could not send file.'));
-        }
-      } else {
-        let lastObservedMode: TransferMode | null = wifiChannelOpen ? 'wifi' : null;
-        for (let slotIdx = 0; slotIdx < uploadTotal; slotIdx++) {
-          if (signal.aborted) throw new TransferCanceledError();
-          const { item, originalIndex } = nonLargeQueue[slotIdx];
-          const lazyFile = item.file as NativeLazySharedFile;
-          const currentMode: TransferMode | null = preconnectorRef.current?.hasOpenChannel()
-            ? 'wifi'
-            : lastObservedMode;
-          setBatchProgress({
-            currentIndex: slotIdx + 1,
-            total: uploadTotal,
-            completedCount: slotIdx,
-            fileProgress: currentMode
-              ? {
-                  mode: currentMode,
-                  stage: 'transferring',
-                  completedChunks: 0,
-                  totalChunks: 1,
-                  percent: 0,
-                }
-              : null,
-          });
-
-          let fileToUpload: File = item.file;
-          if (lazyFile.__nativeShareId) {
-            const hydrated = hydrateNativeSharedFile(lazyFile);
-            if (!hydrated) {
-              throw new Error(
-                'Shared file could not be read from device. Please share it again.'
-              );
-            }
-            fileToUpload = hydrated;
-          }
-
-          let result: { transferId: string; mode: TransferMode; fileUrl?: string };
-          try {
-            result = await sendFileTransfer(
-              {
-                file: fileToUpload,
-                senderRole: profile.role,
-                senderName: profile.name,
-                senderAvatar: profile.avatar,
-                targetPc: sentTarget,
-                taskTag: sentTag,
-                note: originalIndex === 0 ? finalNote : '',
-                voiceNote: null,
-                knownPeers: matchingPeers,
-                preconnector: preconnectorRef.current,
-                signal,
-              },
-              (progress) => {
-                if (signal.aborted) return;
-                lastObservedMode = progress.mode;
-                setBatchProgress({
-                  currentIndex: slotIdx + 1,
-                  total: uploadTotal,
-                  completedCount: slotIdx,
-                  fileProgress: progress,
-                });
-              }
-            );
-          } finally {
-            if (lazyFile.__nativeShareId) {
-              releaseNativeSharedFile(lazyFile);
-            }
-          }
-
-          if (signal.aborted) throw new TransferCanceledError();
-
-          lastObservedMode = result.mode;
-          finalizeSentItem(item, originalIndex, result);
-          setBatchProgress({
-            currentIndex: Math.min(uploadTotal, slotIdx + 1),
-            total: uploadTotal,
-            completedCount: slotIdx + 1,
-            fileProgress: {
-              mode: result.mode,
-              stage: 'transferring',
-              completedChunks: 1,
-              totalChunks: 1,
-              percent: 100,
+              transferId: item.transferId,
             },
-          });
+            {
+              uploadId: generateLanUploadId(),
+              signal: itemSignal,
+              onProgress,
+            }
+          );
+        },
+        uploadToCloudOrWebRtc: ({ file, item, includeNote, signal: itemSignal, onProgress }) =>
+          sendFileTransfer(
+            {
+              transferId: item.transferId,
+              file,
+              senderRole: profile.role,
+              senderName: profile.name,
+              senderAvatar: profile.avatar,
+              targetPc: sentTarget,
+              taskTag: sentTag,
+              note: includeNote ? finalNote : '',
+              voiceNote: null,
+              knownPeers: matchingPeers,
+              preconnector: preconnectorRef.current,
+              signal: itemSignal,
+            },
+            onProgress
+          ),
+        hydrateNativeFile: hydrateNativeSharedFile,
+        releaseNativeFile: releaseNativeSharedFile,
+        onProgress: emitBatchSnapshot,
+        onItemConfirmed: (qItem, info) => {
+          if (qItem.meta) {
+            finalizeSentItem(qItem.meta, qItem.originalIndex, info);
+          }
+        },
+      });
+
+      // Flush batched localStorage sent history immediately after batch finishes
+      flushLocalSentStore();
+
+      if (result.canceled) {
+        setPendingOutgoing((prev) => {
+          for (const pending of prev) {
+            if (queueIdSet.has(pending.tempId) && pending.previewUrl) {
+              URL.revokeObjectURL(pending.previewUrl);
+            }
+          }
+          return prev.filter((p) => !queueIdSet.has(p.tempId));
+        });
+        return;
+      }
+
+      setPendingOutgoing((prev) => prev.filter((p) => !queueIdSet.has(p.tempId)));
+
+      // Return ONLY unconfirmed retryable items (and oversized native LAN-only files) back to tray
+      // with their stable transferId, confirmedDestinations, note, and urgency preserved.
+      const retryTrayItems: SelectedFileItem[] = [];
+      for (const qItem of [...result.skippedLargeNativeItems, ...result.failedRetryItems]) {
+        if (!qItem.meta) continue;
+        retryTrayItems.push({
+          ...qItem.meta,
+          confirmedDestinations: qItem.confirmedDestinations,
+          uncertainDestinations: qItem.uncertainDestinations,
+        });
+      }
+
+      if (retryTrayItems.length > 0) {
+        setSelectedItems((prev) => [...retryTrayItems, ...prev]);
+        if (!result.noteDelivered) {
+          if (rawNote) setNote(rawNote);
+          if (sentUrgent) setUrgent(true);
         }
       }
 
-      // If any >50 MB native shared files were skipped during Cloud fallback, keep them queued and notify user clearly
-      if (skippedLargeNativeItems.length > 0) {
-        const skippedIdSet = new Set(skippedLargeNativeItems.map((s) => s.id));
-        setPendingOutgoing((prev) => prev.filter((p) => !skippedIdSet.has(p.tempId)));
-        setSelectedItems((prev) => [...skippedLargeNativeItems, ...prev]);
-        setErrorMsg(
-          `Sent ${completedIds.size} ${completedIds.size === 1 ? 'file' : 'files'}. ${skippedLargeNativeItems.length} shared ${skippedLargeNativeItems.length === 1 ? 'file' : 'files'} over 50 MB require Office Wi-Fi Fast LAN.`
+      // Revoke previews for unavailable/uncertain items that are not returning to the tray
+      for (const dropped of [...result.unavailableShareItems, ...result.uncertainItems]) {
+        if (dropped.meta?.previewUrl) {
+          URL.revokeObjectURL(dropped.meta.previewUrl);
+        }
+      }
+
+      // Build clear, honest user notice for any partial delivery, fallback, uncertain ack, or failure
+      const notices: string[] = [];
+      const confirmedCount = result.confirmedItems.length;
+
+      if (result.uncertainItems.length > 0) {
+        notices.push(
+          `${result.uncertainItems.length} ${result.uncertainItems.length === 1 ? 'file' : 'files'} finished uploading but confirmation from PC was lost — check ${sentTarget} before resending.`
         );
+      }
+      if (result.unavailableShareItems.length > 0) {
+        notices.push(
+          `${result.unavailableShareItems.length} shared ${result.unavailableShareItems.length === 1 ? 'file is' : 'files are'} no longer available on device — please share again.`
+        );
+      }
+      if (result.skippedLargeNativeItems.length > 0) {
+        notices.push(
+          `${result.skippedLargeNativeItems.length} shared ${result.skippedLargeNativeItems.length === 1 ? 'file' : 'files'} over 50 MB stayed in your tray for Office Wi-Fi Fast LAN.`
+        );
+      }
+      if (result.failedRetryItems.length > 0 && result.firstError) {
+        notices.push(mapMobileSendError(result.firstError));
+      } else if (notices.length === 0 && result.firstError && confirmedCount < total) {
+        notices.push(mapMobileSendError(result.firstError));
+      }
+
+      if (notices.length > 0) {
+        const prefix =
+          confirmedCount > 0 && confirmedCount < total
+            ? `Sent ${confirmedCount} of ${total} ${total === 1 ? 'file' : 'files'}. `
+            : '';
+        const fallbackHint =
+          result.fellBackFromLan && result.fallbackReason && result.failedRetryItems.length > 0
+            ? `${result.fallbackReason} `
+            : '';
+        setErrorMsg(`${prefix}${fallbackHint}${notices.join(' ')}`.trim());
       }
     } catch (err) {
+      flushLocalSentStore();
       if (isTransferCanceledError(err) || signal.aborted) {
-        // Clean user cancellation: remove unfinished bubbles silently so user can send again immediately
         setPendingOutgoing((prev) => {
           for (const pending of prev) {
             if (queueIdSet.has(pending.tempId) && pending.previewUrl) {
@@ -1634,19 +1477,11 @@ export function MobileMessengerView({
       }
 
       const msg = mapMobileSendError(err);
-      const remainingFailed = queue.filter((item) => !completedIds.has(item.id));
       setPendingOutgoing((prev) => prev.filter((p) => !queueIdSet.has(p.tempId)));
-      if (remainingFailed.length > 0) {
-        setSelectedItems((prev) => [...remainingFailed, ...prev]);
-      }
-      if (completedIds.size === 0 && rawNote) {
-        setNote(rawNote);
-      }
-      if (completedIds.size > 0) {
-        setErrorMsg(`Sent ${completedIds.size} of ${total} files. ${msg}`);
-      } else {
-        setErrorMsg(msg);
-      }
+      setSelectedItems((prev) => [...queue, ...prev]);
+      if (rawNote) setNote(rawNote);
+      if (sentUrgent) setUrgent(true);
+      setErrorMsg(msg);
     } finally {
       if (wakeLock) {
         void wakeLock.release().catch(() => {});
@@ -2294,9 +2129,18 @@ export function MobileMessengerView({
                   <span className="text-xs font-semibold text-slate-900 truncate">
                     {selectedItems.length} files ready •{' '}
                     <span className="font-mono tabular-nums text-slate-600">
-                      {formatFileSize(
-                        selectedItems.reduce((sum, item) => sum + item.file.size, 0)
-                      )}
+                      {(() => {
+                        let knownSum = 0;
+                        let unknownCount = 0;
+                        for (const item of selectedItems) {
+                          if (isUnknownSizeFile(item.file)) unknownCount += 1;
+                          else knownSum += item.file.size;
+                        }
+                        if (unknownCount === selectedItems.length) return 'Size unknown';
+                        return unknownCount > 0
+                          ? `${formatFileSize(knownSum)} + ${unknownCount} unknown`
+                          : formatFileSize(knownSum);
+                      })()}
                     </span>
                   </span>
                   <button
@@ -2341,14 +2185,16 @@ export function MobileMessengerView({
                         className="w-10 h-10 rounded-lg object-cover shrink-0"
                       />
                     ) : (
-                      <FileTypeIcon ext={ext} size="sm" />
+                      <FileTypeIcon ext={ext} mimeType={item.file.type} size="sm" />
                     )}
                     <div className="min-w-0 pr-4">
                       <p className="text-[11px] font-semibold text-slate-900 truncate">
                         {item.file.name}
                       </p>
                       <p className="text-[10px] text-slate-500 font-mono tabular-nums">
-                        {formatFileSize(item.file.size)}
+                        {isUnknownSizeFile(item.file)
+                          ? 'Size unknown'
+                          : formatFileSize(item.file.size)}
                       </p>
                     </div>
                     <button

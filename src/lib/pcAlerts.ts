@@ -306,15 +306,48 @@ export function showDesktopTransferNotification(
   );
 }
 
-export function notifyIncomingTransfer(transfer: FileTransfer): void {
-  const urgent = isUrgentTransfer(transfer);
-  playNotificationChime(urgent);
-  showDesktopTransferNotification(transfer, urgent);
+export interface NotifyIncomingOptions {
+  /** Skip browser/SW OS notification when Electron main process already displayed a native LAN toast. */
+  skipOsNotification?: boolean;
+  /** Coalesce non-urgent chimes during rapid multi-file LAN bursts (urgent double-chimes always play). */
+  coalesceChime?: boolean;
 }
 
-export function notifyIncomingPcMessage(message: PcDirectMessage): void {
+const NON_URGENT_CHIME_COOLDOWN_MS = 900;
+let lastNonUrgentChimeMs = 0;
+
+function playChimeRespectingBurst(urgent: boolean, coalesceChime = false): void {
+  if (urgent || !coalesceChime) {
+    playNotificationChime(urgent);
+    if (!urgent) lastNonUrgentChimeMs = Date.now();
+    return;
+  }
+  const now = Date.now();
+  if (now - lastNonUrgentChimeMs < NON_URGENT_CHIME_COOLDOWN_MS) {
+    return;
+  }
+  lastNonUrgentChimeMs = now;
+  playNotificationChime(false);
+}
+
+export function notifyIncomingTransfer(
+  transfer: FileTransfer,
+  options?: NotifyIncomingOptions
+): void {
+  const urgent = isUrgentTransfer(transfer);
+  playChimeRespectingBurst(urgent, Boolean(options?.coalesceChime));
+  if (!options?.skipOsNotification) {
+    showDesktopTransferNotification(transfer, urgent);
+  }
+}
+
+export function notifyIncomingPcMessage(
+  message: PcDirectMessage,
+  options?: NotifyIncomingOptions
+): void {
   const urgent = (message.note || '').toLowerCase().includes('urgent');
-  playNotificationChime(urgent);
+  playChimeRespectingBurst(urgent, Boolean(options?.coalesceChime));
+  if (options?.skipOsNotification) return;
 
   const synthetic: FileTransfer = {
     id: message.id,

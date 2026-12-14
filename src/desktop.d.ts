@@ -120,6 +120,13 @@ export interface SiteDropAndroidBridge {
     headersJson: string,
     uploadId: string
   ) => boolean;
+  uploadSharedToLan?: (
+    uploadUrl: string,
+    shareId: string,
+    mimeType: string,
+    headersJson: string,
+    uploadId: string
+  ) => boolean;
   cancelLanUpload?: (uploadId: string) => void;
   isShareBatchLoading?: () => boolean;
   consumePendingSharedFiles?: () => string;

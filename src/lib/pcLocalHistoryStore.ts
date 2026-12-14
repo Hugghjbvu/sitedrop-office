@@ -13,7 +13,8 @@ import {
 
 const PC_TRANSFERS_HISTORY_KEY = 'sitedrop_pc_transfers_history_v1';
 const PC_DIRECT_MESSAGES_HISTORY_KEY = 'sitedrop_pc_direct_history_v1';
-const MAX_PC_HISTORY_ITEMS = 600;
+export const MAX_PC_HISTORY_ITEMS = 600;
+const FLUSH_DEBOUNCE_MS = 150;
 
 interface StoredPcTransfer {
   id: string;
@@ -67,6 +68,31 @@ interface StoredPcDirectMessage {
   updatedAtMs: number;
 }
 
+let cachedTransfers: FileTransfer[] | null = null;
+let transfersDirty = false;
+let transfersFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+let cachedPcMessages: PcDirectMessage[] | null = null;
+let pcMessagesDirty = false;
+let pcMessagesFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+let lifecycleListenersRegistered = false;
+
+function registerLifecycleFlush(): void {
+  if (lifecycleListenersRegistered || typeof window === 'undefined') return;
+  lifecycleListenersRegistered = true;
+  window.addEventListener('pagehide', () => {
+    flushPcLocalHistoryStore();
+  });
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        flushPcLocalHistoryStore();
+      }
+    });
+  }
+}
+
 function compactAvatarForStorage(avatar?: string): string | undefined {
   if (!avatar) return undefined;
   const trimmed = avatar.trim();
@@ -75,6 +101,14 @@ function compactAvatarForStorage(avatar?: string): string | undefined {
     return trimmed;
   }
   return undefined;
+}
+
+function getTransferCreatedMs(t: FileTransfer): number {
+  return t.createdAt ? t.createdAt.toMillis() : 0;
+}
+
+function getPcMessageCreatedMs(m: PcDirectMessage): number {
+  return m.createdAt ? m.createdAt.toMillis() : 0;
 }
 
 function serializeTransfer(t: FileTransfer): StoredPcTransfer {
@@ -211,6 +245,7 @@ function writeJsonWithQuotaFallback<T extends { voiceNoteData?: string }>(
   key: string,
   items: T[]
 ): void {
+  if (typeof localStorage === 'undefined') return;
   const capped = items.slice(0, MAX_PC_HISTORY_ITEMS);
   try {
     localStorage.setItem(key, JSON.stringify(capped));
@@ -234,7 +269,7 @@ function writeJsonWithQuotaFallback<T extends { voiceNoteData?: string }>(
 }
 
 function readStoredTransfers(): StoredPcTransfer[] {
-  if (typeof window === 'undefined') return [];
+  if (typeof localStorage === 'undefined') return [];
   try {
     const raw = localStorage.getItem(PC_TRANSFERS_HISTORY_KEY);
     if (!raw) return [];
@@ -250,7 +285,7 @@ function readStoredTransfers(): StoredPcTransfer[] {
 }
 
 function readStoredPcMessages(): StoredPcDirectMessage[] {
-  if (typeof window === 'undefined') return [];
+  if (typeof localStorage === 'undefined') return [];
   try {
     const raw = localStorage.getItem(PC_DIRECT_MESSAGES_HISTORY_KEY);
     if (!raw) return [];
@@ -267,36 +302,164 @@ function readStoredPcMessages(): StoredPcDirectMessage[] {
   }
 }
 
-export function loadPcHistoryTransfers(): FileTransfer[] {
-  return readStoredTransfers()
-    .sort((a, b) => b.createdAtMs - a.createdAtMs)
-    .map(deserializeTransfer);
+function ensureTransfersCache(): FileTransfer[] {
+  registerLifecycleFlush();
+  if (cachedTransfers === null) {
+    cachedTransfers = readStoredTransfers()
+      .sort((a, b) => b.createdAtMs - a.createdAtMs)
+      .slice(0, MAX_PC_HISTORY_ITEMS)
+      .map(deserializeTransfer);
+  }
+  return cachedTransfers;
 }
 
-export function upsertPcHistoryTransfer(transfer: FileTransfer): FileTransfer[] {
-  const existing = readStoredTransfers();
-  const nextRecord = serializeTransfer(transfer);
-  const idx = existing.findIndex((item) => item.id === nextRecord.id);
+function ensurePcMessagesCache(): PcDirectMessage[] {
+  registerLifecycleFlush();
+  if (cachedPcMessages === null) {
+    cachedPcMessages = readStoredPcMessages()
+      .sort((a, b) => b.createdAtMs - a.createdAtMs)
+      .slice(0, MAX_PC_HISTORY_ITEMS)
+      .sort((a, b) => a.createdAtMs - b.createdAtMs)
+      .map(deserializePcMessage);
+  }
+  return cachedPcMessages;
+}
 
-  if (idx >= 0) {
-    const prev = existing[idx];
-    existing[idx] = {
-      ...prev,
-      ...nextRecord,
-      savedPath: nextRecord.savedPath || prev.savedPath,
-      savedLocally: Boolean(nextRecord.savedLocally || prev.savedLocally),
-      isLanDirect: nextRecord.isLanDirect ?? prev.isLanDirect,
-      pcReply: nextRecord.pcReply || prev.pcReply || '',
-      status: nextRecord.status === 'done' || prev.status === 'done' ? 'done' : 'pending',
+function flushTransfersNow(): void {
+  if (transfersFlushTimer !== null) {
+    clearTimeout(transfersFlushTimer);
+    transfersFlushTimer = null;
+  }
+  if (!transfersDirty || cachedTransfers === null) return;
+  transfersDirty = false;
+  writeJsonWithQuotaFallback(
+    PC_TRANSFERS_HISTORY_KEY,
+    cachedTransfers.map(serializeTransfer)
+  );
+}
+
+function flushPcMessagesNow(): void {
+  if (pcMessagesFlushTimer !== null) {
+    clearTimeout(pcMessagesFlushTimer);
+    pcMessagesFlushTimer = null;
+  }
+  if (!pcMessagesDirty || cachedPcMessages === null) return;
+  pcMessagesDirty = false;
+  // Persist newest-first so quota trimming always keeps newest 25 voice notes & newest 600 items
+  const newestFirst = cachedPcMessages
+    .slice()
+    .sort((a, b) => getPcMessageCreatedMs(b) - getPcMessageCreatedMs(a))
+    .map(serializePcMessage);
+  writeJsonWithQuotaFallback(PC_DIRECT_MESSAGES_HISTORY_KEY, newestFirst);
+}
+
+function scheduleTransfersFlush(immediate = false): void {
+  transfersDirty = true;
+  if (immediate) {
+    flushTransfersNow();
+    return;
+  }
+  if (transfersFlushTimer === null) {
+    transfersFlushTimer = setTimeout(() => {
+      transfersFlushTimer = null;
+      flushTransfersNow();
+    }, FLUSH_DEBOUNCE_MS);
+  }
+}
+
+function schedulePcMessagesFlush(immediate = false): void {
+  pcMessagesDirty = true;
+  if (immediate) {
+    flushPcMessagesNow();
+    return;
+  }
+  if (pcMessagesFlushTimer === null) {
+    pcMessagesFlushTimer = setTimeout(() => {
+      pcMessagesFlushTimer = null;
+      flushPcMessagesNow();
+    }, FLUSH_DEBOUNCE_MS);
+  }
+}
+
+export function flushPcLocalHistoryStore(): void {
+  flushTransfersNow();
+  flushPcMessagesNow();
+}
+
+export function resetPcLocalHistoryStoreCacheForTests(): void {
+  if (transfersFlushTimer !== null) {
+    clearTimeout(transfersFlushTimer);
+    transfersFlushTimer = null;
+  }
+  if (pcMessagesFlushTimer !== null) {
+    clearTimeout(pcMessagesFlushTimer);
+    pcMessagesFlushTimer = null;
+  }
+  cachedTransfers = null;
+  transfersDirty = false;
+  cachedPcMessages = null;
+  pcMessagesDirty = false;
+}
+
+function mergeTransferRecord(prev: FileTransfer, incoming: FileTransfer): FileTransfer {
+  return {
+    ...prev,
+    ...incoming,
+    savedPath: incoming.savedPath || prev.savedPath,
+    savedLocally: Boolean(
+      incoming.savedLocally || incoming.isLanDirect || incoming.savedPath || prev.savedLocally
+    ),
+    isLanDirect: incoming.isLanDirect ?? prev.isLanDirect,
+    pcReply: incoming.pcReply || prev.pcReply || '',
+    status: incoming.status === 'done' || prev.status === 'done' ? 'done' : 'pending',
+  };
+}
+
+function mergePcMessageRecord(prev: PcDirectMessage, incoming: PcDirectMessage): PcDirectMessage {
+  return {
+    ...prev,
+    ...incoming,
+    savedPath: incoming.savedPath || prev.savedPath,
+  };
+}
+
+export function loadPcHistoryTransfers(): FileTransfer[] {
+  return [...ensureTransfersCache()];
+}
+
+export function upsertPcHistoryTransfersBatch(
+  transfers: readonly FileTransfer[],
+  options?: { immediate?: boolean }
+): FileTransfer[] {
+  if (transfers.length === 0) return loadPcHistoryTransfers();
+  const byId = new Map<string, FileTransfer>();
+  for (const existing of ensureTransfersCache()) {
+    byId.set(existing.id, existing);
+  }
+  for (const incoming of transfers) {
+    const prev = byId.get(incoming.id);
+    const normalized: FileTransfer = {
+      ...incoming,
+      savedLocally: Boolean(incoming.savedLocally || incoming.isLanDirect || incoming.savedPath),
+      pcReply: incoming.pcReply || '',
     };
-  } else {
-    existing.unshift(nextRecord);
+    byId.set(incoming.id, prev ? mergeTransferRecord(prev, normalized) : normalized);
   }
 
-  existing.sort((a, b) => b.createdAtMs - a.createdAtMs);
-  const trimmed = existing.slice(0, MAX_PC_HISTORY_ITEMS);
-  writeJsonWithQuotaFallback(PC_TRANSFERS_HISTORY_KEY, trimmed);
-  return trimmed.map(deserializeTransfer);
+  const next = Array.from(byId.values())
+    .sort((a, b) => getTransferCreatedMs(b) - getTransferCreatedMs(a))
+    .slice(0, MAX_PC_HISTORY_ITEMS);
+
+  cachedTransfers = next;
+  scheduleTransfersFlush(Boolean(options?.immediate));
+  return [...next];
+}
+
+export function upsertPcHistoryTransfer(
+  transfer: FileTransfer,
+  options?: { immediate?: boolean }
+): FileTransfer[] {
+  return upsertPcHistoryTransfersBatch([transfer], options);
 }
 
 export function updatePcHistoryTransferFields(
@@ -308,66 +471,71 @@ export function updatePcHistoryTransferFields(
     >
   >
 ): FileTransfer[] {
-  const existing = readStoredTransfers();
+  const existing = ensureTransfersCache();
   const idx = existing.findIndex((item) => item.id === id);
-  if (idx === -1) return existing.map(deserializeTransfer);
+  if (idx === -1) return [...existing];
 
-  existing[idx] = {
-    ...existing[idx],
+  const next = [...existing];
+  next[idx] = {
+    ...next[idx],
     ...patch,
-    updatedAtMs: Date.now(),
+    updatedAt: Timestamp.now(),
   };
-  writeJsonWithQuotaFallback(PC_TRANSFERS_HISTORY_KEY, existing);
-  return existing.map(deserializeTransfer);
+  cachedTransfers = next;
+  scheduleTransfersFlush(true);
+  return [...next];
 }
 
 export function removePcHistoryTransfers(ids: readonly string[]): FileTransfer[] {
   if (ids.length === 0) return loadPcHistoryTransfers();
   const removeSet = new Set(ids);
-  const filtered = readStoredTransfers().filter((item) => !removeSet.has(item.id));
-  writeJsonWithQuotaFallback(PC_TRANSFERS_HISTORY_KEY, filtered);
-  return filtered.map(deserializeTransfer);
+  const filtered = ensureTransfersCache().filter((item) => !removeSet.has(item.id));
+  cachedTransfers = filtered;
+  scheduleTransfersFlush(true);
+  return [...filtered];
 }
 
 export function loadPcDirectHistoryMessages(): PcDirectMessage[] {
-  return readStoredPcMessages()
-    .sort((a, b) => a.createdAtMs - b.createdAtMs)
-    .map(deserializePcMessage);
+  return [...ensurePcMessagesCache()];
 }
 
-export function upsertPcDirectHistoryMessage(msg: PcDirectMessage): PcDirectMessage[] {
-  const existing = readStoredPcMessages();
-  const nextRecord = serializePcMessage(msg);
-  const idx = existing.findIndex((item) => item.id === nextRecord.id);
-
-  if (idx >= 0) {
-    const prev = existing[idx];
-    existing[idx] = {
-      ...prev,
-      ...nextRecord,
-      savedPath: nextRecord.savedPath || prev.savedPath,
-    };
-  } else {
-    existing.unshift(nextRecord);
+export function upsertPcDirectHistoryMessagesBatch(
+  messages: readonly PcDirectMessage[],
+  options?: { immediate?: boolean }
+): PcDirectMessage[] {
+  if (messages.length === 0) return loadPcDirectHistoryMessages();
+  const byId = new Map<string, PcDirectMessage>();
+  for (const existing of ensurePcMessagesCache()) {
+    byId.set(existing.id, existing);
+  }
+  for (const incoming of messages) {
+    const prev = byId.get(incoming.id);
+    byId.set(incoming.id, prev ? mergePcMessageRecord(prev, incoming) : incoming);
   }
 
-  // Keep newest MAX_PC_HISTORY_ITEMS in storage, return chronological oldest-first for chat UI
-  existing.sort((a, b) => b.createdAtMs - a.createdAtMs);
-  const trimmed = existing.slice(0, MAX_PC_HISTORY_ITEMS);
-  writeJsonWithQuotaFallback(PC_DIRECT_MESSAGES_HISTORY_KEY, trimmed);
-  return trimmed
-    .slice()
-    .sort((a, b) => a.createdAtMs - b.createdAtMs)
-    .map(deserializePcMessage);
+  // Keep newest MAX_PC_HISTORY_ITEMS, return chronological oldest-first for chat UI
+  const next = Array.from(byId.values())
+    .sort((a, b) => getPcMessageCreatedMs(b) - getPcMessageCreatedMs(a))
+    .slice(0, MAX_PC_HISTORY_ITEMS)
+    .sort((a, b) => getPcMessageCreatedMs(a) - getPcMessageCreatedMs(b));
+
+  cachedPcMessages = next;
+  schedulePcMessagesFlush(Boolean(options?.immediate));
+  return [...next];
+}
+
+export function upsertPcDirectHistoryMessage(
+  msg: PcDirectMessage,
+  options?: { immediate?: boolean }
+): PcDirectMessage[] {
+  return upsertPcDirectHistoryMessagesBatch([msg], options);
 }
 
 export function removePcDirectHistoryMessages(ids: readonly string[]): PcDirectMessage[] {
   if (ids.length === 0) return loadPcDirectHistoryMessages();
   const removeSet = new Set(ids);
-  const filtered = readStoredPcMessages().filter((item) => !removeSet.has(item.id));
-  writeJsonWithQuotaFallback(PC_DIRECT_MESSAGES_HISTORY_KEY, filtered);
-  return filtered
-    .slice()
-    .sort((a, b) => a.createdAtMs - b.createdAtMs)
-    .map(deserializePcMessage);
+  const filtered = ensurePcMessagesCache().filter((item) => !removeSet.has(item.id));
+  cachedPcMessages = filtered;
+  schedulePcMessagesFlush(true);
+  return [...filtered];
 }
