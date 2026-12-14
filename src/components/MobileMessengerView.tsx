@@ -57,8 +57,10 @@ import {
 import { syncStaffProfileToFirestore } from '../lib/staffProfilesStore';
 import {
   clearSharedQueryParam,
+  consumeNativeAndroidShare,
   consumeSharedFiles,
   hasSharedQueryParam,
+  type NativeLanStreamableFile,
 } from '../lib/shareTarget';
 import { loadCachedOfficePcs } from '../lib/officePcsStore';
 import {
@@ -215,8 +217,13 @@ interface MobileMessengerViewProps {
 
 function createSelectedFileItem(file: File): SelectedFileItem {
   const ext = file.name.split('.').pop()?.toLowerCase() || '';
+  const isLanStreamPlaceholder = Boolean(
+    (file as NativeLanStreamableFile).__nativeLanStreamOnly
+  );
   const previewUrl =
-    getFileCategory(ext) === 'Image' && ext !== 'heic' ? URL.createObjectURL(file) : null;
+    !isLanStreamPlaceholder && getFileCategory(ext) === 'Image' && ext !== 'heic'
+      ? URL.createObjectURL(file)
+      : null;
   return {
     id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     file,
@@ -611,7 +618,12 @@ export function MobileMessengerView({
 
       const allowLargeLan = isAndroidNativeApp() && !isCellular;
       for (const file of incomingFiles) {
-        const err = validateSelectedFile(file, { allowLargeLan });
+        const isNativeLanStreamOnly = Boolean(
+          (file as NativeLanStreamableFile).__nativeLanStreamOnly
+        );
+        const err = validateSelectedFile(file, {
+          allowLargeLan: allowLargeLan || isNativeLanStreamOnly,
+        });
         if (err) errs.push(getFriendlyErrorMessage(err));
         else valid.push(file);
       }
@@ -645,6 +657,32 @@ export function MobileMessengerView({
     });
     return () => {
       cancelled = true;
+    };
+  }, [appendFiles]);
+
+  // Consume Android APK Native Share intent files & text (cold start + warm shares)
+  useEffect(() => {
+    const handleNativeShare = () => {
+      const { files, text } = consumeNativeAndroidShare();
+      if (files.length > 0) {
+        appendFiles(files);
+      }
+      if (text) {
+        setNote((prev) => {
+          const existing = prev.trim();
+          if (!existing) return text;
+          if (existing.includes(text)) return prev;
+          return `${existing}\n${text}`;
+        });
+      }
+    };
+
+    handleNativeShare();
+    window.__siteDropNativeShare = handleNativeShare;
+    return () => {
+      if (window.__siteDropNativeShare === handleNativeShare) {
+        delete window.__siteDropNativeShare;
+      }
     };
   }, [appendFiles]);
 
@@ -1223,6 +1261,15 @@ export function MobileMessengerView({
       // -----------------------------------------------------------------------
       // Priority 2 (WebRTC Direct Wi-Fi <= 250 MB) & Priority 3 (Cloud <= 50 MB)
       // -----------------------------------------------------------------------
+      const nativeStreamOnlyFile = queue.find((item) =>
+        Boolean((item.file as NativeLanStreamableFile).__nativeLanStreamOnly)
+      );
+      if (nativeStreamOnlyFile) {
+        throw new Error(
+          'Connect to Office Wi-Fi with the PC app open to send shared files larger than 50 MB.'
+        );
+      }
+
       const oversizedForWebRtc = queue.find(
         (item) => item.file.size > BLUEPRINT_LIMITS.WIFI_FILE_SIZE_MAX_BYTES
       );

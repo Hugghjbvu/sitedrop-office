@@ -121,12 +121,15 @@ export interface SiteDropAndroidBridge {
     uploadId: string
   ) => boolean;
   cancelLanUpload?: (uploadId: string) => void;
+  consumePendingSharedFiles?: () => string;
+  readSharedFileBase64?: (shareId: string) => string;
 }
 
 declare global {
   interface Window {
     siteDropDesktop?: SiteDropDesktopBridge;
     siteDropAndroid?: SiteDropAndroidBridge;
+    __siteDropNativeShare?: () => void;
     __siteDropLanProgress?: (
       uploadId: string,
       percent: number,

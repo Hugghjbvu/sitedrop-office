@@ -19,6 +19,15 @@ const MIME_TO_EXT: Record<string, string> = {
   'application/vnd.ms-excel': 'xls',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
   'text/csv': 'csv',
+  'video/mp4': 'mp4',
+  'video/quicktime': 'mov',
+  'video/webm': 'webm',
+  'video/3gpp': '3gp',
+  'audio/mpeg': 'mp3',
+  'audio/mp4': 'm4a',
+  'audio/ogg': 'ogg',
+  'audio/wav': 'wav',
+  'application/zip': 'zip',
 };
 
 interface SharedFileEntryMeta {
@@ -193,4 +202,109 @@ export function consumeSharedFiles(): Promise<File[]> {
   })();
 
   return pendingConsumePromise;
+}
+
+export type NativeLanStreamableFile = File & {
+  __nativeLanStreamOnly?: boolean;
+};
+
+interface NativeSharedFileEntry {
+  shareId: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  isLarge?: boolean;
+}
+
+interface NativeSharedPayload {
+  files?: NativeSharedFileEntry[];
+  text?: string;
+}
+
+/**
+ * Consumes pending files and text shared via the Android APK native Share intent bridge
+ * without modifying or interfering with the PWA Web Share Target flow.
+ */
+export function consumeNativeAndroidShare(): { files: File[]; text: string } {
+  if (
+    typeof window === 'undefined' ||
+    typeof window.siteDropAndroid?.consumePendingSharedFiles !== 'function'
+  ) {
+    return { files: [], text: '' };
+  }
+
+  let rawJson = '';
+  try {
+    rawJson = window.siteDropAndroid.consumePendingSharedFiles();
+  } catch {
+    return { files: [], text: '' };
+  }
+
+  if (typeof rawJson !== 'string' || !rawJson.trim()) {
+    return { files: [], text: '' };
+  }
+
+  let payload: NativeSharedPayload;
+  try {
+    const parsed: unknown = JSON.parse(rawJson);
+    if (!parsed || typeof parsed !== 'object') {
+      return { files: [], text: '' };
+    }
+    payload = parsed as NativeSharedPayload;
+  } catch {
+    return { files: [], text: '' };
+  }
+
+  const files: File[] = [];
+  if (Array.isArray(payload.files)) {
+    for (const entry of payload.files) {
+      if (!entry || typeof entry !== 'object') continue;
+      try {
+        const mimeType =
+          typeof entry.mimeType === 'string' && entry.mimeType.trim()
+            ? entry.mimeType.trim()
+            : 'application/octet-stream';
+        const fileName = normalizeSharedFileName(entry.name || 'shared_file', mimeType);
+
+        if (entry.isLarge === true) {
+          const placeholder = new File([], fileName, {
+            type: mimeType,
+            lastModified: Date.now(),
+          });
+          Object.defineProperty(placeholder, 'size', {
+            value: Math.max(1, Number(entry.size) || 0),
+            configurable: true,
+          });
+          (placeholder as NativeLanStreamableFile).__nativeLanStreamOnly = true;
+          files.push(placeholder);
+          continue;
+        }
+
+        if (typeof entry.shareId !== 'string' || !entry.shareId) continue;
+        const base64 = window.siteDropAndroid?.readSharedFileBase64?.(entry.shareId);
+        if (typeof base64 !== 'string' || base64.length === 0) continue;
+
+        const cleanBase64 = base64.includes(',')
+          ? base64.slice(base64.indexOf(',') + 1)
+          : base64;
+        const binaryString = atob(cleanBase64.replace(/\s+/g, ''));
+        const bytes = new Uint8Array(binaryString.length);
+        for (let i = 0; i < binaryString.length; i++) {
+          bytes[i] = binaryString.charCodeAt(i);
+        }
+
+        files.push(
+          new File([bytes], fileName, {
+            type: mimeType,
+            lastModified: Date.now(),
+          })
+        );
+      } catch {
+        // Skip malformed entry without breaking the rest of the shared batch
+      }
+    }
+  }
+
+  const text = typeof payload.text === 'string' ? payload.text.trim() : '';
+  return { files, text };
 }
