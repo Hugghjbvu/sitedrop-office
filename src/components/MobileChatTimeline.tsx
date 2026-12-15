@@ -5,6 +5,7 @@ import {
   CheckCheck,
   Cloud,
   Download,
+  FolderOpen,
   FolderDown,
   Loader2,
   Mail,
@@ -87,6 +88,7 @@ interface MobileChatTimelineProps {
   onToggleSelect?: (entry: TimelineEntry) => void;
   onOpenMessageMenu?: (entry: TimelineEntry, anchor: MessageContextMenuAnchor) => void;
   onDeleteEntry: (entry: TimelineEntry) => void;
+  savedFiles: Record<string,string>;
   onDownloadReturn: (ret: OfficeReturn) => void;
   onPreviewReturn: (ret: OfficeReturn) => void;
   onOpenImageViewer: (name: string, url: string) => void;
@@ -105,6 +107,7 @@ export const MobileChatTimeline = memo(function MobileChatTimeline({
   onToggleSelect,
   onOpenMessageMenu,
   onDeleteEntry,
+  savedFiles,
   onDownloadReturn,
   onPreviewReturn,
   onOpenImageViewer,
@@ -225,6 +228,7 @@ export const MobileChatTimeline = memo(function MobileChatTimeline({
             getFileCategory(ret.fileExt, ret.mimeType) === 'Image' &&
             ret.fileExt.toLowerCase() !== 'heic';
           const isBusy = downloadingReturnId === ret.id;
+          const saved = typeof savedFiles[ret.id] === 'string';
 
           return (
             <div
@@ -346,9 +350,9 @@ export const MobileChatTimeline = memo(function MobileChatTimeline({
                           {isBusy ? (
                             <Loader2 className="w-3.5 h-3.5 animate-spin" />
                           ) : (
-                            <Download className="w-3.5 h-3.5" />
+                            saved ? <FolderOpen className="w-3.5 h-3.5" /> : <Download className="w-3.5 h-3.5" />
                           )}
-                          <span>Download</span>
+                          <span>{saved ? 'Open' : 'Download'}</span>
                         </button>
                       </div>
                     )}
