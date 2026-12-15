@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { saveAndroidDocument } from '../src/lib/saveOfficeAttachment.ts';
+import { saveAndroidDocument, openAndroidDocument } from '../src/lib/saveOfficeAttachment.ts';
 
 for (const mode of ['save', 'cancel', 'error']) {
   test('Android document provider ' + mode, async () => {
@@ -32,3 +32,22 @@ for (const mode of ['save', 'cancel', 'error']) {
     }
   });
 }
+
+test('Open uses only the completed Android handle, without another download', async () => {
+  const {port1, port2} = new MessageChannel();
+  const id = 'a'.repeat(36);
+  let saved = '';
+  let result = 'opened';
+  port2.onmessage = ({data}) => {
+    if (data === 'done!') port2.postMessage('saved:' + id);
+    else if (data === JSON.stringify({open:id})) port2.postMessage(result);
+    else port2.postMessage('next');
+  };
+  try {
+    assert.ok(await saveAndroidDocument(port1, new Blob(['x']), 'file.pdf', key => { saved = key; }));
+    assert.equal(saved, id);
+    for (result of ['opened', 'missing', 'unsupported']) {
+      assert.equal(await openAndroidDocument(port1, saved),result);
+    }
+  } finally { port1.close(); port2.close(); }
+});
