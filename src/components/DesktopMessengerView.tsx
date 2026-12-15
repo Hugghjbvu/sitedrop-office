@@ -68,6 +68,7 @@ import {
   IMAGE_INPUT_ACCEPT,
   formatRelativeTime,
   isTextOnlyTransfer,
+  visibleTask,
 } from '../lib/validation';
 import { formatVoiceDuration } from '../lib/voiceNote';
 import { useAnimatedMount } from '../hooks/useAnimatedMount';
@@ -660,7 +661,7 @@ export function DesktopMessengerView({
             .toLowerCase()
             .includes(q);
         const matchesAnyTransfer = thread.transfers.some((t) =>
-          `${t.fileName} ${t.note} ${t.taskTag}`.toLowerCase().includes(q)
+          `${t.fileName} ${t.note} ${visibleTask(t.id, t.taskTag)}`.toLowerCase().includes(q)
         );
         if (!matchesHeader && !matchesAnyTransfer) return false;
       }
@@ -996,7 +997,7 @@ export function DesktopMessengerView({
       if (quickFilter === 'urgent' && !isUrgentTransfer(item)) return false;
       if (q) {
         const hay =
-          `${item.fileName} ${item.note} ${item.senderName} ${item.senderRole} ${item.taskTag} ${item.targetPc}`.toLowerCase();
+          `${item.fileName} ${item.note} ${item.senderName} ${item.senderRole} ${visibleTask(item.id, item.taskTag)} ${item.targetPc}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
