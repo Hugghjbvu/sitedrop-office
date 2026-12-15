@@ -390,7 +390,7 @@ export const MobileChatTimeline = memo(function MobileChatTimeline({
                 </div>
               )}
               <div
-                className={`max-w-[85%] md:max-w-[460px] rounded-2xl rounded-br-sm px-3 py-2.5 space-y-2 ${
+                className={`min-w-0 max-w-[85%] md:max-w-[460px] rounded-2xl rounded-br-sm px-3 py-2.5 space-y-2 ${
                   isUrgentMsg
                     ? 'bg-[#0F172A] text-white ring-1 ring-red-500/80'
                     : 'bg-[#0F172A] text-white'
@@ -477,8 +477,8 @@ export const MobileChatTimeline = memo(function MobileChatTimeline({
                   </p>
                 ) : null}
 
-                <div className="flex items-center justify-between gap-3 pt-0.5 text-[10px] text-slate-300">
-                  <div className="flex items-center gap-1.5 min-w-0 truncate">
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 pt-0.5 text-[10px] text-slate-300">
+                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 min-w-0 max-w-full">
                     <span className="inline-flex items-center gap-1 font-medium text-amber-300">
                       <TaskMiniIcon tag={entry.taskTag} />
                       <span>{entry.taskTag}</span>
@@ -489,18 +489,18 @@ export const MobileChatTimeline = memo(function MobileChatTimeline({
                         <span className="font-bold text-red-400">Urgent</span>
                       </>
                     )}
-                    <span aria-hidden="true">·</span>
-                    <span className="inline-flex items-center gap-0.5 text-slate-400">
+                    <span className="inline-flex min-w-0 max-w-full items-center gap-1 text-slate-400 [&>svg]:shrink-0">
+                      <span aria-hidden="true">·</span>
                       {entry.transferMode === 'wifi' ? (
                         <Wifi className="w-2.5 h-2.5 text-emerald-400" />
                       ) : (
                         <Cloud className="w-2.5 h-2.5 text-sky-400" />
                       )}
-                      <span className="truncate">{entry.targetPc}</span>
+                      <span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">{entry.targetPc}</span>
                     </span>
                   </div>
 
-                  <div className="inline-flex items-center gap-1 shrink-0 font-mono tabular-nums">
+                  <div className="ml-auto inline-flex items-center gap-1 shrink-0 font-mono tabular-nums">
                     {entry.isSending ? (
                       <span className="inline-flex items-center gap-1 text-orange-300 font-sans font-medium">
                         <Loader2 className="w-3 h-3 animate-spin shrink-0" />
