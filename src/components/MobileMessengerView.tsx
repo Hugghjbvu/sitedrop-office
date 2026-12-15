@@ -1,4 +1,4 @@
-import { saveAndroidDocument } from '../lib/saveOfficeAttachment';
+import { openAndroidDocument, saveAndroidDocument } from '../lib/saveOfficeAttachment';
 import {
   useCallback,
   useEffect,
@@ -1943,13 +1943,48 @@ export function MobileMessengerView({
     return () => window.clearTimeout(t);
   }, [forwardToast]);
 
+  const savedKey = 'sitedrop:saved:' + currentUserUid;
+  const [saved, setSaved] = useState<{key:string; files:Record<string,string>}>(() => {
+    try { return { key: savedKey, files: JSON.parse(localStorage.getItem(savedKey) || '{}') || {} }; }
+    catch { return { key: savedKey, files: {} }; }
+  });
+  const savedFiles = saved.key === savedKey ? saved.files : {};
+  useEffect(() => {
+    if (saved.key === savedKey) return;
+    let files = {};
+    try { files = JSON.parse(localStorage.getItem(savedKey) || '{}') || {}; } catch {}
+    setSaved({key: savedKey, files});
+  }, [savedKey, saved.key]);
+
   const handleDownloadReturn = useCallback(async (ret: OfficeReturn) => {
     setErrorMsg(null);
     setDownloadingReturnId(ret.id);
     try {
+      const remember = (handle?: string) => {
+        const files = {...savedFiles};
+        if (handle) files[ret.id] = handle;
+        else delete files[ret.id];
+        try { localStorage.setItem(savedKey, JSON.stringify(files)); } catch {}
+        setSaved(prev => prev.key === savedKey ? {key: savedKey, files} : prev);
+      };
+      const handle = savedFiles[ret.id];
+      if (typeof handle === 'string') {
+        if (!window.siteDropSavePort) {
+          setErrorMsg('Please retry when Android is ready.');
+          return;
+        }
+        const result = await openAndroidDocument(window.siteDropSavePort, handle);
+        if (result === 'missing') {
+          remember();
+          setErrorMsg('Saved file unavailable. Tap Download to save it again.');
+        } else if (result === 'unsupported') {
+          setErrorMsg('No Android app can open this file type. The file is saved.');
+        }
+        return;
+      }
       const blob = await downloadOfficeReturnBlob(ret);
       if (window.siteDropSavePort) {
-        if (await saveAndroidDocument(window.siteDropSavePort, blob, ret.fileName)) {
+        if (await saveAndroidDocument(window.siteDropSavePort, blob, ret.fileName, remember)) {
           setForwardToast('Saved ' + ret.fileName);
         }
         return;
@@ -1972,7 +2007,7 @@ export function MobileMessengerView({
     } finally {
       setDownloadingReturnId(null);
     }
-  }, []);
+  }, [savedFiles, savedKey]);
 
   const handlePreviewReturn = useCallback(async (ret: OfficeReturn) => {
     setErrorMsg(null);
@@ -2604,6 +2639,7 @@ export function MobileMessengerView({
           onToggleSelect={handleToggleSelectEntry}
           onOpenMessageMenu={handleOpenMessageMenu}
           onDeleteEntry={handleDeleteEntry}
+          savedFiles={savedFiles}
           onDownloadReturn={handleDownloadReturn}
           onPreviewReturn={handlePreviewReturn}
           onOpenImageViewer={handleOpenImageViewer}

@@ -1,7 +1,36 @@
 // Reverse traffic on the existing ordered, encrypted staff WebRTC connection.
 // Only Firestore-confirmed return documents are displayed. A channel alone
 // cannot create chat history. File bytes stay in each endpoint's IndexedDB.
-const MAX = 50 * 1024 * 1024;
+const MAX = 250 * 1024 * 1024;
+const SINGLE = 50 * 1024 * 1024;
+const PART = 16 * 1024 * 1024;
+
+// Multipart Wi-Fi receipts store the part count and final part length.
+// Full parts are 16 MiB. No parts are written to Firestore or cloud storage.
+export function wifiReceipt(size: number) {
+  if (!Number.isSafeInteger(size) || size < 1 || size > MAX) throw Error('Invalid Wi-Fi size');
+  const chunkCount = size > SINGLE ? Math.ceil(size / PART) : 0;
+  return {chunkCount, fileSize: chunkCount ? size - (chunkCount - 1) * PART : size};
+}
+
+export function returnDimensions(id: string, data: Record<string, unknown>) {
+  const fileSize = typeof data.fileSize === 'number' ? data.fileSize : 0;
+  const chunkCount = typeof data.chunkCount === 'number' ? data.chunkCount : 0;
+  if (!isDirectReturn(id) || data.storagePath || data.fileUrl || !chunkCount) return {fileSize, chunkCount};
+  const total = (chunkCount - 1) * PART + fileSize;
+  const valid = Number.isInteger(chunkCount) && Number.isInteger(fileSize) && fileSize > 0 &&
+    fileSize <= PART && total > SINGLE && total <= MAX;
+  return {fileSize: valid ? total : 0, chunkCount: 0};
+}
+
+async function fingerprint(blob: Blob) {
+  if (blob.size <= SINGLE) return digest(await blob.arrayBuffer());
+  const hashes: string[] = [];
+  for (let i = 0; i < blob.size; i += PART) {
+    hashes.push(await digest(await blob.slice(i, i + PART).arrayBuffer()));
+  }
+  return digest(new TextEncoder().encode(hashes.join('')).buffer);
+}
 const directId = /_wifi_([a-f0-9]{64})$/;
 export const isDirectReturn = (id: string) => directId.test(id);
 
@@ -72,7 +101,7 @@ async function localPair(pc: RTCPeerConnection) {
 }
 
 export function receiveDirectReturns(channel: RTCDataChannel, uid: string, allowed: () => boolean, save: Cache = cache) {
-  let current: {id:string; size:number; bytes:number; parts:ArrayBuffer[]} | undefined;
+  let current: {id:string; size:number; bytes:number; parts:BlobPart[]; pending:number} | undefined;
   const ack = (id: string, ok: boolean) => {
     if (channel.readyState === 'open') channel.send(JSON.stringify({type:'return-ack', id, ok}));
   };
@@ -83,7 +112,15 @@ export function receiveDirectReturns(channel: RTCDataChannel, uid: string, allow
       if (!allowed() || !e.data.byteLength || (current.bytes += e.data.byteLength) > current.size) {
         ack(current.id, false);
         current = undefined;
-      } else current.parts.push(e.data);
+      } else {
+        current.parts.push(e.data);
+        current.pending++;
+        if (current.pending >= 256) {
+          const group = current.parts.splice(-current.pending);
+          current.parts.push(new Blob(group));
+          current.pending = 0;
+        }
+      }
       return;
     }
     if (typeof e.data !== 'string') return;
@@ -96,13 +133,13 @@ export function receiveDirectReturns(channel: RTCDataChannel, uid: string, allow
         ack(frame.id, false);
         return;
       }
-      current = {id:frame.id, size:frame.size, bytes:0, parts:[]};
+      current = {id:frame.id, size:frame.size, bytes:0, parts:[], pending:0};
     } else if (current && frame?.id === current.id && frame.type === 'return-end') {
       const {id, size, bytes, parts} = current;
       current = undefined;
       try {
         const blob = new Blob(parts);
-        if (bytes !== size || !id.endsWith('_wifi_' + await digest(await blob.arrayBuffer())) || !allowed()) {
+        if (bytes !== size || !id.endsWith('_wifi_' + await fingerprint(blob)) || !allowed()) {
           ack(id, false);
           return;
         }
@@ -128,8 +165,8 @@ export async function tryDirectReturn(input: {
   const send = async () => {
     const live = () => !signal?.aborted && active() && links.has(link) && channel.readyState === 'open';
     if (!live() || !await localPair(pc)) return null;
-    const bytes = await file.arrayBuffer();
-    const id = input.id + '_wifi_' + await digest(bytes);
+
+    const id = input.id + '_wifi_' + await fingerprint(file);
     if (!live() || id.length > 128) return null;
     let finish: (ok:boolean) => void;
     const result = new Promise<boolean>(resolve => { finish = resolve; });
@@ -143,22 +180,25 @@ export async function tryDirectReturn(input: {
         if (msg.type === 'return-ack' && msg.id === id) stop(msg.ok === true);
       } catch { /* unrelated control */ }
     };
-    const timer = setTimeout(fail, 45000);
+    const timer = setTimeout(fail, 45000 + Math.ceil(file.size / 1048576) * 1000);
     channel.addEventListener('message', ack);
     channel.addEventListener('close', fail);
     signal?.addEventListener('abort', fail);
     let delivered = false;
     try {
-      await save(uid, id, new Blob([bytes], {type:file.type}));
+      await save(uid, id, file.slice(0, file.size, file.type));
       if (!live() || settled) return null;
       channel.send(JSON.stringify({type:'return-start',id,size:file.size}));
-      for (let pos = 0; pos < bytes.byteLength; pos += 16384) {
-        while (live() && !settled && channel.bufferedAmount > 1024 * 1024) {
-          await new Promise(resolve => setTimeout(resolve, 8));
+      for (let start = 0; start < file.size; start += PART) {
+        const bytes = await file.slice(start, start + PART).arrayBuffer();
+        for (let pos = 0; pos < bytes.byteLength; pos += 16384) {
+          while (live() && !settled && channel.bufferedAmount > 1024 * 1024) {
+            await new Promise(resolve => setTimeout(resolve, 8));
+          }
+          if (!live() || settled) return null;
+          channel.send(bytes.slice(pos, pos + 16384));
+          if (pos % 262144 === 0) progress?.(2 + Math.floor((start + pos) / file.size * 90));
         }
-        if (!live() || settled) return null;
-        channel.send(bytes.slice(pos, pos + 16384));
-        if (pos % 262144 === 0) progress?.(2 + Math.floor(pos / bytes.byteLength * 90));
       }
       channel.send(JSON.stringify({type:'return-end',id}));
       delivered = await result && active() && !signal?.aborted;
