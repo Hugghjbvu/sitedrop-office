@@ -204,6 +204,7 @@ export function StaffAuthScreen({ existingLocalName }: StaffAuthScreenProps) {
                 <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   id="staff-auth-email"
+                  placeholder="Enter email"
                   type="email"
                   inputMode="email"
                   autoComplete="email"
@@ -214,7 +215,7 @@ export function StaffAuthScreen({ existingLocalName }: StaffAuthScreenProps) {
                     if (errorMsg) setErrorMsg(null);
                   }}
                   disabled={isBusy}
-                  className="w-full h-[46px] pl-10 pr-3.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-[#0F172A] focus:bg-white focus:border-[#0F172A] focus:outline-none transition-colors duration-150 disabled:opacity-60"
+                  className="w-full h-[46px] pl-10 pr-3.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-[#0F172A] placeholder:text-slate-400 focus:bg-white focus:border-[#0F172A] focus:outline-none transition-colors duration-150 disabled:opacity-60"
                 />
               </div>
             </div>
@@ -230,6 +231,7 @@ export function StaffAuthScreen({ existingLocalName }: StaffAuthScreenProps) {
                 <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   id="staff-auth-password"
+                  placeholder="Enter password"
                   type={showPassword ? 'text' : 'password'}
                   autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
                   value={password}
@@ -239,7 +241,7 @@ export function StaffAuthScreen({ existingLocalName }: StaffAuthScreenProps) {
                     if (errorMsg) setErrorMsg(null);
                   }}
                   disabled={isBusy}
-                  className="w-full h-[46px] pl-10 pr-11 rounded-xl bg-slate-50 border border-slate-200 text-sm text-[#0F172A] focus:bg-white focus:border-[#0F172A] focus:outline-none transition-colors duration-150 disabled:opacity-60"
+                  className="w-full h-[46px] pl-10 pr-11 rounded-xl bg-slate-50 border border-slate-200 text-sm text-[#0F172A] placeholder:text-slate-400 focus:bg-white focus:border-[#0F172A] focus:outline-none transition-colors duration-150 disabled:opacity-60"
                 />
                 <button
                   type="button"
@@ -276,6 +278,7 @@ export function StaffAuthScreen({ existingLocalName }: StaffAuthScreenProps) {
                   <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     id="staff-auth-confirm"
+                    placeholder="Re-enter password"
                     type={showConfirm ? 'text' : 'password'}
                     autoComplete="new-password"
                     value={confirmPassword}
@@ -285,7 +288,7 @@ export function StaffAuthScreen({ existingLocalName }: StaffAuthScreenProps) {
                       if (errorMsg) setErrorMsg(null);
                     }}
                     disabled={isBusy}
-                    className="w-full h-[46px] pl-10 pr-11 rounded-xl bg-slate-50 border border-slate-200 text-sm text-[#0F172A] focus:bg-white focus:border-[#0F172A] focus:outline-none transition-colors duration-150 disabled:opacity-60"
+                    className="w-full h-[46px] pl-10 pr-11 rounded-xl bg-slate-50 border border-slate-200 text-sm text-[#0F172A] placeholder:text-slate-400 focus:bg-white focus:border-[#0F172A] focus:outline-none transition-colors duration-150 disabled:opacity-60"
                   />
                   <button
                     type="button"
