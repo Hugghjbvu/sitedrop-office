@@ -2022,6 +2022,37 @@ export function MobileMessengerView({
     };
   }, []);
 
+  // Consume a single layer. Native Back falls through to Escape for existing
+  // modal handlers (including nested profile, crop and logout dialogs).
+  useEffect(() => {
+    const handleBack = (event: Event) => {
+      if (activeImageViewer) {
+        event.preventDefault();
+        if (imageViewer) closeViewer();
+        return;
+      }
+      if (pcMenuOpen) {
+        event.preventDefault();
+        setPcMenuOpen(false);
+        return;
+      }
+      if (document.querySelector('[role="dialog"],[role="menu"],[aria-modal="true"]')) return;
+      if (selectionMode) {
+        event.preventDefault();
+        handleCancelSelection();
+      } else if (recording) {
+        event.preventDefault();
+        if (recordingLocked) cancelLockedRecording();
+      } else if (errorMsg) {
+        event.preventDefault();
+        setErrorMsg(null);
+      }
+    };
+    window.addEventListener('sitedrop-back', handleBack);
+    return () => window.removeEventListener('sitedrop-back', handleBack);
+  }, [activeImageViewer, imageViewer, pcMenuOpen, selectionMode, handleCancelSelection,
+      recording, recordingLocked, cancelLockedRecording, errorMsg]);
+
   const handleCopyViewerImage = async () => {
     if (!imageViewer || viewerCopyingImage) return;
     setViewerCopyingImage(true);
