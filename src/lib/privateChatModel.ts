@@ -106,7 +106,7 @@ export function buildPrivateStaffThreads(params: {
       pendingCount: 0,
       urgentPendingCount: 0,
       latestMs: updatedMs,
-      lastPreview: 'Private chat ready',
+      lastPreview: '',
     });
   }
 

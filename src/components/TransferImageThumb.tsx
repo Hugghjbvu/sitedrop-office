@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { Image as ImageIcon } from 'lucide-react';
 import { downloadOfficeReturnBlob, downloadTransferBlob } from '../lib/officeStore';
 import type { FileTransfer, OfficeReturn } from '../types';
@@ -36,7 +36,7 @@ interface TransferImageThumbProps {
 
 const LARGE_MEDIA_SKIP_PRELOAD_BYTES = 20 * 1024 * 1024; // 20 MB
 
-export function TransferImageThumb({
+export const TransferImageThumb = memo(function TransferImageThumb({
   transfer,
   officeReturn,
   onClick,
@@ -47,12 +47,39 @@ export function TransferImageThumb({
   const directUrl = transfer?.fileUrl || officeReturn?.fileUrl || null;
   const itemKey = transfer ? `t_${transfer.id}` : officeReturn ? `r_${officeReturn.id}` : '';
   const fileName = transfer?.fileName ?? officeReturn?.fileName ?? 'Image';
+
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [inView, setInView] = useState<boolean>(
+    () => typeof IntersectionObserver === 'undefined' || Boolean(directUrl) || Boolean(itemKey && thumbCache.has(itemKey))
+  );
   const [url, setUrl] = useState<string | null>(() =>
     skipPreloadLargeFile
       ? null
       : directUrl ?? (itemKey ? thumbCache.get(itemKey) ?? null : null)
   );
   const [failed, setFailed] = useState(false);
+
+  // Lazy-observe private blob thumbnails so large histories never fetch dozens of images at once
+  useEffect(() => {
+    if (inView || skipPreloadLargeFile || isLanDirect || directUrl) return;
+    const node = containerRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') {
+      setInView(true);
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setInView(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '280px 0px' }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [inView, skipPreloadLargeFile, isLanDirect, directUrl]);
 
   useEffect(() => {
     setFailed(false);
@@ -74,6 +101,7 @@ export function TransferImageThumb({
       setUrl(thumbCache.get(itemKey) ?? null);
       return;
     }
+    if (!inView) return;
 
     let cancelled = false;
     const fetcher = transfer
@@ -92,7 +120,7 @@ export function TransferImageThumb({
     return () => {
       cancelled = true;
     };
-  }, [directUrl, isLanDirect, itemKey, skipPreloadLargeFile, transfer, officeReturn]);
+  }, [directUrl, inView, isLanDirect, itemKey, skipPreloadLargeFile, transfer, officeReturn]);
 
   if (failed || skipPreloadLargeFile) {
     const ext = transfer?.fileExt ?? officeReturn?.fileExt ?? 'jpg';
@@ -102,16 +130,22 @@ export function TransferImageThumb({
         type="button"
         onClick={onClick}
         title={`Open ${fileName}`}
-        className="w-full flex items-center gap-2.5 bg-slate-50/90 hover:bg-slate-100/90 border border-slate-200/70 rounded-xl p-2.5 text-left transition-colors cursor-pointer"
+        className="w-full flex items-center gap-2.5 bg-[#F8FAFC] hover:bg-slate-100 rounded-xl px-2.5 py-2 text-left transition-colors duration-150 cursor-pointer"
       >
-        <div className="w-9 h-9 rounded-lg bg-emerald-50 border border-emerald-200/80 text-emerald-700 flex items-center justify-center shrink-0">
+        <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
           <ImageIcon className="w-4 h-4" />
         </div>
         <div className="min-w-0 flex-1">
-          <p className="text-[13px] font-semibold text-slate-900 truncate">{fileName}</p>
+          <p className="text-[12.5px] font-semibold text-[#0F172A] truncate">{fileName}</p>
           <p className="text-[11px] text-slate-500 font-mono tabular-nums">
-            Image ({ext.toUpperCase()})
-            {size > 0 ? ` · ${size < 1024 * 1024 ? `${(size / 1024).toFixed(1)} KB` : `${(size / (1024 * 1024)).toFixed(1)} MB`}` : ''}
+            {ext.toUpperCase()}
+            {size > 0
+              ? ` · ${
+                  size < 1024 * 1024
+                    ? `${(size / 1024).toFixed(1)} KB`
+                    : `${(size / (1024 * 1024)).toFixed(1)} MB`
+                }`
+              : ''}
           </p>
         </div>
       </button>
@@ -120,9 +154,12 @@ export function TransferImageThumb({
 
   if (!url) {
     return (
-      <div className="w-full h-36 rounded-xl bg-slate-100 flex flex-col items-center justify-center gap-1.5 text-slate-400">
+      <div
+        ref={containerRef}
+        className="w-full h-36 rounded-xl bg-slate-100/80 flex items-center justify-center text-slate-400"
+        aria-label={`Loading ${fileName}`}
+      >
         <ImageIcon className="w-5 h-5" />
-        <span className="text-[11px]">Loading preview...</span>
       </div>
     );
   }
@@ -131,16 +168,18 @@ export function TransferImageThumb({
     <button
       type="button"
       onClick={onClick}
-      className="block w-full overflow-hidden rounded-xl border border-slate-200/80 bg-slate-100 cursor-pointer group focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-600"
+      className="block w-full overflow-hidden rounded-xl bg-[#F8FAFC] cursor-pointer group focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F97316]"
       title={`Open ${fileName}`}
     >
       <img
         src={url}
         alt={fileName}
+        loading="lazy"
+        decoding="async"
         referrerPolicy="no-referrer"
         onError={() => setFailed(true)}
-        className="w-full max-h-[240px] object-cover group-hover:scale-[1.01] transition-transform duration-150"
+        className="w-full max-h-[300px] object-contain mx-auto block group-hover:scale-[1.01] transition-transform duration-150"
       />
     </button>
   );
-}
+});

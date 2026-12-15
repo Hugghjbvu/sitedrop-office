@@ -674,6 +674,10 @@ test('Security rules, Edge Function, and UI components enforce WhatsApp-style Fo
     path.join(root, 'src/components/DesktopMessengerView.tsx'),
     'utf8'
   );
+  const desktopFeed = fs.readFileSync(
+    path.join(root, 'src/components/DesktopMessageFeed.tsx'),
+    'utf8'
+  );
   const pcPane = fs.readFileSync(
     path.join(root, 'src/components/PcDirectChatPane.tsx'),
     'utf8'
@@ -696,10 +700,11 @@ test('Security rules, Edge Function, and UI components enforce WhatsApp-style Fo
   assert.match(mobileTimeline, /ForwardedBadge/);
 
   // Desktop & PC chat support right-click (onContextMenu), three-dot menu (MoreVertical), and ForwardedBadge
-  assert.match(desktopView, /onContextMenu/);
-  assert.match(desktopView, /MoreVertical/);
-  assert.match(desktopView, /ForwardedBadge/);
+  assert.match(desktopView, /<DesktopMessageFeed/);
   assert.match(desktopView, /ForwardRecipientModal/);
+  assert.match(desktopFeed, /onContextMenu/);
+  assert.match(desktopFeed, /MoreVertical/);
+  assert.match(desktopFeed, /ForwardedBadge/);
 
   assert.match(pcPane, /onContextMenu/);
   assert.match(pcPane, /MoreVertical/);
