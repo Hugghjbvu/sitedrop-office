@@ -22,6 +22,7 @@ import {
   formatRelativeTime,
   getFileCategory,
   isTextOnlyTransfer,
+  visibleTask,
 } from '../lib/validation';
 import { useAnimatedValue } from '../hooks/useAnimatedMount';
 import type { FileTransfer } from '../types';
@@ -332,7 +333,7 @@ export function FilePreviewModal({
                     {viewTransfer.senderName ? ` (${viewTransfer.senderName})` : ''} · To:{' '}
                     {viewTransfer.targetPc} ·{' '}
                     {viewTransfer.transferMode === 'wifi' ? 'Direct Wi-Fi' : 'Cloud'} ·{' '}
-                    {viewTransfer.taskTag} ·{' '}
+                    {visibleTask(viewTransfer.id, viewTransfer.taskTag) && <>{viewTransfer.taskTag} ·{' '}</>}
                   </>
                 )}
                 <span className="font-mono tabular-nums">
