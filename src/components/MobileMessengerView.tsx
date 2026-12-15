@@ -58,6 +58,7 @@ import {
   buildMobileConversationTimeline,
   resolveStableTargetPc,
 } from '../lib/mobileConversation';
+import { resolveStableDestinationPcId } from '../lib/sitedropIdentity';
 import {
   loadCachedSentReceipts,
   saveCachedSentReceipts,
@@ -249,6 +250,8 @@ interface PendingOutgoingItem {
   note: string;
   taskTag: TaskTag;
   targetPc: TargetPc;
+  targetPcId?: string;
+  transferId?: string;
   transferMode: TransferMode;
   previewUrl: string | null;
   percent: number;
@@ -398,15 +401,21 @@ export function MobileMessengerView({
   const [pcMenuOpen, setPcMenuOpen] = useState(false);
   const { mounted: pcMenuMounted, closing: pcMenuClosing } = useAnimatedMount(pcMenuOpen, 140);
 
+  const activeTargetPcId = useMemo(
+    () => resolveStableDestinationPcId(targetPc, mergedOfficePcs),
+    [targetPc, mergedOfficePcs]
+  );
+
   useEffect(() => {
     const resolved = resolveStableTargetPc({
       currentTargetPc: targetPc,
+      officePcs: mergedOfficePcs,
       targetPcOptions,
     });
     if (resolved && resolved !== targetPc) {
       setTargetPc(resolved);
     }
-  }, [targetPc, targetPcOptions]);
+  }, [targetPc, mergedOfficePcs, targetPcOptions]);
 
   const [taskTag, setTaskTag] = useState<TaskTag>('Print');
   const [urgent, setUrgent] = useState(false);
@@ -988,6 +997,9 @@ export function MobileMessengerView({
     () =>
       buildMobileConversationTimeline({
         targetPc,
+        targetPcId: activeTargetPcId,
+        officePcs: mergedOfficePcs,
+        currentUserUid,
         localSentItems,
         sentReceipts,
         pendingOutgoing,
@@ -998,6 +1010,9 @@ export function MobileMessengerView({
       }),
     [
       targetPc,
+      activeTargetPcId,
+      mergedOfficePcs,
+      currentUserUid,
       localSentItems,
       pendingOutgoing,
       sessionPreviewUrls,
@@ -1128,12 +1143,14 @@ export function MobileMessengerView({
         const nextLocal = saveLocalSentItem(
           {
             id: result.transferId,
+            senderUid: currentUserUid,
             fileName: `Voice Note (${formatVoiceDuration(recordedVoice.durationSec)})`,
             fileExt: 'webm',
             fileSize: 0,
             note: finalNote,
             taskTag: sentTag,
             targetPc: sentTarget,
+            targetPcId: resolveStableDestinationPcId(sentTarget, mergedOfficePcsRef.current) || undefined,
             transferMode: result.mode,
             isVoiceOnly: true,
             voiceNoteData: recordedVoice.data,
@@ -1252,12 +1269,14 @@ export function MobileMessengerView({
         const nextLocal = saveLocalSentItem(
           {
             id: result.transferId,
+            senderUid: currentUserUid,
             fileName: finalNote,
             fileExt: 'txt',
             fileSize: 0,
             note: finalNote,
             taskTag: sentTag,
             targetPc: sentTarget,
+            targetPcId: resolveStableDestinationPcId(sentTarget, mergedOfficePcsRef.current) || undefined,
             transferMode: result.mode,
             isTextOnly: true,
             createdAtMs: Date.now(),
@@ -1301,9 +1320,13 @@ export function MobileMessengerView({
     // Show WhatsApp-style optimistic chat bubbles IMMEDIATELY for normal batches (<= 20 files).
     // For huge 100-400+ bulk batches, keep DOM feather-light (progress bar shows live "Sending X / Y...")
     // and finalize each sent file smoothly as it completes.
+    const sentTargetPcId =
+      resolveStableDestinationPcId(sentTarget, mergedOfficePcsRef.current) || undefined;
+
     if (total <= 20) {
       const optimisticItems: PendingOutgoingItem[] = queue.map((item, idx) => ({
         tempId: item.id,
+        transferId: item.transferId,
         createdAtMs: baseCreatedAtMs + idx,
         fileName: item.file.name,
         fileExt: item.file.name.split('.').pop()?.toLowerCase() || 'file',
@@ -1311,6 +1334,7 @@ export function MobileMessengerView({
         note: idx === 0 ? finalNote : '',
         taskTag: sentTag,
         targetPc: sentTarget,
+        targetPcId: sentTargetPcId,
         transferMode: initialOptimisticMode,
         previewUrl: item.previewUrl,
         percent: 0,
@@ -1372,6 +1396,7 @@ export function MobileMessengerView({
       const nextLocal = saveLocalSentItem(
         {
           id: result.transferId,
+          senderUid: currentUserUid,
           fileName: item.file.name,
           fileExt: ext,
           mimeType: item.file.type || undefined,
@@ -1379,6 +1404,7 @@ export function MobileMessengerView({
           note: idx === 0 ? finalNote : '',
           taskTag: sentTag,
           targetPc: sentTarget,
+          targetPcId: sentTargetPcId,
           transferMode: result.mode,
           fileUrl: result.fileUrl,
           storagePath: result.storagePath,
@@ -1528,6 +1554,7 @@ export function MobileMessengerView({
               displayLabel: realFileName,
               taskTag: sentTag,
               targetPc: sentTarget,
+              targetPcId: sentTargetPcId,
               mode: 'wifi',
             }).then((writeState) => {
               if (writeState === 'queued') {
@@ -1594,6 +1621,7 @@ export function MobileMessengerView({
               displayLabel: sanitizeFileName(qItem.file.name),
               taskTag: sentTag,
               targetPc: sentTarget,
+              targetPcId: sentTargetPcId,
               mode: 'wifi',
             }).then((writeState) => {
               if (writeState === 'queued') {
@@ -1859,6 +1887,7 @@ export function MobileMessengerView({
         const nextLocal = saveLocalSentItem(
           {
             id: fwdEntry.transferId,
+            senderUid: currentUserUid,
             fileName: fwdEntry.fileName,
             fileExt: fwdEntry.fileExt,
             mimeType: fwdEntry.mimeType,
@@ -1866,6 +1895,9 @@ export function MobileMessengerView({
             note: fwdEntry.note,
             taskTag: fwdEntry.taskTag,
             targetPc: fwdEntry.targetPc,
+            targetPcId:
+              resolveStableDestinationPcId(fwdEntry.targetPc, mergedOfficePcsRef.current) ||
+              undefined,
             transferMode: fwdEntry.transferMode,
             isTextOnly: fwdEntry.isTextOnly,
             isVoiceOnly: fwdEntry.isVoiceOnly,

@@ -9,6 +9,7 @@ import {
 import {
   Briefcase,
   Camera,
+  Hash,
   ImagePlus,
   LogOut,
   Mail,
@@ -18,6 +19,7 @@ import {
 import { BLUEPRINT_LIMITS, type UserProfile } from '../types';
 import { useAnimatedMount } from '../hooks/useAnimatedMount';
 import type { AuthUserLike } from '../lib/officeAuth';
+import { formatSiteDropDisplayId } from '../lib/sitedropIdentity';
 import { AvatarCropModal } from './AvatarCropModal';
 import { ChangePasswordForm } from './ChangePasswordForm';
 import { LogoutConfirmModal } from './LogoutConfirmModal';
@@ -378,6 +380,22 @@ export function ProfileModal({
                     {displayRole}
                   </span>
                 </div>
+
+                {formatSiteDropDisplayId(profile.uid || userUid) && (
+                  <div
+                    id="sitedrop-account-id"
+                    aria-readonly="true"
+                    className="px-3.5 py-2.5 flex items-center justify-between gap-3 min-h-[42px]"
+                  >
+                    <span className="inline-flex items-center gap-2 text-xs font-medium text-slate-500 shrink-0">
+                      <Hash className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span>SiteDrop ID</span>
+                    </span>
+                    <span className="font-mono text-xs font-semibold text-[#0F172A] tracking-wide shrink-0">
+                      {formatSiteDropDisplayId(profile.uid || userUid)}
+                    </span>
+                  </div>
+                )}
               </div>
 
               {/* Single Save Changes CTA */}

@@ -119,6 +119,8 @@ export interface FileTransfer {
   note: string;
   status: TransferStatus;
   targetPc: TargetPc;
+  targetPcId?: string;
+  conversationId?: string;
   transferMode: TransferMode;
   voiceNoteData?: string;
   voiceNoteMimeType?: string;
@@ -185,6 +187,8 @@ export interface LocalSentItem {
   note: string;
   taskTag: TaskTag;
   targetPc: TargetPc;
+  targetPcId?: string;
+  conversationId?: string;
   transferMode: TransferMode;
   isTextOnly?: boolean;
   isVoiceOnly?: boolean;
@@ -220,6 +224,7 @@ export interface OfficeReturn {
   id: string;
   officeId: string;
   fromPc: TargetPc;
+  fromPcId?: string;
   senderUid?: string;
   recipientUid?: string;
   recipientName?: string;

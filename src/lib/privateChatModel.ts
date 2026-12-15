@@ -1,4 +1,9 @@
 import type { FileTransfer, OfficeReturn, SenderRole, StaffProfile } from '../types';
+import {
+  buildCanonicalConversationId,
+  formatSiteDropDisplayId,
+  sanitizeDestinationPcId,
+} from './sitedropIdentity';
 import { resolveStaffAvatar } from './staffProfilesStore';
 import { isTextOnlyTransfer, isValidUid, isVoiceOnlyTransfer, sanitizeUid } from './validation';
 
@@ -7,6 +12,8 @@ export interface StaffDirectoryEntry {
   key: string;
   /** Verified persistent Firebase UID */
   uid: string;
+  /** Permanent, deterministic, human-readable display-only SiteDrop ID (e.g. `SD-7K4M-9P2X`). */
+  siteDropId: string;
   displayName: string;
   senderName: string;
   role: SenderRole;
@@ -18,8 +25,14 @@ export interface StaffDirectoryEntry {
 export interface PrivateStaffThread {
   /** Strictly `uid:${uid}` for authenticated private users, `pending:...` for new unverified LAN transfers awaiting receipt verification, or `legacy:...` for pre-upgrade archived history. */
   key: string;
+  /** Canonical one-user-one-chat identity (`conv:${uid}::${destinationPcId}`) when verified and destination PC is known. */
+  conversationId?: string;
+  /** Stable destination Office PC ID (`office_pcs/{id}`) associated with this thread view. */
+  destinationPcId?: string;
   /** Verified persistent Firebase UID for private one-to-one delivery (undefined for pending/legacy threads). */
   recipientUid?: string;
+  /** Permanent, deterministic, display-only SiteDrop ID derived from `recipientUid`. */
+  siteDropId?: string;
   /** True ONLY for historical pre-upgrade archived records that lack a verified Firebase UID. */
   isLegacy: boolean;
   /** True for newly received unverified LAN transfers awaiting server-confirmed receipt verification (NOT archived). */
@@ -113,6 +126,7 @@ export function buildStaffDirectory(params: {
     byUid.set(uid, {
       key: `uid:${uid}`,
       uid,
+      siteDropId: formatSiteDropDisplayId(uid),
       displayName,
       senderName,
       role: prof.role,
@@ -146,10 +160,19 @@ export function buildStaffDirectory(params: {
  * Creates a transient, unsaved compose thread when an operator picks a registered user
  * from New Chat. Not listed in the sidebar until an actual message/file/voice note exists.
  */
-export function createDraftPrivateThread(entry: StaffDirectoryEntry): PrivateStaffThread {
+export function createDraftPrivateThread(
+  entry: StaffDirectoryEntry,
+  destinationPcId?: string
+): PrivateStaffThread {
+  const cleanPcId = sanitizeDestinationPcId(destinationPcId) || undefined;
+  const conversationId =
+    cleanPcId ? buildCanonicalConversationId(entry.uid, cleanPcId) || undefined : undefined;
   return {
     key: entry.key,
+    conversationId,
+    destinationPcId: cleanPcId,
     recipientUid: entry.uid,
+    siteDropId: entry.siteDropId || formatSiteDropDisplayId(entry.uid),
     isLegacy: false,
     isPendingVerification: false,
     senderRole: entry.role,
@@ -190,7 +213,9 @@ export function buildPrivateStaffThreads(params: {
   officeReturns: readonly OfficeReturn[];
   staffAvatarsByUid: Readonly<Record<string, string>>;
   trustedSenderUidByTransferId?: ReadonlyMap<string, string>;
+  destinationPcId?: string;
 }): PrivateStaffThread[] {
+  const cleanDestinationPcId = sanitizeDestinationPcId(params.destinationPcId) || undefined;
   const profileByUid = new Map<string, StaffProfile>();
   for (const prof of params.staffProfiles) {
     const uid = sanitizeUid(prof.uid);
@@ -200,10 +225,16 @@ export function buildPrivateStaffThreads(params: {
   }
 
   const map = new Map<string, PrivateStaffThread>();
+  const seenTransferIds = new Set<string>();
+  const seenReturnIds = new Set<string>();
 
   // 1. Attach incoming transfers strictly by verified senderUid, temporary pending-verification
-  //    state, or separate read-only legacy archive bucket.
+  //    state, or separate read-only legacy archive bucket. Deduplicate by stable transfer ID so
+  //    simultaneous LAN + Cloud + local-cache records never render twice.
   for (const rawItem of params.transfers) {
+    if (!rawItem?.id || seenTransferIds.has(rawItem.id)) continue;
+    seenTransferIds.add(rawItem.id);
+
     const directUid = sanitizeUid(rawItem.senderUid);
     const recoveredUid =
       !directUid && params.trustedSenderUidByTransferId
@@ -211,9 +242,24 @@ export function buildPrivateStaffThreads(params: {
         : '';
     const effectiveUid = directUid || recoveredUid;
     const hasUid = Boolean(effectiveUid);
+    const itemDestinationPcId =
+      cleanDestinationPcId || sanitizeDestinationPcId(rawItem.targetPcId) || undefined;
+    const itemConversationId =
+      hasUid && itemDestinationPcId
+        ? buildCanonicalConversationId(effectiveUid, itemDestinationPcId) || undefined
+        : undefined;
     const item: FileTransfer =
-      hasUid && (effectiveUid !== rawItem.senderUid || rawItem.identityVerificationState !== 'verified')
-        ? { ...rawItem, senderUid: effectiveUid, identityVerificationState: 'verified' }
+      hasUid &&
+      (effectiveUid !== rawItem.senderUid ||
+        rawItem.identityVerificationState !== 'verified' ||
+        (itemConversationId && rawItem.conversationId !== itemConversationId))
+        ? {
+            ...rawItem,
+            senderUid: effectiveUid,
+            identityVerificationState: 'verified',
+            ...(itemDestinationPcId ? { targetPcId: itemDestinationPcId } : {}),
+            ...(itemConversationId ? { conversationId: itemConversationId } : {}),
+          }
         : rawItem;
 
     const isPending = !hasUid && isPendingVerificationTransfer(item);
@@ -234,7 +280,10 @@ export function buildPrivateStaffThreads(params: {
     if (!existing) {
       map.set(key, {
         key,
+        conversationId: itemConversationId,
+        destinationPcId: itemDestinationPcId,
         recipientUid: hasUid ? effectiveUid : undefined,
+        siteDropId: hasUid ? formatSiteDropDisplayId(effectiveUid) : undefined,
         isLegacy: !hasUid && !isPending,
         isPendingVerification: isPending,
         senderRole,
@@ -257,6 +306,12 @@ export function buildPrivateStaffThreads(params: {
       if (!existing.senderAvatar && resolvedAvatar) {
         existing.senderAvatar = resolvedAvatar;
       }
+      if (!existing.conversationId && itemConversationId) {
+        existing.conversationId = itemConversationId;
+      }
+      if (!existing.destinationPcId && itemDestinationPcId) {
+        existing.destinationPcId = itemDestinationPcId;
+      }
       if (itemMs >= existing.latestMs) {
         existing.latestMs = itemMs;
         existing.lastPreview = getPrivatePreviewSummary(item);
@@ -267,11 +322,20 @@ export function buildPrivateStaffThreads(params: {
   // 2. Attach outgoing officeReturns strictly by recipientUid
   //    (or separate read-only legacy bucket if recipientUid missing)
   for (const ret of params.officeReturns) {
+    if (!ret?.id || seenReturnIds.has(ret.id)) continue;
+    seenReturnIds.add(ret.id);
+
     const cleanRecipientUid = sanitizeUid(ret.recipientUid);
     const hasUid = Boolean(cleanRecipientUid);
     const key = getPrivateReturnThreadKey(ret);
     const retMs = ret.createdAt ? ret.createdAt.toMillis() : 0;
     const profile = cleanRecipientUid ? profileByUid.get(cleanRecipientUid) : undefined;
+    const retDestinationPcId =
+      cleanDestinationPcId || sanitizeDestinationPcId(ret.fromPcId) || undefined;
+    const retConversationId =
+      hasUid && retDestinationPcId
+        ? buildCanonicalConversationId(cleanRecipientUid, retDestinationPcId) || undefined
+        : undefined;
     const existing = map.get(key);
 
     if (!existing) {
@@ -287,7 +351,10 @@ export function buildPrivateStaffThreads(params: {
 
       map.set(key, {
         key,
+        conversationId: retConversationId,
+        destinationPcId: retDestinationPcId,
         recipientUid: hasUid ? cleanRecipientUid : undefined,
+        siteDropId: hasUid ? formatSiteDropDisplayId(cleanRecipientUid) : undefined,
         isLegacy: !hasUid,
         isPendingVerification: false,
         senderRole,
@@ -303,6 +370,12 @@ export function buildPrivateStaffThreads(params: {
       });
     } else {
       existing.returns.push(ret);
+      if (!existing.conversationId && retConversationId) {
+        existing.conversationId = retConversationId;
+      }
+      if (!existing.destinationPcId && retDestinationPcId) {
+        existing.destinationPcId = retDestinationPcId;
+      }
       if (retMs >= existing.latestMs) {
         existing.latestMs = retMs;
         existing.lastPreview = `You: ${getReturnPreviewSummary(ret)}`;

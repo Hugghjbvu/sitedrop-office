@@ -785,7 +785,7 @@ export function clearSensitiveAccountCaches(options?: {
   if (clearOffice) {
     clearCachedOfficeSession();
     clearOfficePcIdentity(uid);
-    clearPcLocalHistoryStore();
+    clearPcLocalHistoryStore(uid);
   }
 
   if (typeof localStorage !== 'undefined') {

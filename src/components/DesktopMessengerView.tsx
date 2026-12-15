@@ -61,6 +61,10 @@ import {
   type StaffDirectoryEntry,
 } from '../lib/privateChatModel';
 import {
+  matchesDestinationPcIdentity,
+  resolveStableDestinationPcId,
+} from '../lib/sitedropIdentity';
+import {
   IMAGE_INPUT_ACCEPT,
   formatRelativeTime,
   isTextOnlyTransfer,
@@ -139,6 +143,7 @@ const QUICK_REPLY_CHIPS = [
 
 interface DesktopMessengerViewProps {
   myPc: OfficePcName;
+  destinationPcId?: string;
   officePcs: OfficePc[];
   staffProfiles: StaffProfile[];
   staffAvatars: Readonly<Record<string, string>>;
@@ -282,6 +287,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow({
 
 export function DesktopMessengerView({
   myPc,
+  destinationPcId,
   officePcs,
   staffProfiles,
   staffAvatars,
@@ -526,15 +532,24 @@ export function DesktopMessengerView({
     return otherOfficePcs.includes(candidate) ? candidate : null;
   }, [selectedThreadKey, otherOfficePcs]);
 
-  // Filter transfers strictly matching this specific Office PC and not hidden locally
+  const resolvedDestinationPcId = useMemo(
+    () => resolveStableDestinationPcId(receivingPc, officePcs, destinationPcId),
+    [receivingPc, officePcs, destinationPcId]
+  );
+
+  // Filter transfers strictly matching this specific Office PC (by stable PC ID first, then name) and not hidden locally
   const pcTransfers = useMemo(() => {
-    const mine = receivingPc.trim().toLowerCase();
     return transfers.filter(
       (item) =>
-        item.targetPc.trim().toLowerCase() === mine &&
-        !hiddenIds.has(`tr_${item.id}`)
+        matchesDestinationPcIdentity({
+          itemPcName: item.targetPc,
+          itemPcId: item.targetPcId,
+          activePcName: receivingPc,
+          activePcId: resolvedDestinationPcId,
+          officePcs,
+        }) && !hiddenIds.has(`tr_${item.id}`)
     );
-  }, [transfers, receivingPc, hiddenIds]);
+  }, [transfers, receivingPc, resolvedDestinationPcId, officePcs, hiddenIds]);
 
   const visibleOfficeReturns = useMemo(() => {
     return officeReturns.filter((ret) => !hiddenIds.has(`ret_${ret.id}`));
@@ -573,7 +588,7 @@ export function DesktopMessengerView({
     const q = newChatQuery.trim().toLowerCase();
     if (!q) return staffDirectory;
     return staffDirectory.filter((entry) =>
-      `${entry.displayName} ${entry.role} ${entry.disambiguationTag || ''}`
+      `${entry.displayName} ${entry.role} ${entry.disambiguationTag || ''} ${entry.siteDropId}`
         .toLowerCase()
         .includes(q)
     );
@@ -589,8 +604,9 @@ export function DesktopMessengerView({
         transfers: pcTransfers,
         officeReturns: visibleOfficeReturns,
         staffAvatarsByUid: staffAvatars,
+        destinationPcId: resolvedDestinationPcId,
       }),
-    [staffProfiles, pcTransfers, visibleOfficeReturns, staffAvatars]
+    [staffProfiles, pcTransfers, visibleOfficeReturns, staffAvatars, resolvedDestinationPcId]
   );
 
   // Close New Chat popover on outside click or Escape, and focus search when opened
@@ -889,10 +905,10 @@ export function DesktopMessengerView({
     if (existing) return existing;
     if (draftChatUid && selectedThreadKey === `uid:${draftChatUid}`) {
       const entry = staffDirectory.find((item) => item.uid === draftChatUid);
-      if (entry) return createDraftPrivateThread(entry);
+      if (entry) return createDraftPrivateThread(entry, resolvedDestinationPcId);
     }
     return null;
-  }, [selectedThreadKey, senderThreads, draftChatUid, staffDirectory]);
+  }, [selectedThreadKey, senderThreads, draftChatUid, staffDirectory, resolvedDestinationPcId]);
 
   // Reset transient quote/delete/popover state when switching sender threads
   useEffect(() => {

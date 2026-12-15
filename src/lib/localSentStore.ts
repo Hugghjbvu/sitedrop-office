@@ -1,10 +1,12 @@
 import type { LocalSentItem } from '../types';
-import { isValidUid } from './validation';
+import { buildCanonicalConversationId, sanitizeDestinationPcId } from './sitedropIdentity';
+import { isValidUid, sanitizeUid } from './validation';
 
 const STORAGE_KEY_BASE = 'sitedrop_mobile_sent_v1';
 export const MAX_STORED_LOCAL_SENT_ITEMS = 65;
 const FLUSH_DEBOUNCE_MS = 150;
 
+let activeUid: string | undefined;
 let activeStorageKey = STORAGE_KEY_BASE;
 let cachedItems: LocalSentItem[] | null = null;
 let dirty = false;
@@ -23,9 +25,11 @@ function resolveStorageKey(uid?: string): string {
  * so switching accounts on a shared device never exposes another user's private history.
  */
 export function setLocalSentStoreUid(uid?: string): void {
-  const nextKey = resolveStorageKey(uid);
-  if (nextKey === activeStorageKey) return;
+  const cleanUid = sanitizeUid(uid) || undefined;
+  const nextKey = resolveStorageKey(cleanUid);
+  if (nextKey === activeStorageKey && cleanUid === activeUid) return;
   flushLocalSentStore();
+  activeUid = cleanUid;
   activeStorageKey = nextKey;
   cachedItems = null;
   dirty = false;
@@ -53,10 +57,16 @@ function readFromStorage(key: string): LocalSentItem[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item): item is LocalSentItem =>
-        Boolean(item) && typeof item === 'object' && typeof (item as LocalSentItem).id === 'string'
-    );
+    return parsed.filter((item): item is LocalSentItem => {
+      if (!item || typeof item !== 'object' || typeof (item as LocalSentItem).id !== 'string') {
+        return false;
+      }
+      const itemUid = sanitizeUid((item as LocalSentItem).senderUid);
+      if (activeUid && itemUid && itemUid !== activeUid) {
+        return false;
+      }
+      return true;
+    });
   } catch {
     return [];
   }
@@ -117,6 +127,7 @@ export function resetLocalSentStoreCacheForTests(): void {
     clearTimeout(flushTimer);
     flushTimer = null;
   }
+  activeUid = undefined;
   activeStorageKey = STORAGE_KEY_BASE;
   cachedItems = null;
   dirty = false;
@@ -133,6 +144,7 @@ export function clearLocalSentStoreForUid(uid?: string): void {
   }
   cachedItems = null;
   dirty = false;
+  activeUid = undefined;
   activeStorageKey = STORAGE_KEY_BASE;
 
   if (typeof localStorage === 'undefined') return;
@@ -157,8 +169,20 @@ export function saveLocalSentItem(
   item: LocalSentItem,
   options?: { immediate?: boolean }
 ): LocalSentItem[] {
-  const existing = ensureCache().filter((x) => x.id !== item.id);
-  const next = [...existing, item].slice(-MAX_STORED_LOCAL_SENT_ITEMS);
+  const cleanSenderUid = sanitizeUid(item.senderUid) || activeUid;
+  const cleanTargetPcId = sanitizeDestinationPcId(item.targetPcId) || undefined;
+  const conversationId =
+    (cleanSenderUid && cleanTargetPcId
+      ? buildCanonicalConversationId(cleanSenderUid, cleanTargetPcId)
+      : '') || item.conversationId;
+  const normalized: LocalSentItem = {
+    ...item,
+    ...(cleanSenderUid ? { senderUid: cleanSenderUid } : {}),
+    ...(cleanTargetPcId ? { targetPcId: cleanTargetPcId } : {}),
+    ...(conversationId ? { conversationId } : {}),
+  };
+  const existing = ensureCache().filter((x) => x.id !== normalized.id);
+  const next = [...existing, normalized].slice(-MAX_STORED_LOCAL_SENT_ITEMS);
   cachedItems = next;
   scheduleFlush(Boolean(options?.immediate));
   return [...next];

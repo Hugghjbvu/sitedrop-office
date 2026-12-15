@@ -24,6 +24,7 @@ import {
   subscribeAdminStaffAccountMeta,
   type ManagedUserRecord,
 } from '../lib/officeAccessStore';
+import { formatSiteDropDisplayId } from '../lib/sitedropIdentity';
 import { formatRelativeTime } from '../lib/validation';
 import type {
   OfficeOperator,
@@ -190,7 +191,8 @@ export function UserManagementModal({
       return (
         user.name.toLowerCase().includes(q) ||
         user.role.toLowerCase().includes(q) ||
-        user.email.toLowerCase().includes(q)
+        user.email.toLowerCase().includes(q) ||
+        formatSiteDropDisplayId(user.uid).toLowerCase().includes(q)
       );
     });
   }, [managedUsers, activeFilter, searchQuery]);
@@ -540,13 +542,18 @@ export function UserManagementModal({
                           size="md"
                         />
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2 min-w-0">
+                          <div className="flex items-center gap-2 min-w-0 flex-wrap">
                             <p className="font-display text-sm font-bold text-slate-900 truncate">
                               {record.name}
                             </p>
                             <span className="text-[11px] text-slate-500 shrink-0">
                               {record.role}
                             </span>
+                            {formatSiteDropDisplayId(record.uid) && (
+                              <span className="font-mono text-[10px] font-medium text-slate-400 shrink-0">
+                                {formatSiteDropDisplayId(record.uid)}
+                              </span>
+                            )}
                           </div>
                           <p className="text-xs text-slate-600 truncate mt-0.5 flex items-center gap-1.5">
                             <Mail className="w-3 h-3 text-slate-400 shrink-0" />

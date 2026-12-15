@@ -5,6 +5,7 @@ import {
   type TaskTag,
   type TransferMode,
 } from '../types';
+import { sanitizeDestinationPcId } from './sitedropIdentity';
 import {
   getOrCreateSenderDeviceId,
   isValidId,
@@ -28,6 +29,7 @@ export interface PendingSentReceiptRecord {
   displayLabel: string;
   taskTag: TaskTag;
   targetPc: TargetPc;
+  targetPcId?: string;
   mode: TransferMode;
   queuedAtMs: number;
   attempts?: number;
@@ -42,6 +44,7 @@ export interface SentReceiptWriteInput {
   displayLabel: string;
   taskTag: TaskTag;
   targetPc: TargetPc;
+  targetPcId?: string;
   mode: TransferMode;
 }
 
@@ -82,6 +85,8 @@ export function normalizeSentReceiptInput(
       ? retryMeta.nextRetryAtMs
       : 0;
 
+  const targetPcId = sanitizeDestinationPcId(input.targetPcId) || undefined;
+
   return {
     transferId: cleanTransferId,
     senderUid: cleanUid,
@@ -90,6 +95,7 @@ export function normalizeSentReceiptInput(
     displayLabel: sanitizeFileName(input.displayLabel || 'Item'),
     taskTag,
     targetPc,
+    ...(targetPcId ? { targetPcId } : {}),
     mode: sanitizeTransferMode(input.mode),
     queuedAtMs: nowMs,
     ...(attempts > 0 ? { attempts } : {}),
@@ -121,6 +127,7 @@ export function loadPendingSentReceipts(uid: string): PendingSentReceiptRecord[]
           displayLabel: typeof rec.displayLabel === 'string' ? rec.displayLabel : 'Item',
           taskTag: rec.taskTag === 'Print' || rec.taskTag === 'Email' ? rec.taskTag : 'Save',
           targetPc: sanitizeTargetPc(rec.targetPc, DEFAULT_OFFICE_PC_NAMES[0]),
+          targetPcId: typeof rec.targetPcId === 'string' ? rec.targetPcId : undefined,
           mode: sanitizeTransferMode(rec.mode),
         },
         typeof rec.queuedAtMs === 'number' && Number.isFinite(rec.queuedAtMs)

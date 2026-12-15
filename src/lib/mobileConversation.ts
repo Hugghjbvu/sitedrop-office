@@ -1,8 +1,26 @@
 import type { TimelineEntry } from '../components/MobileChatTimeline';
-import type { LocalSentItem, OfficeReturn, SentReceipt, TargetPc, TaskTag, TransferMode } from '../types';
+import type {
+  LocalSentItem,
+  OfficePc,
+  OfficeReturn,
+  SentReceipt,
+  TargetPc,
+  TaskTag,
+  TransferMode,
+} from '../types';
+import {
+  matchesDestinationPcIdentity,
+  normalizeDestinationPcKey,
+  resolveStableDestinationPcId,
+} from './sitedropIdentity';
+import { sanitizeUid } from './validation';
+
+export { normalizeDestinationPcKey };
 
 export interface MobilePendingOutgoingInput {
   tempId: string;
+  /** Optional stable transfer ID once allocated so in-flight rows never double-render with confirmed records. */
+  transferId?: string;
   createdAtMs: number;
   fileName: string;
   fileExt: string;
@@ -10,18 +28,10 @@ export interface MobilePendingOutgoingInput {
   note: string;
   taskTag: TaskTag;
   targetPc: TargetPc;
+  targetPcId?: string;
   transferMode: TransferMode;
   previewUrl: string | null;
   percent: number;
-}
-
-/**
- * Normalizes an Office PC destination name so casing or extra spacing differences
- * between LAN UDP discovery and Firestore `office_pcs` never split a conversation.
- */
-export function normalizeDestinationPcKey(pcName: string | undefined | null): string {
-  if (typeof pcName !== 'string') return '';
-  return pcName.replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
 /**
@@ -30,27 +40,47 @@ export function normalizeDestinationPcKey(pcName: string | undefined | null): st
  */
 export function matchesDestinationPc(
   itemPc: string | undefined | null,
-  activeTargetPc: string
+  activeTargetPc: string,
+  options?: {
+    itemPcId?: string | null;
+    activeTargetPcId?: string | null;
+    officePcs?: readonly Pick<OfficePc, 'id' | 'name'>[];
+  }
 ): boolean {
-  const activeKey = normalizeDestinationPcKey(activeTargetPc);
-  if (!activeKey) return true;
-  const itemKey = normalizeDestinationPcKey(itemPc);
-  if (!itemKey) return true;
-  return itemKey === activeKey;
+  return matchesDestinationPcIdentity({
+    itemPcName: itemPc,
+    itemPcId: options?.itemPcId,
+    activePcName: activeTargetPc,
+    activePcId: options?.activeTargetPcId,
+    officePcs: options?.officePcs,
+  });
 }
 
 /**
- * Keeps the user's selected destination PC stable across Wi-Fi <-> Cellular network transitions.
+ * Keeps the user's selected destination PC stable across Wi-Fi <-> Cellular network transitions
+ * and Office PC renames.
  * - Never resets a valid selected PC just because LAN UDP broadcasts cleared on cellular.
+ * - Resolves by stable `targetPcId` first when available (so renaming a PC preserves the chat).
  * - Canonicalizes casing when a case-insensitive match exists in `targetPcOptions`.
  * - Falls back to the first available PC ONLY when the current value is empty or "All PCs".
  */
 export function resolveStableTargetPc(params: {
   currentTargetPc: TargetPc;
+  currentTargetPcId?: string;
+  officePcs?: readonly Pick<OfficePc, 'id' | 'name'>[];
   targetPcOptions: readonly TargetPc[];
 }): TargetPc {
-  const { currentTargetPc, targetPcOptions } = params;
-  const cleanCurrent = typeof currentTargetPc === 'string' ? currentTargetPc.replace(/\s+/g, ' ').trim() : '';
+  const { currentTargetPc, currentTargetPcId, officePcs, targetPcOptions } = params;
+
+  if (currentTargetPcId && officePcs && officePcs.length > 0) {
+    const matchedById = officePcs.find((pc) => pc.id === currentTargetPcId);
+    if (matchedById?.name) {
+      return matchedById.name;
+    }
+  }
+
+  const cleanCurrent =
+    typeof currentTargetPc === 'string' ? currentTargetPc.replace(/\s+/g, ' ').trim() : '';
   const isInvalidOrBroadcast = !cleanCurrent || cleanCurrent.toLowerCase() === 'all pcs';
 
   if (isInvalidOrBroadcast) {
@@ -76,10 +106,13 @@ export function resolveStableTargetPc(params: {
 
 /**
  * Builds ONE persistent chronological conversation timeline per verified Firebase UID
- * and destination PC, completely independent of network mode (Wi-Fi vs Mobile Data / Cloud).
+ * and stable destination PC ID, completely independent of network mode (Wi-Fi/LAN/WebRTC vs Cloud).
  */
 export function buildMobileConversationTimeline(params: {
   targetPc: TargetPc;
+  targetPcId?: string;
+  officePcs?: readonly Pick<OfficePc, 'id' | 'name'>[];
+  currentUserUid?: string;
   localSentItems: readonly LocalSentItem[];
   sentReceipts: readonly SentReceipt[];
   pendingOutgoing: readonly MobilePendingOutgoingInput[];
@@ -90,6 +123,9 @@ export function buildMobileConversationTimeline(params: {
 }): TimelineEntry[] {
   const {
     targetPc,
+    targetPcId,
+    officePcs,
+    currentUserUid,
     localSentItems,
     sentReceipts,
     pendingOutgoing,
@@ -99,8 +135,26 @@ export function buildMobileConversationTimeline(params: {
     firstJoinedAt,
   } = params;
 
-  const localById = new Map(localSentItems.map((item) => [item.id, item]));
-  const receiptById = new Map(sentReceipts.map((r) => [r.transferId || r.id, r]));
+  const cleanCurrentUid = sanitizeUid(currentUserUid);
+  const resolvedActivePcId = resolveStableDestinationPcId(targetPc, officePcs, targetPcId);
+
+  const localById = new Map<string, LocalSentItem>();
+  for (const item of localSentItems) {
+    if (!item?.id) continue;
+    const itemUid = sanitizeUid(item.senderUid);
+    if (cleanCurrentUid && itemUid && itemUid !== cleanCurrentUid) continue;
+    localById.set(item.id, item);
+  }
+
+  const receiptById = new Map<string, SentReceipt>();
+  for (const r of sentReceipts) {
+    const id = r.transferId || r.id;
+    if (!id) continue;
+    const receiptUid = sanitizeUid(r.senderUid);
+    if (cleanCurrentUid && receiptUid && receiptUid !== cleanCurrentUid) continue;
+    receiptById.set(id, r);
+  }
+
   const allSentIds = new Set<string>([...localById.keys(), ...receiptById.keys()]);
 
   const entries: TimelineEntry[] = [];
@@ -111,7 +165,13 @@ export function buildMobileConversationTimeline(params: {
     const receipt = receiptById.get(id);
     const resolvedTargetPc = local?.targetPc || receipt?.targetPc || '';
 
-    if (!matchesDestinationPc(resolvedTargetPc, targetPc)) {
+    if (
+      !matchesDestinationPc(resolvedTargetPc, targetPc, {
+        itemPcId: local?.targetPcId,
+        activeTargetPcId: resolvedActivePcId,
+        officePcs,
+      })
+    ) {
       continue;
     }
 
@@ -149,8 +209,22 @@ export function buildMobileConversationTimeline(params: {
     });
   }
 
+  const seenPendingIds = new Set<string>();
   for (const pending of pendingOutgoing) {
-    if (!matchesDestinationPc(pending.targetPc, targetPc)) continue;
+    const dedupeId = pending.transferId || pending.tempId;
+    if (allSentIds.has(dedupeId) || allSentIds.has(pending.tempId) || seenPendingIds.has(dedupeId)) {
+      continue;
+    }
+    if (
+      !matchesDestinationPc(pending.targetPc, targetPc, {
+        itemPcId: pending.targetPcId,
+        activeTargetPcId: resolvedActivePcId,
+        officePcs,
+      })
+    ) {
+      continue;
+    }
+    seenPendingIds.add(dedupeId);
     entries.push({
       kind: 'outgoing',
       id: pending.tempId,
@@ -172,10 +246,27 @@ export function buildMobileConversationTimeline(params: {
     });
   }
 
+  const seenReturnIds = new Set<string>();
   for (const ret of officeReturns) {
+    if (!ret?.id || seenReturnIds.has(ret.id)) continue;
+    seenReturnIds.add(ret.id);
+
+    const retRecipientUid = sanitizeUid(ret.recipientUid);
+    if (cleanCurrentUid && retRecipientUid && retRecipientUid !== cleanCurrentUid) {
+      continue;
+    }
+
     const retKey = `ret_${ret.id}`;
     if (hiddenIds.has(retKey)) continue;
-    if (!matchesDestinationPc(ret.fromPc, targetPc)) continue;
+    if (
+      !matchesDestinationPc(ret.fromPc, targetPc, {
+        itemPcId: ret.fromPcId,
+        activeTargetPcId: resolvedActivePcId,
+        officePcs,
+      })
+    ) {
+      continue;
+    }
     // Strictly ignore incoming Office-to-Mobile replies/messages older than firstJoinedAt
     const retCreatedMs = ret.createdAt ? ret.createdAt.toMillis() : null;
     if (retCreatedMs === null || retCreatedMs < firstJoinedAt) {

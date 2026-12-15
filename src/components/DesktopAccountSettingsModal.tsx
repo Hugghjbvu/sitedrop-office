@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   Briefcase,
   ChevronRight,
+  Hash,
   LogOut,
   Mail,
   Monitor,
@@ -10,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useAnimatedMount } from '../hooks/useAnimatedMount';
 import type { AuthUserLike } from '../lib/officeAuth';
+import { formatSiteDropDisplayId } from '../lib/sitedropIdentity';
 import type { OfficePcName } from '../types';
 import { ChangePasswordForm } from './ChangePasswordForm';
 import { UserAvatar } from './UserAvatar';
@@ -37,6 +39,7 @@ export function DesktopAccountSettingsModal({
   open,
   myPc,
   operatorEmail,
+  operatorUid,
   operatorDisplayName,
   operatorPhotoUrl,
   authUser,
@@ -186,6 +189,21 @@ export function DesktopAccountSettingsModal({
                     {isVerifiedAdmin ? 'Administrator' : 'Office PC Operator'}
                   </span>
                 </div>
+
+                {formatSiteDropDisplayId(operatorUid || authUser?.uid) && (
+                  <div
+                    aria-readonly="true"
+                    className="px-3.5 py-2.5 flex items-center justify-between gap-3 min-h-[42px]"
+                  >
+                    <span className="inline-flex items-center gap-2 text-xs font-medium text-slate-500 shrink-0">
+                      <Hash className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span>SiteDrop ID</span>
+                    </span>
+                    <span className="font-mono text-xs font-semibold text-[#0F172A] tracking-wide shrink-0">
+                      {formatSiteDropDisplayId(operatorUid || authUser?.uid)}
+                    </span>
+                  </div>
+                )}
               </div>
 
               {isVerifiedAdmin && onOpenUserManagement && (

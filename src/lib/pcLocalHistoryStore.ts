@@ -12,7 +12,11 @@ import {
   type TransferStatus,
 } from '../types';
 import { preserveVerifiedSenderUid } from './lanIdentityVerification';
-import { sanitizeUid } from './validation';
+import {
+  buildCanonicalConversationId,
+  sanitizeDestinationPcId,
+} from './sitedropIdentity';
+import { isValidUid, sanitizeUid } from './validation';
 
 const PC_TRANSFERS_HISTORY_KEY = 'sitedrop_pc_transfers_history_v1';
 const PC_DIRECT_MESSAGES_HISTORY_KEY = 'sitedrop_pc_direct_history_v1';
@@ -42,6 +46,8 @@ interface StoredPcTransfer {
   note: string;
   status: TransferStatus;
   targetPc: TargetPc;
+  targetPcId?: string;
+  conversationId?: string;
   transferMode: TransferMode;
   voiceNoteData?: string;
   voiceNoteMimeType?: string;
@@ -76,6 +82,9 @@ interface StoredPcDirectMessage {
   updatedAtMs: number;
 }
 
+let activeTransfersStorageKey = PC_TRANSFERS_HISTORY_KEY;
+let activePcMessagesStorageKey = PC_DIRECT_MESSAGES_HISTORY_KEY;
+
 let cachedTransfers: FileTransfer[] | null = null;
 let transfersDirty = false;
 let transfersFlushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -85,6 +94,65 @@ let pcMessagesDirty = false;
 let pcMessagesFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
 let lifecycleListenersRegistered = false;
+
+function resolveScopedHistoryKey(baseKey: string, uid?: string): string {
+  const cleanUid = sanitizeUid(uid);
+  if (cleanUid && isValidUid(cleanUid)) {
+    return `${baseKey}__${cleanUid}`;
+  }
+  return baseKey;
+}
+
+/**
+ * Binds Desktop local history caches strictly to the signed-in operator's Firebase UID
+ * so switching operator accounts on a shared Office PC never leaks history across accounts.
+ * Performs a one-time non-destructive migration from the legacy un-scoped key when the
+ * scoped store does not exist yet so existing files and chat history are preserved.
+ */
+export function setPcLocalHistoryStoreUid(uid?: string): void {
+  const nextTransfersKey = resolveScopedHistoryKey(PC_TRANSFERS_HISTORY_KEY, uid);
+  const nextPcMessagesKey = resolveScopedHistoryKey(PC_DIRECT_MESSAGES_HISTORY_KEY, uid);
+  if (
+    nextTransfersKey === activeTransfersStorageKey &&
+    nextPcMessagesKey === activePcMessagesStorageKey
+  ) {
+    return;
+  }
+
+  flushPcLocalHistoryStore();
+
+  if (typeof localStorage !== 'undefined') {
+    try {
+      if (
+        nextTransfersKey !== PC_TRANSFERS_HISTORY_KEY &&
+        !localStorage.getItem(nextTransfersKey)
+      ) {
+        const legacyRaw = localStorage.getItem(PC_TRANSFERS_HISTORY_KEY);
+        if (legacyRaw) {
+          localStorage.setItem(nextTransfersKey, legacyRaw);
+        }
+      }
+      if (
+        nextPcMessagesKey !== PC_DIRECT_MESSAGES_HISTORY_KEY &&
+        !localStorage.getItem(nextPcMessagesKey)
+      ) {
+        const legacyPcRaw = localStorage.getItem(PC_DIRECT_MESSAGES_HISTORY_KEY);
+        if (legacyPcRaw) {
+          localStorage.setItem(nextPcMessagesKey, legacyPcRaw);
+        }
+      }
+    } catch {
+      // Ignore storage quota errors during non-destructive migration
+    }
+  }
+
+  activeTransfersStorageKey = nextTransfersKey;
+  activePcMessagesStorageKey = nextPcMessagesKey;
+  cachedTransfers = null;
+  transfersDirty = false;
+  cachedPcMessages = null;
+  pcMessagesDirty = false;
+}
 
 function registerLifecycleFlush(): void {
   if (lifecycleListenersRegistered || typeof window === 'undefined') return;
@@ -131,6 +199,11 @@ function resolveStoredIdentityState(
 function serializeTransfer(t: FileTransfer): StoredPcTransfer {
   const now = Date.now();
   const cleanSenderUid = sanitizeUid(t.senderUid);
+  const cleanTargetPcId = sanitizeDestinationPcId(t.targetPcId) || undefined;
+  const canonicalConversationId =
+    (cleanSenderUid && cleanTargetPcId
+      ? buildCanonicalConversationId(cleanSenderUid, cleanTargetPcId)
+      : '') || (typeof t.conversationId === 'string' && t.conversationId.trim() ? t.conversationId.trim() : '');
   const identityVerificationState = resolveStoredIdentityState(
     cleanSenderUid || undefined,
     t.identityVerificationState
@@ -158,6 +231,8 @@ function serializeTransfer(t: FileTransfer): StoredPcTransfer {
     note: t.note,
     status: t.status,
     targetPc: t.targetPc,
+    targetPcId: cleanTargetPcId,
+    conversationId: canonicalConversationId || undefined,
     transferMode: t.transferMode,
     voiceNoteData: t.voiceNoteData || undefined,
     voiceNoteMimeType: t.voiceNoteMimeType || undefined,
@@ -171,6 +246,11 @@ function serializeTransfer(t: FileTransfer): StoredPcTransfer {
 
 function deserializeTransfer(rec: StoredPcTransfer): FileTransfer {
   const cleanSenderUid = sanitizeUid(rec.senderUid);
+  const cleanTargetPcId = sanitizeDestinationPcId(rec.targetPcId) || undefined;
+  const canonicalConversationId =
+    (cleanSenderUid && cleanTargetPcId
+      ? buildCanonicalConversationId(cleanSenderUid, cleanTargetPcId)
+      : '') || (typeof rec.conversationId === 'string' && rec.conversationId.trim() ? rec.conversationId.trim() : '');
   const identityVerificationState = resolveStoredIdentityState(
     cleanSenderUid || undefined,
     rec.identityVerificationState
@@ -198,6 +278,8 @@ function deserializeTransfer(rec: StoredPcTransfer): FileTransfer {
     note: rec.note || '',
     status: rec.status === 'done' ? 'done' : 'pending',
     targetPc: rec.targetPc || '',
+    targetPcId: cleanTargetPcId,
+    conversationId: canonicalConversationId || undefined,
     transferMode: rec.transferMode === 'wifi' ? 'wifi' : 'cloud',
     voiceNoteData: rec.voiceNoteData || undefined,
     voiceNoteMimeType: rec.voiceNoteMimeType || undefined,
@@ -310,7 +392,7 @@ function writeJsonWithQuotaFallback<T extends { voiceNoteData?: string }>(
 function readStoredTransfers(): StoredPcTransfer[] {
   if (typeof localStorage === 'undefined') return [];
   try {
-    const raw = localStorage.getItem(PC_TRANSFERS_HISTORY_KEY);
+    const raw = localStorage.getItem(activeTransfersStorageKey);
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -326,7 +408,7 @@ function readStoredTransfers(): StoredPcTransfer[] {
 function readStoredPcMessages(): StoredPcDirectMessage[] {
   if (typeof localStorage === 'undefined') return [];
   try {
-    const raw = localStorage.getItem(PC_DIRECT_MESSAGES_HISTORY_KEY);
+    const raw = localStorage.getItem(activePcMessagesStorageKey);
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -372,7 +454,7 @@ function flushTransfersNow(): void {
   if (!transfersDirty || cachedTransfers === null) return;
   transfersDirty = false;
   writeJsonWithQuotaFallback(
-    PC_TRANSFERS_HISTORY_KEY,
+    activeTransfersStorageKey,
     cachedTransfers.map(serializeTransfer)
   );
 }
@@ -389,7 +471,7 @@ function flushPcMessagesNow(): void {
     .slice()
     .sort((a, b) => getPcMessageCreatedMs(b) - getPcMessageCreatedMs(a))
     .map(serializePcMessage);
-  writeJsonWithQuotaFallback(PC_DIRECT_MESSAGES_HISTORY_KEY, newestFirst);
+  writeJsonWithQuotaFallback(activePcMessagesStorageKey, newestFirst);
 }
 
 function scheduleTransfersFlush(immediate = false): void {
@@ -434,6 +516,8 @@ export function resetPcLocalHistoryStoreCacheForTests(): void {
     clearTimeout(pcMessagesFlushTimer);
     pcMessagesFlushTimer = null;
   }
+  activeTransfersStorageKey = PC_TRANSFERS_HISTORY_KEY;
+  activePcMessagesStorageKey = PC_DIRECT_MESSAGES_HISTORY_KEY;
   cachedTransfers = null;
   transfersDirty = false;
   cachedPcMessages = null;
@@ -444,10 +528,18 @@ export function resetPcLocalHistoryStoreCacheForTests(): void {
  * Clears in-memory and localStorage PC history caches on logout so a different
  * operator logging in on the same machine starts cleanly. Never touches disk files or cloud data.
  */
-export function clearPcLocalHistoryStore(): void {
+export function clearPcLocalHistoryStore(uid?: string): void {
+  const prevTransfersKey = activeTransfersStorageKey;
+  const prevPcMessagesKey = activePcMessagesStorageKey;
   resetPcLocalHistoryStoreCacheForTests();
   if (typeof localStorage === 'undefined') return;
   try {
+    localStorage.removeItem(prevTransfersKey);
+    localStorage.removeItem(prevPcMessagesKey);
+    if (uid && isValidUid(uid)) {
+      localStorage.removeItem(resolveScopedHistoryKey(PC_TRANSFERS_HISTORY_KEY, uid));
+      localStorage.removeItem(resolveScopedHistoryKey(PC_DIRECT_MESSAGES_HISTORY_KEY, uid));
+    }
     localStorage.removeItem(PC_TRANSFERS_HISTORY_KEY);
     localStorage.removeItem(PC_DIRECT_MESSAGES_HISTORY_KEY);
   } catch {
@@ -457,6 +549,17 @@ export function clearPcLocalHistoryStore(): void {
 
 function mergeTransferRecord(prev: FileTransfer, incoming: FileTransfer): FileTransfer {
   const resolvedSenderUid = preserveVerifiedSenderUid(prev.senderUid, incoming.senderUid);
+  const resolvedTargetPcId =
+    sanitizeDestinationPcId(incoming.targetPcId) ||
+    sanitizeDestinationPcId(prev.targetPcId) ||
+    undefined;
+  const resolvedConversationId =
+    (resolvedSenderUid && resolvedTargetPcId
+      ? buildCanonicalConversationId(resolvedSenderUid, resolvedTargetPcId)
+      : '') ||
+    incoming.conversationId ||
+    prev.conversationId ||
+    undefined;
   const resolvedIdentityState = resolveStoredIdentityState(
     resolvedSenderUid,
     incoming.identityVerificationState ?? prev.identityVerificationState
@@ -466,6 +569,8 @@ function mergeTransferRecord(prev: FileTransfer, incoming: FileTransfer): FileTr
     ...incoming,
     // Never overwrite an existing verified senderUid with an empty or missing value.
     senderUid: resolvedSenderUid,
+    targetPcId: resolvedTargetPcId,
+    conversationId: resolvedConversationId,
     identityVerificationState: resolvedIdentityState,
     savedPath: incoming.savedPath || prev.savedPath,
     savedLocally: Boolean(
@@ -533,6 +638,8 @@ export function updatePcHistoryTransferFields(
     Pick<
       FileTransfer,
       | 'senderUid'
+      | 'targetPcId'
+      | 'conversationId'
       | 'identityVerificationState'
       | 'status'
       | 'pcReply'
@@ -552,6 +659,17 @@ export function updatePcHistoryTransferFields(
     'senderUid' in patch
       ? preserveVerifiedSenderUid(patch.senderUid, prev.senderUid)
       : prev.senderUid;
+  const nextTargetPcId =
+    sanitizeDestinationPcId(patch.targetPcId) ||
+    sanitizeDestinationPcId(prev.targetPcId) ||
+    undefined;
+  const nextConversationId =
+    (nextSenderUid && nextTargetPcId
+      ? buildCanonicalConversationId(nextSenderUid, nextTargetPcId)
+      : '') ||
+    patch.conversationId ||
+    prev.conversationId ||
+    undefined;
   const nextIdentityState = resolveStoredIdentityState(
     nextSenderUid,
     'identityVerificationState' in patch
@@ -564,6 +682,8 @@ export function updatePcHistoryTransferFields(
     ...prev,
     ...patch,
     senderUid: nextSenderUid,
+    targetPcId: nextTargetPcId,
+    conversationId: nextConversationId,
     identityVerificationState: nextIdentityState,
     updatedAt: Timestamp.now(),
   };

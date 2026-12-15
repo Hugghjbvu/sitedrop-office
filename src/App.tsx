@@ -33,6 +33,7 @@ import {
   loadPcHistoryTransfers,
   removePcDirectHistoryMessages,
   removePcHistoryTransfers,
+  setPcLocalHistoryStoreUid,
   updatePcHistoryTransferFields,
   upsertPcDirectHistoryMessage,
   upsertPcDirectHistoryMessagesBatch,
@@ -95,6 +96,11 @@ import {
   resolveIncomingLanIdentity,
   runReceiptReconciliationBatch,
 } from './lib/lanIdentityVerification';
+import {
+  buildCanonicalConversationId,
+  matchesDestinationPcIdentity,
+  resolveStableDestinationPcId,
+} from './lib/sitedropIdentity';
 import {
   loadCachedOfficeReturns,
   saveCachedOfficeReturns,
@@ -196,10 +202,24 @@ function useLocationHash(): string {
   return hash;
 }
 
-function matchesOfficePc(transfer: FileTransfer, myPc: OfficePcName): boolean {
-  const target = (transfer.targetPc || '').trim().toLowerCase();
-  const mine = (myPc || '').trim().toLowerCase();
-  return Boolean(target) && Boolean(mine) && target === mine;
+function matchesOfficePc(
+  transfer: FileTransfer,
+  myPc: OfficePcName,
+  activePcId?: string | null,
+  officePcs?: readonly OfficePc[]
+): boolean {
+  const hasItemPc = Boolean(
+    (transfer.targetPc || '').trim() || (transfer.targetPcId || '').trim()
+  );
+  const hasActivePc = Boolean((myPc || '').trim() || (activePcId || '').trim());
+  if (!hasItemPc || !hasActivePc) return false;
+  return matchesDestinationPcIdentity({
+    itemPcName: transfer.targetPc,
+    itemPcId: transfer.targetPcId,
+    activePcName: myPc,
+    activePcId,
+    officePcs,
+  });
 }
 
 // =============================================================================
@@ -318,6 +338,12 @@ function OfficeDeskWorkspace({
 }: OfficeDeskWorkspaceProps) {
   const mySessionId = useMemo(() => getOrCreatePcSessionId(), []);
 
+  // Bind desktop local history caches to the authenticated operator's immutable UID
+  // (non-destructively migrating legacy local records on first upgrade).
+  if (typeof window !== 'undefined' && authUser.uid) {
+    setPcLocalHistoryStoreUid(authUser.uid);
+  }
+
   const [cloudTransfers, setCloudTransfers] = useState<FileTransfer[]>([]);
   const [wifiTransfers, setWifiTransfers] = useState<FileTransfer[]>([]);
   const [localHistoryTransfers, setLocalHistoryTransfers] = useState<FileTransfer[]>(() =>
@@ -406,6 +432,12 @@ function OfficeDeskWorkspace({
   }
 
   useEffect(() => {
+    setPcLocalHistoryStoreUid(authUser.uid);
+    setLocalHistoryTransfers(loadPcHistoryTransfers());
+    setLocalHistoryPcMessages(loadPcDirectHistoryMessages());
+  }, [authUser.uid]);
+
+  useEffect(() => {
     isFirebaseAuthedRef.current = isFirebaseAuthed;
   }, [isFirebaseAuthed]);
 
@@ -443,13 +475,28 @@ function OfficeDeskWorkspace({
       let latestLocal: FileTransfer[] | null = null;
       for (const item of localHistoryTransfersRef.current) {
         const verifiedUid = pairMap.get(item.id);
+        const resolvedPcId =
+          item.targetPcId ||
+          resolveStableDestinationPcId(
+            item.targetPc || myPcRef.current,
+            officePcsRef.current,
+            stableDestinationPcIdRef.current
+          ) ||
+          undefined;
+        const resolvedConversationId =
+          verifiedUid && resolvedPcId
+            ? buildCanonicalConversationId(verifiedUid, resolvedPcId) || undefined
+            : item.conversationId;
         if (
           verifiedUid &&
           (sanitizeUid(item.senderUid) !== verifiedUid ||
-            item.identityVerificationState !== 'verified')
+            item.identityVerificationState !== 'verified' ||
+            (resolvedConversationId && item.conversationId !== resolvedConversationId))
         ) {
           latestLocal = updatePcHistoryTransferFields(item.id, {
             senderUid: verifiedUid,
+            targetPcId: resolvedPcId,
+            conversationId: resolvedConversationId,
             identityVerificationState: 'verified',
           });
         }
@@ -463,10 +510,23 @@ function OfficeDeskWorkspace({
         let changed = false;
         const next = prev.map((existing) => {
           const verifiedUid = pairMap.get(existing.id);
+          const resolvedPcId =
+            existing.targetPcId ||
+            resolveStableDestinationPcId(
+              existing.targetPc || myPcRef.current,
+              officePcsRef.current,
+              stableDestinationPcIdRef.current
+            ) ||
+            undefined;
+          const resolvedConversationId =
+            verifiedUid && resolvedPcId
+              ? buildCanonicalConversationId(verifiedUid, resolvedPcId) || undefined
+              : existing.conversationId;
           if (
             !verifiedUid ||
             (sanitizeUid(existing.senderUid) === verifiedUid &&
-              existing.identityVerificationState === 'verified')
+              existing.identityVerificationState === 'verified' &&
+              (!resolvedConversationId || existing.conversationId === resolvedConversationId))
           ) {
             return existing;
           }
@@ -474,6 +534,8 @@ function OfficeDeskWorkspace({
           return {
             ...existing,
             senderUid: verifiedUid,
+            targetPcId: resolvedPcId,
+            conversationId: resolvedConversationId,
             identityVerificationState: 'verified' as const,
           };
         });
@@ -556,6 +618,15 @@ function OfficeDeskWorkspace({
     const matched = officePcs.find((pc) => pc.name.trim().toLowerCase() === normalized);
     return matched?.id ?? null;
   }, [officePcs, officePcsLoaded, myPc]);
+
+  const stableDestinationPcId = useMemo(
+    () => resolveStableDestinationPcId(myPc, officePcs, activePcDocId),
+    [myPc, officePcs, activePcDocId]
+  );
+  const stableDestinationPcIdRef = useRef<string>(stableDestinationPcId);
+  useEffect(() => {
+    stableDestinationPcIdRef.current = stableDestinationPcId;
+  }, [stableDestinationPcId]);
 
   // Publish this Office PC's local LAN IP(s) and port to its office_pcs Firestore doc
   // so Android Staff devices can reach Fast LAN even on routers that block UDP broadcast.
@@ -827,6 +898,21 @@ function OfficeDeskWorkspace({
         lanIdentity.senderUid
       );
 
+      const resolvedTargetPc =
+        sanitizeTargetPc(decodedTargetPc, myPcRef.current) || myPcRef.current;
+      const resolvedTargetPcId =
+        resolveStableDestinationPcId(
+          resolvedTargetPc,
+          officePcsRef.current,
+          resolvedTargetPc.trim().toLowerCase() === myPcRef.current.trim().toLowerCase()
+            ? stableDestinationPcIdRef.current
+            : undefined
+        ) || undefined;
+      const resolvedConversationId =
+        initialResolvedUid && resolvedTargetPcId
+          ? buildCanonicalConversationId(initialResolvedUid, resolvedTargetPcId) || undefined
+          : undefined;
+
       // Store ONLY lightweight metadata — file is already saved once on disk at savedPath by Desktop app.
       // Newly received unverified LAN files enter temporary `'pending'` verification state (NOT legacy archive).
       const transfer: FileTransfer = {
@@ -848,7 +934,9 @@ function OfficeDeskWorkspace({
         taskTag,
         note,
         status: 'pending',
-        targetPc: sanitizeTargetPc(decodedTargetPc, myPcRef.current) || myPcRef.current,
+        targetPc: resolvedTargetPc,
+        targetPcId: resolvedTargetPcId,
+        conversationId: resolvedConversationId,
         transferMode: 'wifi',
         pcReply: '',
         forwarded:
@@ -1226,7 +1314,7 @@ function OfficeDeskWorkspace({
   const processTransferSaveAndRelay = useCallback(async (transfer: FileTransfer) => {
     // Strict Single-Copy Rule: Fast LAN files are ALREADY saved once on disk at transfer.savedPath
     if (transfer.isLanDirect || transfer.savedPath) return;
-    if (!matchesOfficePc(transfer, myPcRef.current)) return;
+    if (!matchesOfficePc(transfer, myPcRef.current, stableDestinationPcIdRef.current, officePcsRef.current)) return;
     if (pendingDeletedTransferIdsRef.current.has(transfer.id)) return;
 
     const isCloudRelay = transfer.transferMode === 'cloud';
@@ -1861,17 +1949,27 @@ function OfficeDeskWorkspace({
       const resolvedIdentityState = resolvedSenderUid
         ? ('verified' as const)
         : item.identityVerificationState;
+      const resolvedTargetPcId =
+        item.targetPcId || stableDestinationPcId || undefined;
+      const resolvedConversationId =
+        resolvedSenderUid && resolvedTargetPcId
+          ? buildCanonicalConversationId(resolvedSenderUid, resolvedTargetPcId) || undefined
+          : item.conversationId;
       if (
         resolvedPath === item.savedPath &&
         isSaved === Boolean(item.savedLocally) &&
         resolvedSenderUid === item.senderUid &&
-        resolvedIdentityState === item.identityVerificationState
+        resolvedIdentityState === item.identityVerificationState &&
+        resolvedTargetPcId === item.targetPcId &&
+        resolvedConversationId === item.conversationId
       ) {
         return item;
       }
       return {
         ...item,
         senderUid: resolvedSenderUid,
+        targetPcId: resolvedTargetPcId,
+        conversationId: resolvedConversationId,
         identityVerificationState: resolvedIdentityState,
         savedPath: resolvedPath,
         savedLocally: isSaved,
@@ -1879,12 +1977,12 @@ function OfficeDeskWorkspace({
     };
 
     for (const item of localHistoryTransfers) {
-      if (matchesOfficePc(item, myPc)) {
+      if (matchesOfficePc(item, myPc, stableDestinationPcId, officePcs)) {
         byId.set(item.id, enrich(item));
       }
     }
     for (const item of cloudTransfers) {
-      if (!matchesOfficePc(item, myPc)) continue;
+      if (!matchesOfficePc(item, myPc, stableDestinationPcId, officePcs)) continue;
       const existing = byId.get(item.id);
       if (existing && existing.savedLocally) {
         // Already saved locally & pending relay cleanup — keep local savedPath/savedLocally intact
@@ -1908,7 +2006,7 @@ function OfficeDeskWorkspace({
       }
     }
     for (const item of wifiTransfers) {
-      if (matchesOfficePc(item, myPc)) {
+      if (matchesOfficePc(item, myPc, stableDestinationPcId, officePcs)) {
         const existing = byId.get(item.id);
         byId.set(
           item.id,
@@ -1938,6 +2036,8 @@ function OfficeDeskWorkspace({
     cloudTransfers,
     wifiTransfers,
     myPc,
+    stableDestinationPcId,
+    officePcs,
     savedTransferIds,
     savedTransferPaths,
     verifiedReceiptOwners,
@@ -1949,12 +2049,15 @@ function OfficeDeskWorkspace({
   useEffect(() => {
     const unmatchedById = new Map<string, FileTransfer>();
     for (const item of localHistoryTransfers) {
-      if (!sanitizeUid(item.senderUid)) {
+      if (!sanitizeUid(item.senderUid) || item.identityVerificationState === 'pending') {
         unmatchedById.set(item.id, item);
       }
     }
     for (const item of wifiTransfers) {
-      if (!sanitizeUid(item.senderUid) && !unmatchedById.has(item.id)) {
+      if (
+        (!sanitizeUid(item.senderUid) || item.identityVerificationState === 'pending') &&
+        !unmatchedById.has(item.id)
+      ) {
         unmatchedById.set(item.id, item);
       }
     }
@@ -2423,6 +2526,7 @@ function OfficeDeskWorkspace({
     <>
       <DesktopMessengerView
         myPc={myPc}
+        destinationPcId={stableDestinationPcId}
         officePcs={officePcs}
         staffProfiles={staffProfiles}
         staffAvatars={staffAvatars}
