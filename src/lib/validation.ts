@@ -462,6 +462,16 @@ export function validateCloudFileSize(file: File): string | null {
  * so Firestore's default ascending __name__ ordering returns newest transfers first
  * without requiring a composite index.
  */
+// Deployed Firestore rules require a legacy task enum. Untagged transfers use
+// Save on the wire and a stable ID suffix so explicit Save remains distinct.
+export function taskTransferId(id: string, task?: string): string {
+  return task || id.endsWith('_plain') ? id : id + '_plain';
+}
+
+export function visibleTask(id: string, task: string): string {
+  return task === 'Save' && id.endsWith('_plain') ? '' : task;
+}
+
 export function generateTransferDocId(): string {
   const reverseTs = Math.max(0, 9999999999999 - Date.now())
     .toString()

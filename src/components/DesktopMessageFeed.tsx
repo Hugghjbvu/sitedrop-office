@@ -28,6 +28,7 @@ import {
   isDirectlyPrintable,
   isTextOnlyTransfer,
   isVoiceOnlyTransfer,
+  visibleTask,
 } from '../lib/validation';
 import type { FileTransfer, OfficeReturn, TaskTag } from '../types';
 import { FileTypeIcon } from './FileTypeIcon';
@@ -333,7 +334,8 @@ const IncomingTransferRow = memo(function IncomingTransferRow({
     !isText && !isVoiceOnly && isDirectlyPrintable(item.fileExt, item.mimeType);
 
   // Avoid duplicate "Print" label when the card already shows the primary Print button
-  const showTopTaskTag = !(item.taskTag === 'Print' && canDirectPrint);
+  const showTopTaskTag = !(item.taskTag === 'Print' && canDirectPrint) &&
+    Boolean(visibleTask(item.id, item.taskTag));
 
   return (
     <div
