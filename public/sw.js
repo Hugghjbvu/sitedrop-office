@@ -278,6 +278,16 @@ self.addEventListener('fetch', (event) => {
 
   if (request.method !== 'GET') return;
 
+  // Never intercept or cache auth-action.html so sensitive Firebase oobCode parameters
+  // are never persisted in CacheStorage and index.html app-shell cache is never overwritten
+  if (
+    url.pathname === '/auth-action.html' ||
+    url.pathname.endsWith('/auth-action.html') ||
+    url.searchParams.has('oobCode')
+  ) {
+    return;
+  }
+
   // Never cache Vite dev server source modules or HMR endpoints (prevents stale module export errors)
   if (
     url.pathname.startsWith('/src/') ||

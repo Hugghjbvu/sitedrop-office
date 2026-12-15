@@ -48,9 +48,13 @@ import {
 } from './lib/localWifiStore';
 import type { User } from 'firebase/auth';
 import {
+  detectSiteDropPlatform,
+  resolveDesiredAppMode,
+  resolveSiteDropRouteScreen,
+} from './lib/authRouting';
+import {
   checkIsOfficeOperator,
   clearOfficePcIdentity,
-  isOfficeHashRoute,
   loadSavedOfficePcIdentity,
   markOfficeSessionVerified,
   markStaffSessionVerified,
@@ -148,25 +152,25 @@ import {
   type StaffProfile,
 } from './types';
 
-function useIsOfficeRoute(): boolean {
-  const [isOffice, setIsOffice] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    return isOfficeHashRoute(window.location.hash);
+function useLocationHash(): string {
+  const [hash, setHash] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    return window.location.hash || '';
   });
 
   useEffect(() => {
-    const syncRoute = () => {
-      setIsOffice(isOfficeHashRoute(window.location.hash));
+    const syncHash = () => {
+      setHash(window.location.hash || '');
     };
-    window.addEventListener('hashchange', syncRoute);
-    window.addEventListener('popstate', syncRoute);
+    window.addEventListener('hashchange', syncHash);
+    window.addEventListener('popstate', syncHash);
     return () => {
-      window.removeEventListener('hashchange', syncRoute);
-      window.removeEventListener('popstate', syncRoute);
+      window.removeEventListener('hashchange', syncHash);
+      window.removeEventListener('popstate', syncHash);
     };
   }, []);
 
-  return isOffice;
+  return hash;
 }
 
 function matchesOfficePc(transfer: FileTransfer, myPc: OfficePcName): boolean {
@@ -2083,7 +2087,9 @@ function OfficeAuthenticatedApp({
   isFirebaseAuthed,
   onSignedOut,
 }: OfficeAuthenticatedAppProps) {
-  const [myPc, setMyPc] = useState<OfficePcName | null>(() => loadSavedOfficePcIdentity());
+  const [myPc, setMyPc] = useState<OfficePcName | null>(() =>
+    loadSavedOfficePcIdentity(authUser.uid)
+  );
   const [officePcs, setOfficePcs] = useState<OfficePc[]>(() => loadCachedOfficePcs());
   const [officePcsLoaded, setOfficePcsLoaded] = useState(false);
 
@@ -2114,7 +2120,7 @@ function OfficeAuthenticatedApp({
 
   const handleSelectPc = useCallback(
     (pc: OfficePcName) => {
-      const saved = saveOfficePcIdentity(pc);
+      const saved = saveOfficePcIdentity(pc, authUser.uid);
       if (isFirebaseAuthed) {
         markOfficeSessionVerified(authUser.email, authUser.uid);
       }
@@ -2134,12 +2140,12 @@ function OfficeAuthenticatedApp({
     async (pc: OfficePc, nextName: string): Promise<string> => {
       const cleanName = await renameOfficePc(pc, nextName, effectiveOfficePcs);
       if (pc.name === myPc) {
-        saveOfficePcIdentity(cleanName);
+        saveOfficePcIdentity(cleanName, authUser.uid);
         setMyPc(cleanName);
       }
       return cleanName;
     },
-    [effectiveOfficePcs, myPc]
+    [authUser.uid, effectiveOfficePcs, myPc]
   );
 
   const handleDeletePc = useCallback(
@@ -2148,15 +2154,15 @@ function OfficeAuthenticatedApp({
       if (pc.name === myPc) {
         const remaining = effectiveOfficePcs.filter((item) => item.id !== pc.id);
         if (remaining.length > 0) {
-          const fallback = saveOfficePcIdentity(remaining[0].name);
+          const fallback = saveOfficePcIdentity(remaining[0].name, authUser.uid);
           setMyPc(fallback);
         } else {
-          clearOfficePcIdentity();
+          clearOfficePcIdentity(authUser.uid);
           setMyPc(null);
         }
       }
     },
-    [effectiveOfficePcs, myPc]
+    [authUser.uid, effectiveOfficePcs, myPc]
   );
 
   if (!myPc) {
@@ -2187,7 +2193,11 @@ function OfficeAuthenticatedApp({
 }
 
 function SiteDropRouter() {
-  const isOfficeRoute = useIsOfficeRoute();
+  const locationHash = useLocationHash();
+  const platform = useMemo(() => detectSiteDropPlatform(), []);
+  const desiredMode = resolveDesiredAppMode(platform, locationHash);
+  const desiredModeRef = useRef(desiredMode);
+  desiredModeRef.current = desiredMode;
 
   // Always wait for Firebase Auth initialization before displaying any login screen.
   // Never bypass Firebase Authentication using cached local profiles.
@@ -2209,12 +2219,13 @@ function SiteDropRouter() {
         return;
       }
 
+      // Always verify Office Operator authorization against Firebase/Firestore (never trust device type).
       void checkIsOfficeOperator(user)
         .then((operatorAllowed) => {
           if (!active || gen !== checkGeneration) return;
           setAuthUser(user);
           setIsOperator(operatorAllowed);
-          if (operatorAllowed) {
+          if (desiredModeRef.current === 'office' && operatorAllowed) {
             markOfficeSessionVerified(user.email, user.uid);
           } else {
             markStaffSessionVerified(user.uid, user.email);
@@ -2286,16 +2297,24 @@ function SiteDropRouter() {
     }
   }, []);
 
-  if (!authReady) {
+  const routeScreen = resolveSiteDropRouteScreen({
+    platform,
+    hash: locationHash,
+    authReady,
+    isAuthenticated: Boolean(authUser),
+    isOperator,
+  });
+
+  if (routeScreen === 'loading') {
     // Branded splash overlay (#sitedrop-splash) stays cleanly on top until Firebase Auth initializes
     return <div className="h-[100dvh] w-full bg-[#f8fafc]" />;
   }
 
-  // Authorized Office Operators open the Office Dashboard (keyed by UID for clean account switches)
-  if (authUser && isOperator) {
+  // Authorized Office Operators on Desktop EXE or explicit Website /#office route open the Office Dashboard
+  if (routeScreen === 'office-dashboard' && authUser) {
     return (
       <OfficeAuthenticatedApp
-        key={authUser.uid}
+        key={`office:${authUser.uid}`}
         authUser={authUser}
         isFirebaseAuthed={true}
         onSignedOut={() => {
@@ -2306,11 +2325,12 @@ function SiteDropRouter() {
     );
   }
 
-  if (isOfficeRoute) {
+  // Office PC login or access-denied screen (Desktop EXE or explicit Website /#office route)
+  if (routeScreen === 'office-login' || routeScreen === 'office-access-denied') {
     return (
       <OfficeLoginView
         accessDeniedMessage={
-          authUser
+          routeScreen === 'office-access-denied'
             ? 'This account is signed in as Staff. Sign out to log in with an authorized Office PC operator account.'
             : null
         }
@@ -2319,11 +2339,12 @@ function SiteDropRouter() {
     );
   }
 
-  // Authenticated Staff user (persistent Firebase UID, keyed by UID so switching accounts resets all React state)
-  if (authUser) {
+  // Authenticated Mobile Staff mode (Android APK, Mobile PWA, or Website default `/` route —
+  // including authorized Office Operators using the same account simultaneously on mobile)
+  if (routeScreen === 'staff-app' && authUser) {
     return (
       <StaffAuthenticatedApp
-        key={authUser.uid}
+        key={`staff:${authUser.uid}`}
         userUid={authUser.uid}
         userEmail={authUser.email || undefined}
         authUser={authUser}

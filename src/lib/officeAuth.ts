@@ -24,14 +24,17 @@ import { clearUserProfileCache } from './profileStore';
 import { isValidUid, sanitizeOfficePcName } from './validation';
 
 const OFFICE_PC_IDENTITY_KEY = 'sitedrop_my_pc';
+const OFFICE_PC_BOUND_UID_KEY = 'sitedrop_my_pc_bound_uid';
 const OFFICE_SESSION_CACHE_KEY = 'sitedrop_office_session_verified_v1';
 const STAFF_SESSION_CACHE_KEY = 'sitedrop_staff_session_v1';
 
 // Additional account-specific localStorage keys cleared on logout/account switching
 const TARGET_PC_STORAGE_KEY = 'sitedrop_target_pc';
 const FIRST_JOINED_AT_STORAGE_KEY = 'sitedrop_first_joined_at_v1';
-const SAVED_IDS_STORAGE_KEY = 'sitedrop_saved_ids_v1';
-const SAVED_PATHS_STORAGE_KEY = 'sitedrop_saved_paths_v1';
+const SAVED_IDS_STORAGE_KEY = 'sitedrop_autosaved_ids';
+const SAVED_PATHS_STORAGE_KEY = 'sitedrop_autosaved_paths';
+const LEGACY_SAVED_IDS_STORAGE_KEY = 'sitedrop_saved_ids_v1';
+const LEGACY_SAVED_PATHS_STORAGE_KEY = 'sitedrop_saved_paths_v1';
 const PC_READ_TIMESTAMPS_KEY = 'sitedrop_pc_read_timestamps_v1';
 const STAFF_PROFILE_SIG_PREFIX = 'sitedrop_staff_profile_sig_uid_v2_';
 
@@ -100,9 +103,25 @@ export function isOfficeHashRoute(hash: string): boolean {
   return normalized === '#office' || normalized.startsWith('#office/');
 }
 
-export function loadSavedOfficePcIdentity(): OfficePcName | null {
+function scopedPrefKey(base: string, uid?: string): string {
+  return uid && isValidUid(uid) ? `${base}__${uid}` : base;
+}
+
+/**
+ * Desktop Office PC preference: which physical Office PC this workstation represents.
+ * Strictly isolated from Mobile Staff profile & "Send To PC" target preferences.
+ */
+export function loadSavedOfficePcIdentity(uid?: string): OfficePcName | null {
   if (typeof window === 'undefined') return null;
   try {
+    if (uid && isValidUid(uid)) {
+      const scoped = sanitizeOfficePcName(localStorage.getItem(scopedPrefKey(OFFICE_PC_IDENTITY_KEY, uid)));
+      if (scoped) return scoped;
+      const boundUid = localStorage.getItem(OFFICE_PC_BOUND_UID_KEY);
+      if (boundUid && boundUid !== uid) {
+        return null;
+      }
+    }
     const saved = sanitizeOfficePcName(localStorage.getItem(OFFICE_PC_IDENTITY_KEY));
     return saved || null;
   } catch {
@@ -110,20 +129,79 @@ export function loadSavedOfficePcIdentity(): OfficePcName | null {
   }
 }
 
-export function saveOfficePcIdentity(pc: OfficePcName): OfficePcName {
+export function saveOfficePcIdentity(pc: OfficePcName, uid?: string): OfficePcName {
   const valid = sanitizeOfficePcName(pc);
   if (!valid) return '';
   try {
-    localStorage.setItem(OFFICE_PC_IDENTITY_KEY, valid);
+    if (uid && isValidUid(uid)) {
+      localStorage.setItem(scopedPrefKey(OFFICE_PC_IDENTITY_KEY, uid), valid);
+      if (!localStorage.getItem(OFFICE_PC_BOUND_UID_KEY)) {
+        localStorage.setItem(OFFICE_PC_BOUND_UID_KEY, uid);
+      }
+    } else {
+      localStorage.setItem(OFFICE_PC_IDENTITY_KEY, valid);
+    }
   } catch {
     // Ignore storage error
   }
   return valid;
 }
 
-export function clearOfficePcIdentity(): void {
+export function clearOfficePcIdentity(uid?: string): void {
   try {
+    if (uid && isValidUid(uid)) {
+      localStorage.removeItem(scopedPrefKey(OFFICE_PC_IDENTITY_KEY, uid));
+      if (localStorage.getItem(OFFICE_PC_BOUND_UID_KEY) === uid) {
+        localStorage.removeItem(OFFICE_PC_BOUND_UID_KEY);
+      }
+    }
     localStorage.removeItem(OFFICE_PC_IDENTITY_KEY);
+    localStorage.removeItem(OFFICE_PC_BOUND_UID_KEY);
+  } catch {
+    // Ignore storage error
+  }
+}
+
+/**
+ * Mobile Staff preference: which Office PC the mobile user sends files to.
+ * Strictly isolated from Desktop Office PC workstation identity (`sitedrop_my_pc`).
+ */
+export function loadMobileTargetPcPreference(uid?: string): OfficePcName | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    if (uid && isValidUid(uid)) {
+      const scoped = sanitizeOfficePcName(localStorage.getItem(scopedPrefKey(TARGET_PC_STORAGE_KEY, uid)));
+      if (scoped) return scoped;
+    }
+    const legacy = sanitizeOfficePcName(localStorage.getItem(TARGET_PC_STORAGE_KEY));
+    return legacy || null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveMobileTargetPcPreference(pc: OfficePcName, uid?: string): OfficePcName {
+  const valid = sanitizeOfficePcName(pc);
+  if (!valid) return '';
+  try {
+    if (uid && isValidUid(uid)) {
+      localStorage.setItem(scopedPrefKey(TARGET_PC_STORAGE_KEY, uid), valid);
+    } else {
+      localStorage.setItem(TARGET_PC_STORAGE_KEY, valid);
+    }
+  } catch {
+    // Ignore storage error
+  }
+  return valid;
+}
+
+export function clearMobileTargetPcPreference(uid?: string): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    if (uid && isValidUid(uid)) {
+      localStorage.removeItem(scopedPrefKey(TARGET_PC_STORAGE_KEY, uid));
+    }
+    localStorage.removeItem(TARGET_PC_STORAGE_KEY);
   } catch {
     // Ignore storage error
   }
@@ -489,36 +567,47 @@ export async function changeCurrentUserPassword(
 /**
  * Clears account-specific local caches and session metadata on logout or account switch
  * so a subsequent account on the same device never sees previous user data.
- * NEVER deletes cloud messages, cloud files, Firestore profiles, or Auto-Save files on disk.
+ * Mobile profile preferences and Desktop PC preferences are cleaned strictly per mode
+ * (or both when requested), and cloud messages, cloud files, Firestore profiles, and
+ * Windows Auto-Save disk files are NEVER deleted.
  */
 export function clearSensitiveAccountCaches(options?: {
   uid?: string;
   clearOfficeCaches?: boolean;
+  clearStaffCaches?: boolean;
 }): void {
   const uid = options?.uid || auth.currentUser?.uid || undefined;
+  const clearOffice = Boolean(options?.clearOfficeCaches);
+  const clearStaff = options?.clearStaffCaches ?? true;
 
-  clearCachedOfficeSession();
-  clearCachedStaffSession();
-  clearUserProfileCache(uid);
-  clearLocalSentStoreForUid(uid);
-  clearHiddenMessageIdsForUid(uid);
+  if (clearStaff) {
+    clearCachedStaffSession();
+    clearUserProfileCache(uid);
+    clearLocalSentStoreForUid(uid);
+    clearHiddenMessageIdsForUid(uid);
+    clearMobileTargetPcPreference(uid);
+  }
 
-  if (options?.clearOfficeCaches) {
-    clearOfficePcIdentity();
+  if (clearOffice) {
+    clearCachedOfficeSession();
+    clearOfficePcIdentity(uid);
     clearPcLocalHistoryStore();
   }
 
   if (typeof localStorage !== 'undefined') {
     try {
-      localStorage.removeItem(TARGET_PC_STORAGE_KEY);
-      localStorage.removeItem('sitedrop_first_joined_at');
-      localStorage.removeItem(FIRST_JOINED_AT_STORAGE_KEY);
-      if (uid && isValidUid(uid)) {
-        localStorage.removeItem(`${STAFF_PROFILE_SIG_PREFIX}${uid}`);
+      if (clearStaff) {
+        localStorage.removeItem('sitedrop_first_joined_at');
+        localStorage.removeItem(FIRST_JOINED_AT_STORAGE_KEY);
+        if (uid && isValidUid(uid)) {
+          localStorage.removeItem(`${STAFF_PROFILE_SIG_PREFIX}${uid}`);
+        }
       }
-      if (options?.clearOfficeCaches) {
+      if (clearOffice) {
         localStorage.removeItem(SAVED_IDS_STORAGE_KEY);
         localStorage.removeItem(SAVED_PATHS_STORAGE_KEY);
+        localStorage.removeItem(LEGACY_SAVED_IDS_STORAGE_KEY);
+        localStorage.removeItem(LEGACY_SAVED_PATHS_STORAGE_KEY);
         localStorage.removeItem(PC_READ_TIMESTAMPS_KEY);
       }
     } catch {
@@ -566,15 +655,12 @@ export async function signInStaffWithGoogle(): Promise<User> {
 
 export async function signOutOffice(): Promise<void> {
   const uid = auth.currentUser?.uid;
-  clearSensitiveAccountCaches({ uid, clearOfficeCaches: true });
+  clearSensitiveAccountCaches({ uid, clearOfficeCaches: true, clearStaffCaches: false });
   await signOut(auth);
-  if (typeof window !== 'undefined' && isOfficeHashRoute(window.location.hash)) {
-    window.location.hash = '';
-  }
 }
 
 export async function signOutStaff(): Promise<void> {
   const uid = auth.currentUser?.uid;
-  clearSensitiveAccountCaches({ uid, clearOfficeCaches: false });
+  clearSensitiveAccountCaches({ uid, clearOfficeCaches: false, clearStaffCaches: true });
   await signOut(auth);
 }

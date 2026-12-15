@@ -426,8 +426,8 @@ test('Source verification: persistence, no cached-profile auth bypass, no passwo
   assert.match(firebaseSrc, /authPersistenceReady/);
   assert.match(appSrc, /waitForFirebaseAuthReady/);
   assert.doesNotMatch(appSrc, /offlineOfficeActive|offlineStaffSession/);
-  assert.match(appSrc, /<StaffAuthenticatedApp[\s\S]*key=\{authUser\.uid\}/);
-  assert.match(appSrc, /<OfficeAuthenticatedApp[\s\S]*key=\{authUser\.uid\}/);
+  assert.match(appSrc, /<StaffAuthenticatedApp[\s\S]*key=\{`staff:\$\{authUser\.uid\}`\}/);
+  assert.match(appSrc, /<OfficeAuthenticatedApp[\s\S]*key=\{`office:\$\{authUser\.uid\}`\}/);
 
   // 2. Forgot Password on BOTH Mobile Staff and Office PC login screens
   assert.match(staffAuthSrc, /Forgot Password\?/);

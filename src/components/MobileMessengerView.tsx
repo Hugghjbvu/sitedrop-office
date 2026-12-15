@@ -163,13 +163,16 @@ import {
   VoiceLockHintBadge,
   VoiceLockedRecordingRow,
 } from './VoiceRecordingControls';
-import type { AuthUserLike } from '../lib/officeAuth';
+import {
+  loadMobileTargetPcPreference,
+  saveMobileTargetPcPreference,
+  type AuthUserLike,
+} from '../lib/officeAuth';
 import { MobileProfileSetupScreen } from './MobileProfileSetupScreen';
 import { ProfileModal } from './ProfileModal';
 import { PWAInstallButton } from './PWAInstallButton';
 import { UserAvatar } from './UserAvatar';
 
-const TARGET_PC_STORAGE_KEY = 'sitedrop_target_pc';
 const FIRST_JOINED_AT_STORAGE_KEY = 'sitedrop_first_joined_at';
 const OFFLINE_NO_LAN_ERROR =
   'Connect to Office Wi-Fi with the PC app open, or turn on internet.';
@@ -378,13 +381,8 @@ export function MobileMessengerView({
 
   const [targetPc, setTargetPc] = useState<TargetPc>(() => {
     const fallback = targetPcOptions[0] || DEFAULT_OFFICE_PC_NAMES[0];
-    try {
-      const saved = sanitizeTargetPc(localStorage.getItem(TARGET_PC_STORAGE_KEY));
-      if (saved) return saved;
-    } catch {
-      // Ignore storage error
-    }
-    return fallback;
+    const saved = sanitizeTargetPc(loadMobileTargetPcPreference(currentUserUid));
+    return saved || fallback;
   });
   const [pcMenuOpen, setPcMenuOpen] = useState(false);
   const { mounted: pcMenuMounted, closing: pcMenuClosing } = useAnimatedMount(pcMenuOpen, 155);
@@ -557,12 +555,8 @@ export function MobileMessengerView({
   }, [currentUserUid, needsSetup, profile]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(TARGET_PC_STORAGE_KEY, targetPc);
-    } catch {
-      // Ignore storage error
-    }
-  }, [targetPc]);
+    saveMobileTargetPcPreference(targetPc, currentUserUid);
+  }, [targetPc, currentUserUid]);
 
   // Close Target PC dropdown on outside tap
   useEffect(() => {
