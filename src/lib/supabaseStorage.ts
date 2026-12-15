@@ -4,12 +4,13 @@ import { NativeShareUnavailableError, TransferCanceledError } from './lanTransfe
 import { isValidUid } from './validation';
 import type { PrivateStorageResourceKind } from './privateStorageAuth';
 
-const DEFAULT_SUPABASE_URL = 'https://fdtkujozxpmggojrmgfn.supabase.co';
+const DEFAULT_SUPABASE_URL = 'https://xgnlaagceqliflzvhhge.supabase.co';
+const DEFAULT_PRIVATE_STORAGE_ENDPOINT =
+  'https://xgnlaagceqliflzvhhge.supabase.co/functions/v1/private-storage';
 const DEFAULT_SUPABASE_BUCKET = 'files';
 
-function readEnv(key: string): string {
-  const meta = import.meta as unknown as { env?: Record<string, string | undefined> };
-  return (meta?.env?.[key] ?? '').trim();
+function normalizeEnvValue(raw: unknown): string {
+  return typeof raw === 'string' ? raw.trim() : '';
 }
 
 export function getSupabaseConfig(): {
@@ -18,10 +19,27 @@ export function getSupabaseConfig(): {
   bucket: string;
   privateStorageEndpoint: string;
 } {
-  const url = (readEnv('VITE_SUPABASE_URL') || DEFAULT_SUPABASE_URL).replace(/\/+$/, '');
-  const publishableKey = readEnv('VITE_SUPABASE_ANON_KEY') || '';
-  const bucket = readEnv('VITE_SUPABASE_BUCKET') || DEFAULT_SUPABASE_BUCKET;
-  const privateStorageEndpoint = readEnv('VITE_PRIVATE_STORAGE_ENDPOINT').replace(/\/+$/, '');
+  const envUrl = normalizeEnvValue(
+    typeof import.meta.env !== 'undefined' ? import.meta.env.VITE_SUPABASE_URL : undefined
+  );
+  const envPublishableKey = normalizeEnvValue(
+    typeof import.meta.env !== 'undefined' ? import.meta.env.VITE_SUPABASE_ANON_KEY : undefined
+  );
+  const envBucket = normalizeEnvValue(
+    typeof import.meta.env !== 'undefined' ? import.meta.env.VITE_SUPABASE_BUCKET : undefined
+  );
+  const envPrivateEndpoint = normalizeEnvValue(
+    typeof import.meta.env !== 'undefined'
+      ? import.meta.env.VITE_PRIVATE_STORAGE_ENDPOINT
+      : undefined
+  );
+
+  const url = (envUrl || DEFAULT_SUPABASE_URL).replace(/\/+$/, '');
+  const publishableKey = envPublishableKey || '';
+  const bucket = envBucket || DEFAULT_SUPABASE_BUCKET;
+  const privateStorageEndpoint = (
+    envPrivateEndpoint || DEFAULT_PRIVATE_STORAGE_ENDPOINT
+  ).replace(/\/+$/, '');
   return { url, publishableKey, bucket, privateStorageEndpoint };
 }
 
