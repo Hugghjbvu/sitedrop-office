@@ -1,25 +1,33 @@
 // Reverse traffic on the existing ordered, encrypted staff WebRTC connection.
 // Only Firestore-confirmed return documents are displayed. A channel alone
 // cannot create chat history. File bytes stay in each endpoint's IndexedDB.
-const MAX = 250 * 1024 * 1024;
+// For more than 25 local parts the receipt ID carries the full part count.
+// The legacy chunkCount field stays zero because no cloud chunks exist.
+export function wifiIdPrefix(id: string, size: number) {
+  const count = Math.ceil(size / PART);
+  return count > 25 ? id + '_parts' + count : id;
+}
 const SINGLE = 50 * 1024 * 1024;
 const PART = 16 * 1024 * 1024;
 
 // Multipart Wi-Fi receipts store the part count and final part length.
 // Full parts are 16 MiB. No parts are written to Firestore or cloud storage.
 export function wifiReceipt(size: number) {
-  if (!Number.isSafeInteger(size) || size < 1 || size > MAX) throw Error('Invalid Wi-Fi size');
+  if (!Number.isSafeInteger(size) || size < 1) throw Error('Invalid Wi-Fi size');
   const chunkCount = size > SINGLE ? Math.ceil(size / PART) : 0;
-  return {chunkCount, fileSize: chunkCount ? size - (chunkCount - 1) * PART : size};
+  return {chunkCount: chunkCount > 25 ? 0 : chunkCount, fileSize: chunkCount ? size - (chunkCount - 1) * PART : size};
 }
 
 export function returnDimensions(id: string, data: Record<string, unknown>) {
   const fileSize = typeof data.fileSize === 'number' ? data.fileSize : 0;
-  const chunkCount = typeof data.chunkCount === 'number' ? data.chunkCount : 0;
-  if (!isDirectReturn(id) || data.storagePath || data.fileUrl || !chunkCount) return {fileSize, chunkCount};
+  let chunkCount = typeof data.chunkCount === 'number' ? data.chunkCount : 0;
+  if (!isDirectReturn(id) || data.storagePath || data.fileUrl) return {fileSize, chunkCount};
+  const parts = /_parts([0-9]+)_wifi_/.exec(id);
+  if (parts && !chunkCount) chunkCount = Number(parts[1]);
+  if (!chunkCount) return {fileSize, chunkCount};
   const total = (chunkCount - 1) * PART + fileSize;
   const valid = Number.isInteger(chunkCount) && Number.isInteger(fileSize) && fileSize > 0 &&
-    fileSize <= PART && total > SINGLE && total <= MAX;
+    fileSize <= PART && total > SINGLE && Number.isSafeInteger(total);
   return {fileSize: valid ? total : 0, chunkCount: 0};
 }
 
@@ -129,7 +137,7 @@ export function receiveDirectReturns(channel: RTCDataChannel, uid: string, allow
     if (frame?.type === 'return-start') {
       current = undefined;
       if (typeof frame.id !== 'string' || frame.id.length > 128 || !isDirectReturn(frame.id)) return;
-      if (!allowed() || !Number.isSafeInteger(frame.size) || frame.size < 1 || frame.size > MAX) {
+      if (!allowed() || !Number.isSafeInteger(frame.size) || frame.size < 1) {
         ack(frame.id, false);
         return;
       }
@@ -158,7 +166,7 @@ export async function tryDirectReturn(input: {
   const {uid, recipient, file, signal, active, progress} = input;
   const matches = Array.from(links).filter(l => l.recipient === recipient && l.owner === uid && l.channel.readyState === 'open');
   // More than one device for this account needs a shared cloud copy.
-  if (matches.length !== 1 || !file.size || file.size > MAX) return null;
+  if (matches.length !== 1 || !file.size || !Number.isSafeInteger(file.size)) return null;
   const [link] = matches;
   const {channel, pc} = link;
   // Serialize only the reverse file stream. Upload ACKs and pings can interleave.
@@ -166,7 +174,7 @@ export async function tryDirectReturn(input: {
     const live = () => !signal?.aborted && active() && links.has(link) && channel.readyState === 'open';
     if (!live() || !await localPair(pc)) return null;
 
-    const id = input.id + '_wifi_' + await fingerprint(file);
+    const id = wifiIdPrefix(input.id, file.size) + '_wifi_' + await fingerprint(file);
     if (!live() || id.length > 128) return null;
     let finish: (ok:boolean) => void;
     const result = new Promise<boolean>(resolve => { finish = resolve; });
@@ -180,7 +188,11 @@ export async function tryDirectReturn(input: {
         if (msg.type === 'return-ack' && msg.id === id) stop(msg.ok === true);
       } catch { /* unrelated control */ }
     };
-    const timer = setTimeout(fail, 45000 + Math.ceil(file.size / 1048576) * 1000);
+    let timer = setTimeout(fail, 120000);
+    const touch = () => {
+      clearTimeout(timer);
+      timer = setTimeout(fail, 120000);
+    };
     channel.addEventListener('message', ack);
     channel.addEventListener('close', fail);
     signal?.addEventListener('abort', fail);
@@ -190,6 +202,7 @@ export async function tryDirectReturn(input: {
       if (!live() || settled) return null;
       channel.send(JSON.stringify({type:'return-start',id,size:file.size}));
       for (let start = 0; start < file.size; start += PART) {
+        touch();
         const bytes = await file.slice(start, start + PART).arrayBuffer();
         for (let pos = 0; pos < bytes.byteLength; pos += 16384) {
           while (live() && !settled && channel.bufferedAmount > 1024 * 1024) {
@@ -200,6 +213,8 @@ export async function tryDirectReturn(input: {
           if (pos % 262144 === 0) progress?.(2 + Math.floor((start + pos) / file.size * 90));
         }
       }
+      clearTimeout(timer);
+      timer = setTimeout(fail, Math.min(2147483647, 120000 + Math.ceil(file.size / 1048576) * 250));
       channel.send(JSON.stringify({type:'return-end',id}));
       delivered = await result && active() && !signal?.aborted;
       return delivered ? id : null;
