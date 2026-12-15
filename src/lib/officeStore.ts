@@ -1912,9 +1912,12 @@ async function sendOfficeReturnCore(
   onProgress?.(2);
 
   // Server-side copies and pre-assigned forwarding IDs retain their original path.
+  let wifiIssue = 'Transfer interrupted. Keep both apps open and retry.';
   const directId = kind === 'file' && !input.preCopiedStorage && !input.returnId
     ? await tryDirectReturn({
         uid: senderUid, recipient: cleanRecipientUid, id: requestedId, file: input.file,
+        waitMs: input.file.size > BLUEPRINT_LIMITS.CLOUD_FILE_SIZE_MAX_BYTES ? 20000 : 0,
+        onIssue: reason => { wifiIssue = reason; },
         signal: input.signal, progress: onProgress, active: () => auth.currentUser?.uid === senderUid,
       })
     : null;
@@ -1923,7 +1926,7 @@ async function sendOfficeReturnCore(
     throw new TransferCanceledError();
   }
   if (!directId && kind === 'file' && input.file.size > BLUEPRINT_LIMITS.CLOUD_FILE_SIZE_MAX_BYTES) {
-    throw new Error('Direct Wi-Fi unavailable. Open SiteDrop on one phone, select this PC on the same Wi-Fi and retry. Cloud limit is 50 MB.');
+    throw new Error('Direct Wi-Fi: ' + wifiIssue);
   }
   const returnId = directId || requestedId;
   const returnPath = `offices/${SHARED_OFFICE_ID}/officeReturns/${returnId}`;

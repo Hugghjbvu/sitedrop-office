@@ -244,8 +244,7 @@ export function subscribeOnlineOfficePeers(
 
   const presenceQuery = query(
     collection(db, 'offices', SHARED_OFFICE_ID, 'presence'),
-    where('officeId', '==', SHARED_OFFICE_ID),
-    limit(20)
+    where('officeId', '==', SHARED_OFFICE_ID)
   );
 
   let isFirstSnapshot = true;
@@ -317,8 +316,7 @@ export async function findOnlineTargetPeers(targetPc: TargetPc): Promise<OnlineO
   try {
     const q = query(
       collection(db, 'offices', SHARED_OFFICE_ID, 'presence'),
-      where('officeId', '==', SHARED_OFFICE_ID),
-      limit(20)
+      where('officeId', '==', SHARED_OFFICE_ID)
     );
     const snap = await getDocs(q);
     const now = Date.now();
@@ -1461,6 +1459,13 @@ export class DirectWifiPreconnector {
     // Start background pre-connection for newly detected matching PCs
     if (presenceLoaded && typeof RTCPeerConnection !== 'undefined') {
       for (const peer of capped) {
+        // The initial handshake may fail before the phone is ready.
+        // Retry on the next presence update, even if it never opened.
+        const previous = this.links.get(peer.sessionId);
+        if (previous?.state === 'failed' && this.receiveOfficeReturns) {
+          previous.close();
+          this.links.delete(peer.sessionId);
+        }
         if (!this.links.has(peer.sessionId)) {
           this.startPeerConnection(peer);
         }
@@ -1787,6 +1792,7 @@ export class DirectWifiPreconnector {
             return;
           }
           try {
+            if (this.receiveOfficeReturns && auth.currentUser?.uid === myUid) channel.send('return-ready-v1');
             channel.send(JSON.stringify({ type: 'ping' }));
           } catch {
             handleDropAfterOpen();

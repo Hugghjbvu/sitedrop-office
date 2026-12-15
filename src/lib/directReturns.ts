@@ -98,14 +98,25 @@ export function listenForReturnPeer(channel: RTCDataChannel, pc: RTCPeerConnecti
 }
 
 async function localPair(pc: RTCPeerConnection) {
+  // Chromium can report the phone as peer-reflexive when mDNS hides
+  // its host address. Accept only local addresses for those candidates.
+  const local = (kind?: string, address = '') => kind === 'host' ||
+    (kind === 'prflx' && /^(?:10[.]|192[.]168[.]|172[.](?:1[6-9]|2[0-9]|3[01])[.]|f[cd][a-f0-9]{2}:|fe80:)/i.test(address));
+  const ice = pc.sctp?.transport?.iceTransport;
+  const direct = ice?.getSelectedCandidatePair?.();
+  if (direct?.local && direct.remote && local(direct.local.type, direct.local.address || '') &&
+      local(direct.remote.type, direct.remote.address || '')) return true;
   const stats = await pc.getStats();
   const reports: Array<RTCStats & {selectedCandidatePairId?:string; nominated?:boolean; state?:string; localCandidateId?:string; remoteCandidateId?:string}> = [];
   stats.forEach(report => reports.push(report));
   const selected = reports.find(s => s.type === 'transport' && s.selectedCandidatePairId);
   const pair = selected ? stats.get(selected.selectedCandidatePairId)
     : reports.find(s => s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded');
-  return !!pair?.localCandidateId && !!pair.remoteCandidateId && stats.get(pair.localCandidateId)?.candidateType === 'host'
-    && stats.get(pair.remoteCandidateId)?.candidateType === 'host';
+  if (!pair?.localCandidateId || !pair.remoteCandidateId) return false;
+  const here = stats.get(pair.localCandidateId);
+  const there = stats.get(pair.remoteCandidateId);
+  return local(here?.candidateType, here?.address ?? here?.ip) &&
+    local(there?.candidateType, there?.address ?? there?.ip);
 }
 
 export function receiveDirectReturns(channel: RTCDataChannel, uid: string, allowed: () => boolean, save: Cache = cache) {
@@ -161,10 +172,21 @@ export function receiveDirectReturns(channel: RTCDataChannel, uid: string, allow
 
 export async function tryDirectReturn(input: {
   uid: string; recipient: string; id: string; file: Blob; signal?: AbortSignal;
+  waitMs?: number; onIssue?: (reason:string) => void;
   active: () => boolean; progress?: (n:number) => void;
 }, save: Cache = cache): Promise<string | null> {
   const {uid, recipient, file, signal, active, progress} = input;
-  const matches = Array.from(links).filter(l => l.recipient === recipient && l.owner === uid && l.channel.readyState === 'open');
+  const findPeers = () => Array.from(links).filter(l => l.recipient === recipient && l.owner === uid && l.channel.readyState === 'open');
+  let matches = findPeers();
+  // Small files can fall back to cloud immediately. Give LAN-only sends
+  // time for a fresh presence heartbeat and the phone's handshake.
+  const deadline = Date.now() + (input.waitMs ?? 0);
+  while (!matches.length && Date.now() < deadline && active() && !signal?.aborted) {
+    await new Promise(resolve => setTimeout(resolve, 200));
+    matches = findPeers();
+  }
+  if (!matches.length) input.onIssue?.('Phone link not ready. Keep SiteDrop open on the same Wi-Fi and select this office PC, then retry.');
+  if (matches.length > 1) input.onIssue?.('Multiple phones connected. Keep SiteDrop open on just the receiving phone and retry.');
   // More than one device for this account needs a shared cloud copy.
   if (matches.length !== 1 || !file.size || !Number.isSafeInteger(file.size)) return null;
   const [link] = matches;
@@ -172,7 +194,11 @@ export async function tryDirectReturn(input: {
   // Serialize only the reverse file stream. Upload ACKs and pings can interleave.
   const send = async () => {
     const live = () => !signal?.aborted && active() && links.has(link) && channel.readyState === 'open';
-    if (!live() || !await localPair(pc)) return null;
+    if (!live()) return null;
+    if (!await localPair(pc)) {
+      input.onIssue?.('No direct local route. Connect both devices to the same Wi-Fi without guest isolation or VPN.');
+      return null;
+    }
 
     const id = wifiIdPrefix(input.id, file.size) + '_wifi_' + await fingerprint(file);
     if (!live() || id.length > 128) return null;
@@ -185,7 +211,10 @@ export async function tryDirectReturn(input: {
       if (typeof event.data !== 'string') return;
       try {
         const msg = JSON.parse(event.data);
-        if (msg.type === 'return-ack' && msg.id === id) stop(msg.ok === true);
+        if (!settled && msg.type === 'return-ack' && msg.id === id) {
+          if (!msg.ok) input.onIssue?.('Phone could not save the transfer. Check free space and reopen SiteDrop on the phone.');
+          stop(msg.ok === true);
+        }
       } catch { /* unrelated control */ }
     };
     let timer = setTimeout(fail, 120000);
@@ -226,7 +255,11 @@ export async function tryDirectReturn(input: {
       if (!delivered) await save(uid, id, null).catch(() => {});
     }
   };
-  const task = link.tail.then(send).catch(() => null);
+  const task = link.tail.then(send).catch((err) => {
+    input.onIssue?.(err?.name === 'QuotaExceededError' ? 'PC storage is full. Free space and retry.' :
+      'PC could not read or send the file. Reattach it and retry.');
+    return null;
+  });
   link.tail = task.then(() => {});
   return task;
 }
