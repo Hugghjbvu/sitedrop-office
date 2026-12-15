@@ -1,4 +1,4 @@
-import { tryDirectReturn, isDirectReturn, localReturn, removeDirectReturn } from './directReturns';
+import { wifiReceipt, returnDimensions, tryDirectReturn, isDirectReturn, localReturn, removeDirectReturn } from './directReturns';
 import {
   collection,
   deleteDoc,
@@ -1432,8 +1432,7 @@ export async function permanentlyDeleteStaffMessages(params: {
           fileName: String(data.fileName || 'File'),
           fileExt: String(data.fileExt || 'bin'),
           mimeType: String(data.mimeType || 'application/octet-stream'),
-          fileSize: typeof data.fileSize === 'number' ? data.fileSize : 0,
-          chunkCount: typeof data.chunkCount === 'number' ? data.chunkCount : 0,
+          ...returnDimensions(docSnap.id, data),
           fileUrl: isValidStorageFileUrl(data.fileUrl) ? data.fileUrl : undefined,
           storagePath: sanitizeStoragePath(data.storagePath),
           storageAccess: data.storageAccess === 'private' ? 'private' : undefined,
@@ -1848,14 +1847,10 @@ async function sendOfficeReturnCore(
   if (kind === 'file' && !input.preCopiedStorage) {
     const validationError = validateSelectedFile(input.file, {
       allowAnyDesktopFile: true,
-      maxBytes: BLUEPRINT_LIMITS.CLOUD_FILE_SIZE_MAX_BYTES,
+      maxBytes: BLUEPRINT_LIMITS.WIFI_FILE_SIZE_MAX_BYTES,
     });
     if (validationError) {
       throw new Error(validationError);
-    }
-    const cloudSizeError = validateCloudFileSize(input.file);
-    if (cloudSizeError) {
-      throw new Error('Files sent to mobile via Cloud can be up to 50 MB.');
     }
   } else if (
     kind === 'file' &&
@@ -1927,6 +1922,9 @@ async function sendOfficeReturnCore(
     if (directId) void removeDirectReturn(senderUid, directId).catch(() => {});
     throw new TransferCanceledError();
   }
+  if (!directId && kind === 'file' && input.file.size > BLUEPRINT_LIMITS.CLOUD_FILE_SIZE_MAX_BYTES) {
+    throw new Error('Direct Wi-Fi unavailable. Open SiteDrop on one phone, select this PC on the same Wi-Fi and retry. Cloud limit is 50 MB.');
+  }
   const returnId = directId || requestedId;
   const returnPath = `offices/${SHARED_OFFICE_ID}/officeReturns/${returnId}`;
   const returnRef = doc(db, 'offices', SHARED_OFFICE_ID, 'officeReturns', returnId);
@@ -1970,11 +1968,10 @@ async function sendOfficeReturnCore(
     fileName: cleanFileName,
     fileExt: cleanFileExt,
     mimeType: cleanMimeType,
-    fileSize:
-      kind === 'voice'
-        ? Math.max(1, Math.round((voiceData.length * 3) / 4))
-        : Math.max(1, effectiveFileSize),
-    chunkCount: 0,
+    ...(directId ? wifiReceipt(input.file.size) : {
+      fileSize: kind === 'voice' ? Math.max(1, Math.round((voiceData.length * 3) / 4)) : Math.max(1, effectiveFileSize),
+      chunkCount: 0,
+    }),
     note: cleanNote,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -2029,8 +2026,7 @@ function mapOfficeReturnDoc(docSnap: { id: string; data: () => Record<string, un
     fileName: String(data.fileName || 'File'),
     fileExt: String(data.fileExt || 'bin'),
     mimeType: String(data.mimeType || 'application/octet-stream'),
-    fileSize: typeof data.fileSize === 'number' ? data.fileSize : 0,
-    chunkCount: typeof data.chunkCount === 'number' ? data.chunkCount : 0,
+    ...returnDimensions(docSnap.id, data),
     fileUrl: isValidStorageFileUrl(data.fileUrl) ? data.fileUrl : undefined,
     storagePath: sanitizeStoragePath(data.storagePath),
     storageAccess: data.storageAccess === 'private' ? 'private' : undefined,
