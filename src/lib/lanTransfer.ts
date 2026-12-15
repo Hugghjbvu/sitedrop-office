@@ -1,5 +1,5 @@
 import type { OfficePc, TargetPc, TaskTag } from '../types';
-import { inferMimeTypeFromFile } from './validation';
+import { inferMimeTypeFromFile, visibleTask } from './validation';
 
 export const DEFAULT_LAN_PORT = 4545;
 export const MAX_LAN_IPS = 12;
@@ -775,7 +775,7 @@ function buildLanUploadHeadersJson(
   const encodedFileName = encodeURIComponent(realFileName);
   const encodedSenderName = encodeURIComponent(meta.senderName);
   const encodedSenderRole = encodeURIComponent(meta.senderRole);
-  const encodedAction = encodeURIComponent(meta.taskTag);
+  const encodedAction = encodeURIComponent(visibleTask(meta.transferId, meta.taskTag) || 'File');
   const encodedTargetPc = encodeURIComponent(meta.targetPc);
   const encodedMessageId = encodeURIComponent(meta.transferId);
   const encodedNote = encodeURIComponent(meta.note);
@@ -828,7 +828,7 @@ function buildLanUploadQueryString(
     `mimeType=${encodeURIComponent(realMimeType)}`,
     `senderName=${encodeURIComponent(meta.senderName)}`,
     `senderRole=${encodeURIComponent(meta.senderRole)}`,
-    `action=${encodeURIComponent(meta.taskTag)}`,
+    `action=${encodeURIComponent(visibleTask(meta.transferId, meta.taskTag) || 'File')}`,
     `urgent=${meta.urgent ? 'true' : 'false'}`,
     `pcName=${encodeURIComponent(meta.targetPc)}`,
     `targetPc=${encodeURIComponent(meta.targetPc)}`,
