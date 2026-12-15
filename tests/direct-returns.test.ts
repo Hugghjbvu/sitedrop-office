@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { wifiReceipt, returnDimensions, listenForReturnPeer, receiveDirectReturns, tryDirectReturn, isDirectReturn } from '../src/lib/directReturns.ts';
+import { wifiIdPrefix, wifiReceipt, returnDimensions, listenForReturnPeer, receiveDirectReturns, tryDirectReturn, isDirectReturn } from '../src/lib/directReturns.ts';
 
 class Endpoint extends EventTarget {
   bufferedAmount = 0;
@@ -68,7 +68,13 @@ test('PC returns use a verified LAN channel, with ordered concurrent saves and c
   for (const n of [52428800,52428801,262144000]) {
     assert.equal(returnDimensions(id,wifiReceipt(n)).fileSize,n);
   }
-  assert.throws(() => wifiReceipt(262144001));
+  for (const n of [262144001, 400*1048576, 400*1048576+1, 5*1024**3+7]) {
+    const key = wifiIdPrefix('large', n) + '_wifi_' + '0'.repeat(64);
+    const receipt = wifiReceipt(n);
+    assert.ok(receipt.chunkCount <= 25);
+    assert.equal(returnDimensions(key,receipt).fileSize,n);
+  }
+  assert.throws(() => wifiReceipt(Number.NaN));
   stats.set('there',{candidateType:'relay'});
   assert.equal(await tryDirectReturn({...input,file},save),null);
   assert.equal(await tryDirectReturn(small,save),null);
