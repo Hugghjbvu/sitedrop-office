@@ -1847,7 +1847,7 @@ async function sendOfficeReturnCore(
   if (kind === 'file' && !input.preCopiedStorage) {
     const validationError = validateSelectedFile(input.file, {
       allowAnyDesktopFile: true,
-      maxBytes: BLUEPRINT_LIMITS.WIFI_FILE_SIZE_MAX_BYTES,
+      allowLargeLan: true,
     });
     if (validationError) {
       throw new Error(validationError);

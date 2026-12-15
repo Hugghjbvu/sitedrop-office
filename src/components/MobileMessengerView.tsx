@@ -2639,6 +2639,7 @@ export function MobileMessengerView({
           onToggleSelect={handleToggleSelectEntry}
           onOpenMessageMenu={handleOpenMessageMenu}
           onDeleteEntry={handleDeleteEntry}
+          profilePhoto={profile.avatar}
           savedFiles={savedFiles}
           onDownloadReturn={handleDownloadReturn}
           onPreviewReturn={handlePreviewReturn}

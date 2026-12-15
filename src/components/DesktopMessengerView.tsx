@@ -1436,7 +1436,7 @@ export function DesktopMessengerView({
       const currentItems = staffDraftsRef.current[targetKey]?.items ?? [];
       const result = await enqueueDesktopFiles(currentItems, incomingFiles, {
         allowAnyDesktopFile: true,
-        maxBytes: BLUEPRINT_LIMITS.WIFI_FILE_SIZE_MAX_BYTES,
+        allowLargeLan: true,
         preRejected,
       });
 
@@ -2517,7 +2517,7 @@ export function DesktopMessengerView({
       ) : (
       <ChatFileDropZone
         destinationLabel={privateDestination.destinationLabel}
-        transportHint="Direct Wi-Fi up to 250 MB · Cloud up to 50 MB"
+        transportHint="Direct Wi-Fi · no app size limit · Cloud up to 50 MB"
         sharedWarning={null}
         disabled={
           !privateDestination.canSend ||
