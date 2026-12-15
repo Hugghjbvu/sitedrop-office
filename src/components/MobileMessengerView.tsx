@@ -418,7 +418,7 @@ export function MobileMessengerView({
     }
   }, [targetPc, mergedOfficePcs, targetPcOptions]);
 
-  const [taskTag, setTaskTag] = useState<TaskTag>('Print');
+  const [taskTag, setTaskTag] = useState<TaskTag | undefined>(undefined);
   const [urgent, setUrgent] = useState(false);
   const [note, setNote] = useState('');
   const [selectedItems, setSelectedItems] = useState<SelectedFileItem[]>([]);
@@ -1104,9 +1104,11 @@ export function MobileMessengerView({
       : 'Urgent';
   };
 
+  const taskPrompt = 'Select Print, Email or Save first.';
   const handleAutoSendVoiceNote = useCallback(
     async (recordedVoice: VoiceNoteAttachment) => {
       if (submitting) return;
+      if (!taskTag) return setErrorMsg(taskPrompt);
       const finalNote = buildFinalNote('', urgent);
       const sentTag = taskTag;
       const sentTarget = targetPc;
@@ -1163,6 +1165,7 @@ export function MobileMessengerView({
         );
         setLocalSentItems(nextLocal);
         setUrgent(false);
+        setTaskTag(undefined);
         runReceiptOutboxFlush({ forceAll: false });
       } catch (err) {
         setErrorMsg(mapMobileSendError(err));
@@ -1228,6 +1231,7 @@ export function MobileMessengerView({
   ) => {
     e?.preventDefault();
     if (submitting || recording || !hasSendablePayload) return;
+    if (!taskTag) return setErrorMsg(taskPrompt);
 
     const rawNote = note.trim();
     const sentUrgent = urgent;
@@ -1288,6 +1292,7 @@ export function MobileMessengerView({
         runReceiptOutboxFlush({ forceAll: false });
         setNote('');
         setUrgent(false);
+        setTaskTag(undefined);
       } catch (err) {
         setErrorMsg(mapMobileSendError(err));
       } finally {
@@ -1696,6 +1701,7 @@ export function MobileMessengerView({
       // Build clear, honest user notice including failed filename(s) and actual reason
       const notices: string[] = [];
       const confirmedCount = result.confirmedItems.length;
+      if (confirmedCount > 0 && retryTrayItems.length === 0) setTaskTag(undefined);
 
       if (result.uncertainItems.length > 0) {
         const firstName = result.uncertainItems[0].file.name;
@@ -1831,9 +1837,10 @@ export function MobileMessengerView({
     (entry: TimelineEntry) => {
       const fwd = timelineEntryToForwardable(entry);
       if (!fwd) return;
+      if (!taskTag) return setErrorMsg(taskPrompt);
       setForwardModalMessages([fwd]);
     },
-    [timelineEntryToForwardable]
+    [timelineEntryToForwardable, taskTag]
   );
 
   const handleForwardSelected = useCallback(() => {
@@ -1845,8 +1852,9 @@ export function MobileMessengerView({
       if (fwd) ordered.push(fwd);
     }
     if (ordered.length === 0) return;
+    if (!taskTag) return setErrorMsg(taskPrompt);
     setForwardModalMessages(ordered);
-  }, [selectedForwardIds, timeline, timelineEntryToForwardable]);
+  }, [selectedForwardIds, timeline, timelineEntryToForwardable, taskTag]);
 
   const forwardRecipients = useMemo(() => {
     const fastLanPcNames = new Set(
@@ -2817,8 +2825,12 @@ export function MobileMessengerView({
                 <button
                   key={tag}
                   type="button"
-                  disabled={submitting}
-                  onClick={() => setTaskTag(tag)}
+                  disabled={submitting || recording}
+                  aria-pressed={active}
+                  onClick={() => {
+                    setTaskTag(active ? undefined : tag);
+                    if (errorMsg === taskPrompt) setErrorMsg(null);
+                  }}
                   className={`px-2.5 h-7 rounded-[10px] text-xs font-semibold inline-flex items-center gap-1 transition-colors duration-150 whitespace-nowrap cursor-pointer ${
                     active
                       ? 'bg-white text-[#0F172A] shadow-2xs'
@@ -2929,6 +2941,10 @@ export function MobileMessengerView({
                     type="button"
                     disabled={submitting || !voiceSupported}
                     {...micButtonHandlers}
+                    onPointerDown={(event) => {
+                      if (!taskTag) return setErrorMsg(taskPrompt);
+                      micButtonHandlers.onPointerDown(event);
+                    }}
                     aria-label="Hold to record voice note"
                     title="Hold to record, slide up to lock, slide left to cancel"
                     className={`w-[46px] h-[46px] rounded-full flex items-center justify-center shrink-0 touch-none select-none transition-transform duration-150 cursor-pointer disabled:opacity-40 ${
@@ -3006,6 +3022,7 @@ export function MobileMessengerView({
         onClose={() => setForwardModalMessages(null)}
         onCompleted={({ recipientNames }) => {
           handleCancelSelection();
+          setTaskTag(undefined);
           const label =
             recipientNames.length === 1
               ? `Forwarded to ${recipientNames[0]}`
