@@ -20,6 +20,7 @@ import {
   getFileCategory,
   isTextOnlyTransfer,
   isVoiceOnlyTransfer,
+  visibleTask,
 } from '../lib/validation';
 import type {
   OfficeReturn,
@@ -358,6 +359,7 @@ export const MobileChatTimeline = memo(function MobileChatTimeline({
           );
         }
 
+        const hasTask = !entry.isSending && Boolean(visibleTask(entry.id, entry.taskTag));
         const isUrgentMsg = entry.note.toLowerCase().includes('urgent');
         const isDone = entry.status === 'done';
 
@@ -479,18 +481,20 @@ export const MobileChatTimeline = memo(function MobileChatTimeline({
 
                 <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 pt-0.5 text-[10px] text-slate-300">
                   <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 min-w-0 max-w-full">
-                    <span className="inline-flex items-center gap-1 font-medium text-amber-300">
-                      <TaskMiniIcon tag={entry.taskTag} />
-                      <span>{entry.taskTag}</span>
-                    </span>
+                    {hasTask && (
+                      <span className="inline-flex items-center gap-1 font-medium text-amber-300">
+                        <TaskMiniIcon tag={entry.taskTag} />
+                        <span>{entry.taskTag}</span>
+                      </span>
+                    )}
                     {isUrgentMsg && (
                       <>
-                        <span aria-hidden="true">·</span>
+                        {hasTask && <span aria-hidden="true">·</span>}
                         <span className="font-bold text-red-400">Urgent</span>
                       </>
                     )}
                     <span className="inline-flex min-w-0 max-w-full items-center gap-1 text-slate-400 [&>svg]:shrink-0">
-                      <span aria-hidden="true">·</span>
+                      {(hasTask || isUrgentMsg) && <span aria-hidden="true">·</span>}
                       {entry.transferMode === 'wifi' ? (
                         <Wifi className="w-2.5 h-2.5 text-emerald-400" />
                       ) : (
