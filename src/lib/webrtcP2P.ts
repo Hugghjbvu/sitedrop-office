@@ -1,3 +1,4 @@
+import { listenForReturnPeer, receiveDirectReturns } from './directReturns';
 import {
   collection,
   deleteDoc,
@@ -504,8 +505,10 @@ export function startWebRtcReceiver(options: {
     const pendingRemoteCandidates: RTCIceCandidateInit[] = [];
     const seenCandidateIds = new Set<string>();
 
+    let detachReturnPeer = () => {};
     const cleanup = () => {
       if (cleanedUp) return;
+      detachReturnPeer();
       cleanedUp = true;
       if (watchdogTimer !== null) {
         window.clearTimeout(watchdogTimer);
@@ -547,6 +550,9 @@ export function startWebRtcReceiver(options: {
     pc.ondatachannel = (event) => {
       const channel = event.channel;
       channel.binaryType = 'arraybuffer';
+      if (channel.label === 'sitedrop') {
+        detachReturnPeer = listenForReturnPeer(channel, pc, authenticatedSignalSenderUid, auth.currentUser?.uid || '');
+      }
 
       let meta: WireMetaMessage | null = null;
       const binaryChunks: BlobPart[] = [];
@@ -859,7 +865,7 @@ export function startWebRtcReceiver(options: {
 
   const signalsQuery = query(
     collection(db, 'offices', SHARED_OFFICE_ID, 'signals'),
-    where('officeId', '==', SHARED_OFFICE_ID),
+    where('targetSessionId', '==', sessionId),
     limit(25)
   );
 
@@ -1179,7 +1185,10 @@ export class DirectWifiPreconnector {
   private openWaiters = new Set<() => void>();
   private onStatusChange: (status: WifiLinkStatus) => void;
 
-  constructor(onStatusChange: (status: WifiLinkStatus) => void) {
+  private readonly receiveOfficeReturns: boolean;
+
+  constructor(onStatusChange: (status: WifiLinkStatus) => void, options?: { receiveOfficeReturns: boolean }) {
+    this.receiveOfficeReturns = options?.receiveOfficeReturns === true;
     this.onStatusChange = onStatusChange;
     this.networkBlocked = isDirectWifiBlockedByNetwork();
     this.status = getInitialDisplayWifiStatus();
@@ -1752,6 +1761,12 @@ export class DirectWifiPreconnector {
             this.emitStatus();
           }
           return false;
+        }
+
+        if (this.receiveOfficeReturns) {
+          receiveDirectReturns(channel, myUid, () =>
+            auth.currentUser?.uid === myUid && !isDirectWifiBlockedByNetwork() && !closed
+          );
         }
 
         // Pre-connection succeeded! Keep channel open and tear down ephemeral signaling docs.
