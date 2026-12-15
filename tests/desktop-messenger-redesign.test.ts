@@ -4,11 +4,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   buildPrivateStaffThreads,
+  buildStaffDirectory,
+  createDraftPrivateThread,
   resolvePrivateSendDestination,
 } from '../src/lib/privateChatModel';
 import type { FileTransfer, StaffProfile } from '../src/types';
 
-test('Sidebar model removes "Private chat ready" placeholder and isolates legacy chats without merging by name', () => {
+test('Sidebar model separates registered directory from active chats, removes "Private chat ready", and isolates legacy chats without merging by name', () => {
   const profiles: StaffProfile[] = [
     {
       id: 'uid_subhan_1',
@@ -50,16 +52,20 @@ test('Sidebar model removes "Private chat ready" placeholder and isolates legacy
     staffAvatarsByUid: {},
   });
 
-  // Must produce 2 separate UID private threads + 1 separate legacy archived thread (never merged by name)
+  // Registered accounts with 0 messages must NOT create empty visible chats; legacy transfer stays isolated
   const privateThreads = threads.filter((t) => !t.isLegacy);
   const legacyThreads = threads.filter((t) => t.isLegacy);
 
-  assert.equal(privateThreads.length, 2);
+  assert.equal(privateThreads.length, 0);
   assert.equal(legacyThreads.length, 1);
 
-  for (const t of privateThreads) {
-    assert.equal(t.lastPreview, '', 'Empty private chat must not display "Private chat ready"');
-    assert.ok(t.disambiguationTag, 'Same-name UIDs must keep disambiguation tag');
+  // Directory still lists both registered users with disambiguation tags for New Chat
+  const directory = buildStaffDirectory({ staffProfiles: profiles, staffAvatarsByUid: {} });
+  assert.equal(directory.length, 2);
+  for (const entry of directory) {
+    assert.ok(entry.disambiguationTag, 'Same-name UIDs must keep disambiguation tag');
+    const draft = createDraftPrivateThread(entry);
+    assert.equal(draft.lastPreview, '', 'Draft private chat must not display "Private chat ready"');
   }
 
   // Legacy thread stays strictly read-only and blocked from private sending
@@ -67,10 +73,11 @@ test('Sidebar model removes "Private chat ready" placeholder and isolates legacy
   assert.equal(legacyDest.canSend, false);
   assert.equal(legacyDest.recipientUid, null);
 
-  // Private UID thread targets exact UID
-  const privateDest = resolvePrivateSendDestination(privateThreads[0], privateThreads[0].key);
+  // Private UID draft thread targets exact UID
+  const draftThread = createDraftPrivateThread(directory[0]);
+  const privateDest = resolvePrivateSendDestination(draftThread, draftThread.key);
   assert.equal(privateDest.canSend, true);
-  assert.equal(privateDest.recipientUid, privateThreads[0].recipientUid);
+  assert.equal(privateDest.recipientUid, directory[0].uid);
   assert.match(privateDest.destinationLabel, /^Send privately to Subhan Ali/);
 });
 

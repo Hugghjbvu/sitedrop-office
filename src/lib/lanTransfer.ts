@@ -14,7 +14,6 @@ export interface DiscoveredLanPc {
 export interface LanUploadMeta {
   senderUid?: string;
   recipientUid?: string;
-  authToken?: string;
   senderName: string;
   senderRole: string;
   fileName: string;
@@ -802,17 +801,18 @@ function buildLanUploadHeadersJson(
     'X-Note': encodedNote,
   };
   if (meta.senderUid) {
+    // Non-authoritative routing hint only; Desktop receiver verifies identity via Desktop EXE v1.4.32
+    // or TLS-protected Firestore sentReceipts/{transferId}. Never transmit Firebase bearer tokens over plain HTTP.
     headers['X-Sender-Uid'] = encodeURIComponent(meta.senderUid);
   }
   if (meta.recipientUid) {
     headers['X-Recipient-Uid'] = encodeURIComponent(meta.recipientUid);
   }
-  if (meta.authToken) {
-    headers['X-Auth-Token'] = meta.authToken;
-  }
   if (meta.forwarded) {
     headers['X-Forwarded'] = 'true';
   }
+  delete headers['Authorization'];
+  delete headers['X-Auth-Token'];
   return JSON.stringify(headers);
 }
 

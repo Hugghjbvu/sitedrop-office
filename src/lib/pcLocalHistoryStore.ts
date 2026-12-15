@@ -10,6 +10,8 @@ import {
   type TransferMode,
   type TransferStatus,
 } from '../types';
+import { preserveVerifiedSenderUid } from './lanIdentityVerification';
+import { sanitizeUid } from './validation';
 
 const PC_TRANSFERS_HISTORY_KEY = 'sitedrop_pc_transfers_history_v1';
 const PC_DIRECT_MESSAGES_HISTORY_KEY = 'sitedrop_pc_direct_history_v1';
@@ -19,6 +21,7 @@ const FLUSH_DEBOUNCE_MS = 150;
 interface StoredPcTransfer {
   id: string;
   officeId: string;
+  senderUid?: string;
   senderRole: SenderRole;
   senderName: string;
   senderAvatar?: string;
@@ -42,6 +45,7 @@ interface StoredPcTransfer {
   voiceNoteMimeType?: string;
   voiceNoteDurationSec?: number;
   pcReply?: string;
+  forwarded?: boolean;
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -49,6 +53,7 @@ interface StoredPcTransfer {
 interface StoredPcDirectMessage {
   id: string;
   officeId: string;
+  senderUid?: string;
   pairKey: string;
   fromPc: OfficePcName;
   toPc: OfficePcName;
@@ -64,6 +69,7 @@ interface StoredPcDirectMessage {
   voiceNoteData?: string;
   voiceNoteMimeType?: string;
   voiceNoteDurationSec?: number;
+  forwarded?: boolean;
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -113,9 +119,11 @@ function getPcMessageCreatedMs(m: PcDirectMessage): number {
 
 function serializeTransfer(t: FileTransfer): StoredPcTransfer {
   const now = Date.now();
+  const cleanSenderUid = sanitizeUid(t.senderUid);
   return {
     id: t.id,
     officeId: t.officeId || SHARED_OFFICE_ID,
+    senderUid: cleanSenderUid || undefined,
     senderRole: t.senderRole,
     senderName: t.senderName,
     senderAvatar: compactAvatarForStorage(t.senderAvatar),
@@ -139,15 +147,18 @@ function serializeTransfer(t: FileTransfer): StoredPcTransfer {
     voiceNoteMimeType: t.voiceNoteMimeType || undefined,
     voiceNoteDurationSec: t.voiceNoteDurationSec || undefined,
     pcReply: t.pcReply || '',
+    forwarded: t.forwarded === true ? true : undefined,
     createdAtMs: t.createdAt ? t.createdAt.toMillis() : now,
     updatedAtMs: t.updatedAt ? t.updatedAt.toMillis() : now,
   };
 }
 
 function deserializeTransfer(rec: StoredPcTransfer): FileTransfer {
+  const cleanSenderUid = sanitizeUid(rec.senderUid);
   return {
     id: rec.id,
     officeId: rec.officeId || SHARED_OFFICE_ID,
+    senderUid: cleanSenderUid || undefined,
     senderRole: rec.senderRole || 'Office Staff',
     senderName: rec.senderName || '',
     senderAvatar: rec.senderAvatar || '',
@@ -171,6 +182,7 @@ function deserializeTransfer(rec: StoredPcTransfer): FileTransfer {
     voiceNoteMimeType: rec.voiceNoteMimeType || undefined,
     voiceNoteDurationSec: rec.voiceNoteDurationSec || undefined,
     pcReply: rec.pcReply || '',
+    forwarded: rec.forwarded === true ? true : undefined,
     createdAt: Timestamp.fromMillis(
       typeof rec.createdAtMs === 'number' && Number.isFinite(rec.createdAtMs)
         ? rec.createdAtMs
@@ -186,9 +198,11 @@ function deserializeTransfer(rec: StoredPcTransfer): FileTransfer {
 
 function serializePcMessage(m: PcDirectMessage): StoredPcDirectMessage {
   const now = Date.now();
+  const cleanSenderUid = sanitizeUid(m.senderUid);
   return {
     id: m.id,
     officeId: m.officeId || SHARED_OFFICE_ID,
+    senderUid: cleanSenderUid || undefined,
     pairKey: m.pairKey,
     fromPc: m.fromPc,
     toPc: m.toPc,
@@ -204,15 +218,18 @@ function serializePcMessage(m: PcDirectMessage): StoredPcDirectMessage {
     voiceNoteData: m.voiceNoteData || undefined,
     voiceNoteMimeType: m.voiceNoteMimeType || undefined,
     voiceNoteDurationSec: m.voiceNoteDurationSec || undefined,
+    forwarded: m.forwarded === true ? true : undefined,
     createdAtMs: m.createdAt ? m.createdAt.toMillis() : now,
     updatedAtMs: m.updatedAt ? m.updatedAt.toMillis() : now,
   };
 }
 
 function deserializePcMessage(rec: StoredPcDirectMessage): PcDirectMessage {
+  const cleanSenderUid = sanitizeUid(rec.senderUid);
   return {
     id: rec.id,
     officeId: rec.officeId || SHARED_OFFICE_ID,
+    senderUid: cleanSenderUid || undefined,
     pairKey: rec.pairKey,
     fromPc: rec.fromPc,
     toPc: rec.toPc,
@@ -228,6 +245,7 @@ function deserializePcMessage(rec: StoredPcDirectMessage): PcDirectMessage {
     voiceNoteData: rec.voiceNoteData || undefined,
     voiceNoteMimeType: rec.voiceNoteMimeType || undefined,
     voiceNoteDurationSec: rec.voiceNoteDurationSec || undefined,
+    forwarded: rec.forwarded === true ? true : undefined,
     createdAt: Timestamp.fromMillis(
       typeof rec.createdAtMs === 'number' && Number.isFinite(rec.createdAtMs)
         ? rec.createdAtMs
@@ -420,12 +438,15 @@ function mergeTransferRecord(prev: FileTransfer, incoming: FileTransfer): FileTr
   return {
     ...prev,
     ...incoming,
+    // Never overwrite an existing verified senderUid with an empty or missing value.
+    senderUid: preserveVerifiedSenderUid(prev.senderUid, incoming.senderUid),
     savedPath: incoming.savedPath || prev.savedPath,
     savedLocally: Boolean(
       incoming.savedLocally || incoming.isLanDirect || incoming.savedPath || prev.savedLocally
     ),
     isLanDirect: incoming.isLanDirect ?? prev.isLanDirect,
     pcReply: incoming.pcReply || prev.pcReply || '',
+    forwarded: incoming.forwarded || prev.forwarded ? true : undefined,
     status: incoming.status === 'done' || prev.status === 'done' ? 'done' : 'pending',
   };
 }
@@ -434,7 +455,9 @@ function mergePcMessageRecord(prev: PcDirectMessage, incoming: PcDirectMessage):
   return {
     ...prev,
     ...incoming,
+    senderUid: preserveVerifiedSenderUid(prev.senderUid, incoming.senderUid),
     savedPath: incoming.savedPath || prev.savedPath,
+    forwarded: incoming.forwarded || prev.forwarded ? true : undefined,
   };
 }
 
@@ -482,7 +505,7 @@ export function updatePcHistoryTransferFields(
   patch: Partial<
     Pick<
       FileTransfer,
-      'status' | 'pcReply' | 'savedPath' | 'savedLocally' | 'fileUrl' | 'storagePath'
+      'senderUid' | 'status' | 'pcReply' | 'savedPath' | 'savedLocally' | 'fileUrl' | 'storagePath'
     >
   >
 ): FileTransfer[] {
@@ -490,10 +513,17 @@ export function updatePcHistoryTransferFields(
   const idx = existing.findIndex((item) => item.id === id);
   if (idx === -1) return [...existing];
 
+  const prev = existing[idx];
+  const nextSenderUid =
+    'senderUid' in patch
+      ? preserveVerifiedSenderUid(patch.senderUid, prev.senderUid)
+      : prev.senderUid;
+
   const next = [...existing];
   next[idx] = {
-    ...next[idx],
+    ...prev,
     ...patch,
+    senderUid: nextSenderUid,
     updatedAt: Timestamp.now(),
   };
   cachedTransfers = next;

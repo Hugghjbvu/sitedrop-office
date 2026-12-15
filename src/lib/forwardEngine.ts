@@ -25,7 +25,7 @@ import {
 } from './lanTransfer';
 import { getLocalPcWifiBlob } from './localPcWifiStore';
 import { getLocalWifiBlob } from './localWifiStore';
-import { getCurrentFirebaseIdToken } from './officeAuth';
+import { auth } from './firebase';
 import {
   downloadOfficeReturnBlob,
   downloadTransferBlob,
@@ -36,6 +36,7 @@ import {
   sendOfficeReturnVoiceNote,
   sendTextMessageTransfer,
   sendVoiceNoteTransfer,
+  writeSentReceiptBestEffort,
 } from './officeStore';
 import {
   downloadPcMessageBlob,
@@ -59,11 +60,13 @@ import {
 import {
   extractSafeExtension,
   generateTransferDocId,
+  getOrCreateSenderDeviceId,
   inferMimeTypeFromFile,
   isTextOnlyTransfer,
   isValidUid,
   isVoiceOnlyTransfer,
   sanitizeNote,
+  sanitizeUid,
 } from './validation';
 import {
   filterExactPcPeers,
@@ -1041,13 +1044,24 @@ async function defaultDeliverToPc(params: {
     try {
       onProgress(10, 'wifi');
       const originalFile = await materializeOriginalFile(message, signal);
-      const authToken = (await getCurrentFirebaseIdToken()) || undefined;
+      const verifiedForwardUid = sanitizeUid(auth.currentUser?.uid) || sanitizeUid(actor.senderUid);
+      if (verifiedForwardUid) {
+        void writeSentReceiptBestEffort({
+          transferId: targetDocId,
+          senderUid: verifiedForwardUid,
+          senderDeviceId: getOrCreateSenderDeviceId(),
+          senderRole,
+          displayLabel: message.fileName,
+          taskTag,
+          targetPc,
+          mode: 'wifi',
+        });
+      }
       await uploadFileToLanPc(
         lanPc,
         originalFile,
         {
-          senderUid: actor.senderUid,
-          authToken,
+          senderUid: verifiedForwardUid || undefined,
           senderName,
           senderRole,
           fileName: message.fileName,

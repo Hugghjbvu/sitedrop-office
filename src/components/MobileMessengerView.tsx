@@ -44,13 +44,13 @@ import {
   subscribeNetworkChanges,
   type DetectedNetworkKind,
 } from '../lib/networkMode';
-import { getCurrentFirebaseIdToken } from '../lib/officeAuth';
 import {
   downloadOfficeReturnBlob,
   sendFileTransfer,
   sendTextMessageTransfer,
   sendVoiceNoteTransfer,
   subscribeMySentReceipts,
+  writeSentReceiptBestEffort,
   type UploadProgress,
 } from '../lib/officeStore';
 import {
@@ -101,6 +101,7 @@ import {
   formatFileSize,
   generateTransferDocId,
   getFileCategory,
+  getOrCreateSenderDeviceId,
   inferExtensionFromMimeType,
   inferMimeTypeFromFile,
   sanitizeFileName,
@@ -1431,10 +1432,6 @@ export function MobileMessengerView({
         );
       }
 
-      const lanAuthToken = lanPingSucceeded
-        ? (await getCurrentFirebaseIdToken().catch(() => null)) || undefined
-        : undefined;
-
       const queueItems: TransferQueueItem<SelectedFileItem>[] = queue.map((item, idx) => ({
         id: item.id,
         transferId: item.transferId,
@@ -1475,12 +1472,24 @@ export function MobileMessengerView({
           const realFileName =
             !extFromName && extFromMime ? `${baseFileName}.${extFromMime}` : baseFileName;
 
+          if (currentUserUid) {
+            void writeSentReceiptBestEffort({
+              transferId: item.transferId,
+              senderUid: currentUserUid,
+              senderDeviceId: getOrCreateSenderDeviceId(),
+              senderRole: sanitizeSenderRole(profile.role),
+              displayLabel: realFileName,
+              taskTag: sentTag,
+              targetPc: sentTarget,
+              mode: 'wifi',
+            });
+          }
+
           return uploadFileToLanPc(
             endpoint,
             item.file,
             {
               senderUid: currentUserUid,
-              authToken: lanAuthToken,
               senderName: sanitizeSenderName(profile.name),
               senderRole: sanitizeSenderRole(profile.role),
               fileName: realFileName,

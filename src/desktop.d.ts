@@ -27,7 +27,10 @@ export interface SiteDropSaveFileResult {
 
 export interface SiteDropLanFileReceivedItem {
   transferId?: string;
+  verifiedSenderUid?: string;
   senderUid?: string;
+  senderUidVerified?: boolean;
+  identityVerified?: boolean;
   recipientUid?: string;
   senderName?: string;
   senderRole?: string;
@@ -90,7 +93,6 @@ export interface SiteDropDesktopBridge {
     ip: string;
     port: number;
     senderUid?: string;
-    authToken?: string;
     fromPc: string;
     toPc: string;
     fileName: string;
@@ -105,7 +107,6 @@ export interface SiteDropDesktopBridge {
     ip: string;
     port: number;
     senderUid?: string;
-    authToken?: string;
     fromPc: string;
     toPc: string;
     note: string;

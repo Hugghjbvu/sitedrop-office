@@ -22,6 +22,7 @@ import {
   Search,
   Send,
   SlidersHorizontal,
+  SquarePen,
   Trash2,
   UserCircle,
   Users,
@@ -52,9 +53,12 @@ import {
 } from '../lib/pcAlerts';
 import {
   buildPrivateStaffThreads,
+  buildStaffDirectory,
+  createDraftPrivateThread,
   getPrivatePreviewSummary,
   resolvePrivateSendDestination,
   type PrivateStaffThread,
+  type StaffDirectoryEntry,
 } from '../lib/privateChatModel';
 import {
   IMAGE_INPUT_ACCEPT,
@@ -315,6 +319,9 @@ export function DesktopMessengerView({
   const [archivedExpanded, setArchivedExpanded] = useState(false);
   const [readOnlyInfoOpen, setReadOnlyInfoOpen] = useState(false);
   const [selectedThreadKey, setSelectedThreadKey] = useState<string>('');
+  const [draftChatUid, setDraftChatUid] = useState<string | null>(null);
+  const [newChatOpen, setNewChatOpen] = useState(false);
+  const [newChatQuery, setNewChatQuery] = useState('');
   const [quickFilter, setQuickFilter] = useState<QuickFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [pcReadTimestamps, setPcReadTimestamps] = useState<Record<string, number>>(() =>
@@ -481,6 +488,8 @@ export function DesktopMessengerView({
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const readOnlyInfoRef = useRef<HTMLDivElement | null>(null);
+  const newChatRef = useRef<HTMLDivElement | null>(null);
+  const newChatInputRef = useRef<HTMLInputElement | null>(null);
 
   const [managePcsModal, setManagePcsModal] = useState<{
     open: boolean;
@@ -541,8 +550,29 @@ export function DesktopMessengerView({
     return { all: pcTransfers.length, pending, print, urgent };
   }, [pcTransfers]);
 
+  // Registered staff directory (used by New Chat picker, separate from active conversations)
+  const staffDirectory = useMemo<StaffDirectoryEntry[]>(
+    () =>
+      buildStaffDirectory({
+        staffProfiles,
+        staffAvatarsByUid: staffAvatars,
+      }),
+    [staffProfiles, staffAvatars]
+  );
+
+  const filteredStaffDirectory = useMemo(() => {
+    const q = newChatQuery.trim().toLowerCase();
+    if (!q) return staffDirectory;
+    return staffDirectory.filter((entry) =>
+      `${entry.displayName} ${entry.role} ${entry.disambiguationTag || ''}`
+        .toLowerCase()
+        .includes(q)
+    );
+  }, [staffDirectory, newChatQuery]);
+
   // Group authenticated users strictly by persistent Firebase UID (never merging identical names or roles)
   // and keep legacy unauthenticated shared records cleanly separated as read-only threads.
+  // Only conversations with actual messages, files, voice notes, or office replies appear here.
   const senderThreads = useMemo<PrivateStaffThread[]>(
     () =>
       buildPrivateStaffThreads({
@@ -553,6 +583,37 @@ export function DesktopMessengerView({
       }),
     [staffProfiles, pcTransfers, visibleOfficeReturns, staffAvatars]
   );
+
+  // Close New Chat popover on outside click or Escape, and focus search when opened
+  useEffect(() => {
+    if (!newChatOpen) return;
+    window.setTimeout(() => {
+      newChatInputRef.current?.focus();
+    }, 0);
+    const onPointerDown = (e: PointerEvent) => {
+      if (newChatRef.current && !newChatRef.current.contains(e.target as Node)) {
+        setNewChatOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setNewChatOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [newChatOpen]);
+
+  // Once a draft conversation gains its first real message/file/reply, promote it cleanly to senderThreads
+  useEffect(() => {
+    if (!draftChatUid) return;
+    const draftKey = `uid:${draftChatUid}`;
+    if (senderThreads.some((t) => t.key === draftKey)) {
+      setDraftChatUid(null);
+    }
+  }, [draftChatUid, senderThreads]);
 
   // Filter sidebar sender list by search query and active quick filter
   const visibleSidebarThreads = useMemo(() => {
@@ -710,7 +771,9 @@ export function DesktopMessengerView({
 
   const handleSelectSidebarTab = (nextTab: 'staff' | 'office') => {
     setSidebarTab(nextTab);
+    setNewChatOpen(false);
     if (nextTab === 'office') {
+      setDraftChatUid(null);
       if (!activePeerPc && otherOfficePcs.length > 0) {
         const unreadFirst = officePcThreads.find((t) => t.unreadCount > 0);
         setSelectedThreadKey(`PC:${unreadFirst?.peerPc ?? otherOfficePcs[0]}`);
@@ -719,10 +782,6 @@ export function DesktopMessengerView({
       if (selectedThreadKey.startsWith('PC:') || !selectedThreadKey) {
         if (privateSidebarThreads.length > 0) {
           setSelectedThreadKey(privateSidebarThreads[0].key);
-        } else if (visibleSidebarThreads.length > 0) {
-          setSelectedThreadKey(visibleSidebarThreads[0].key);
-        } else if (senderThreads.length > 0) {
-          setSelectedThreadKey(senderThreads[0].key);
         } else if (showAllInbox) {
           setSelectedThreadKey('ALL');
         } else {
@@ -732,7 +791,9 @@ export function DesktopMessengerView({
     }
   };
 
-  // Auto-select the active thread within the current sidebar tab (prioritizes verified private threads)
+  // Auto-select the active thread within the current sidebar tab.
+  // Prioritizes active verified private conversations with real messages; never auto-selects
+  // empty staff profiles or archived legacy conversations.
   useEffect(() => {
     if (sidebarTab === 'office') {
       if (activePeerPc) return;
@@ -748,13 +809,16 @@ export function DesktopMessengerView({
     if (selectedThreadKey && selectedThreadKey !== 'ALL' && !selectedThreadKey.startsWith('PC:')) {
       const stillExists = senderThreads.some((t) => t.key === selectedThreadKey);
       if (stillExists) return;
+      if (
+        draftChatUid &&
+        selectedThreadKey === `uid:${draftChatUid}` &&
+        staffDirectory.some((entry) => entry.uid === draftChatUid)
+      ) {
+        return;
+      }
     }
     if (privateSidebarThreads.length > 0) {
       setSelectedThreadKey(privateSidebarThreads[0].key);
-    } else if (visibleSidebarThreads.length > 0) {
-      setSelectedThreadKey(visibleSidebarThreads[0].key);
-    } else if (senderThreads.length > 0) {
-      setSelectedThreadKey(senderThreads[0].key);
     } else if (showAllInbox) {
       setSelectedThreadKey('ALL');
     } else {
@@ -765,19 +829,25 @@ export function DesktopMessengerView({
     activePeerPc,
     showAllInbox,
     selectedThreadKey,
+    draftChatUid,
+    staffDirectory,
     senderThreads,
     privateSidebarThreads,
-    visibleSidebarThreads,
     otherOfficePcs,
   ]);
 
-  const activeThread = useMemo(
-    () =>
-      selectedThreadKey === 'ALL' || !selectedThreadKey || selectedThreadKey.startsWith('PC:')
-        ? null
-        : senderThreads.find((t) => t.key === selectedThreadKey) ?? null,
-    [selectedThreadKey, senderThreads]
-  );
+  const activeThread = useMemo(() => {
+    if (selectedThreadKey === 'ALL' || !selectedThreadKey || selectedThreadKey.startsWith('PC:')) {
+      return null;
+    }
+    const existing = senderThreads.find((t) => t.key === selectedThreadKey);
+    if (existing) return existing;
+    if (draftChatUid && selectedThreadKey === `uid:${draftChatUid}`) {
+      const entry = staffDirectory.find((item) => item.uid === draftChatUid);
+      if (entry) return createDraftPrivateThread(entry);
+    }
+    return null;
+  }, [selectedThreadKey, senderThreads, draftChatUid, staffDirectory]);
 
   // Reset transient quote/delete/popover state when switching sender threads
   useEffect(() => {
@@ -1013,8 +1083,24 @@ export function DesktopMessengerView({
   }, []);
 
   const handleSelectThreadKey = useCallback((key: string) => {
+    setDraftChatUid(null);
     setSelectedThreadKey(key);
   }, []);
+
+  const handleStartNewChat = useCallback(
+    (entry: StaffDirectoryEntry) => {
+      setNewChatOpen(false);
+      setNewChatQuery('');
+      setSidebarTab('staff');
+      const existing = senderThreads.some((t) => t.key === entry.key);
+      setDraftChatUid(existing ? null : entry.uid);
+      setSelectedThreadKey(entry.key);
+      window.setTimeout(() => {
+        composerInputRef.current?.focus();
+      }, 0);
+    },
+    [senderThreads]
+  );
 
   const handleConfirmDelete = () => {
     if (!deleteDialog) return;
@@ -1808,20 +1894,119 @@ export function DesktopMessengerView({
             </div>
 
             {sidebarTab === 'staff' && (
-              <button
-                type="button"
-                onClick={() => setShowAllInbox((prev) => !prev)}
-                aria-pressed={showAllInbox}
-                aria-label={showAllInbox ? 'Hide All Inbox' : 'Show All Inbox'}
-                title={showAllInbox ? 'Hide All Inbox' : 'Show All Inbox'}
-                className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors duration-150 cursor-pointer ${
-                  showAllInbox
-                    ? 'bg-[#0F172A] text-white'
-                    : 'text-slate-400 hover:text-[#0F172A] hover:bg-slate-100'
-                }`}
-              >
-                <Inbox className="w-3.5 h-3.5" />
-              </button>
+              <div ref={newChatRef} className="relative flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewChatOpen((prev) => !prev);
+                    setNewChatQuery('');
+                  }}
+                  aria-expanded={newChatOpen}
+                  aria-haspopup="dialog"
+                  aria-label="New chat"
+                  title="New chat"
+                  className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors duration-150 cursor-pointer ${
+                    newChatOpen
+                      ? 'bg-[#F97316] text-white'
+                      : 'text-slate-500 hover:text-[#0F172A] hover:bg-slate-100'
+                  }`}
+                >
+                  <SquarePen className="w-3.5 h-3.5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowAllInbox((prev) => !prev)}
+                  aria-pressed={showAllInbox}
+                  aria-label={showAllInbox ? 'Hide All Inbox' : 'Show All Inbox'}
+                  title={showAllInbox ? 'Hide All Inbox' : 'Show All Inbox'}
+                  className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors duration-150 cursor-pointer ${
+                    showAllInbox
+                      ? 'bg-[#0F172A] text-white'
+                      : 'text-slate-400 hover:text-[#0F172A] hover:bg-slate-100'
+                  }`}
+                >
+                  <Inbox className="w-3.5 h-3.5" />
+                </button>
+
+                {newChatOpen && (
+                  <div
+                    role="dialog"
+                    aria-label="Start new chat"
+                    className="absolute right-0 top-full mt-1.5 w-64 bg-white border border-slate-200 rounded-xl shadow-lg z-40 overflow-hidden animate-pop-up"
+                  >
+                    <div className="p-2 border-b border-slate-100 space-y-1.5">
+                      <div className="flex items-center justify-between px-1">
+                        <span className="text-xs font-semibold text-[#0F172A]">New Chat</span>
+                        <button
+                          type="button"
+                          onClick={() => setNewChatOpen(false)}
+                          aria-label="Close new chat"
+                          className="w-6 h-6 rounded-md text-slate-400 hover:text-[#0F172A] hover:bg-slate-100 flex items-center justify-center cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          ref={newChatInputRef}
+                          type="search"
+                          value={newChatQuery}
+                          onChange={(e) => setNewChatQuery(e.target.value)}
+                          placeholder="Search staff"
+                          aria-label="Search registered users"
+                          className="w-full h-8 pl-8 pr-2 bg-[#F8FAFC] border border-slate-200/80 rounded-lg text-xs text-[#0F172A] placeholder:text-slate-400 focus:bg-white focus:outline-none focus:border-[#0F172A]"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="max-h-64 overflow-y-auto p-1">
+                      {filteredStaffDirectory.length === 0 ? (
+                        <p className="px-3 py-4 text-center text-xs text-slate-400">
+                          {staffDirectory.length === 0
+                            ? 'No registered users yet'
+                            : 'No matching users'}
+                        </p>
+                      ) : (
+                        filteredStaffDirectory.map((entry) => {
+                          const hasExistingChat = senderThreads.some((t) => t.key === entry.key);
+                          return (
+                            <button
+                              key={entry.uid}
+                              type="button"
+                              onClick={() => handleStartNewChat(entry)}
+                              className="w-full px-2 py-1.5 rounded-lg flex items-center gap-2.5 text-left hover:bg-slate-50 transition-colors duration-150 cursor-pointer"
+                            >
+                              <UserAvatar
+                                name={entry.displayName}
+                                role={entry.role}
+                                avatarUrl={entry.avatar}
+                                size="sm"
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="text-xs font-semibold text-[#0F172A] truncate">
+                                    {entry.displayName}
+                                  </span>
+                                  {entry.disambiguationTag && (
+                                    <span className="text-[10px] font-mono text-slate-500 bg-slate-100 px-1 rounded shrink-0">
+                                      {entry.disambiguationTag}
+                                    </span>
+                                  )}
+                                </div>
+                                {hasExistingChat && (
+                                  <span className="text-[10.5px] text-slate-400">Active chat</span>
+                                )}
+                              </div>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
           </div>
 
@@ -2075,8 +2260,21 @@ export function DesktopMessengerView({
                   ))}
                 </div>
               ) : privateSidebarThreads.length === 0 && archivedSidebarThreads.length === 0 ? (
-                <div className="px-4 py-6 text-center">
-                  <p className="text-xs text-slate-400">No chats</p>
+                <div className="px-4 py-8 text-center space-y-2.5">
+                  <p className="text-xs text-slate-400">No active chats</p>
+                  {staffDirectory.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNewChatOpen(true);
+                        setNewChatQuery('');
+                      }}
+                      className="h-8 px-3 rounded-lg bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <SquarePen className="w-3.5 h-3.5" />
+                      <span>New Chat</span>
+                    </button>
+                  )}
                 </div>
               ) : (
                 <>
@@ -2357,36 +2555,63 @@ export function DesktopMessengerView({
           className="mx-4 mt-2.5"
         />
 
-        {/* Memoized Windowed Message Feed */}
-        <DesktopMessageFeed
-          threadKey={selectedThreadKey}
-          chatFeed={chatFeed}
-          showSenderIdentity={!activeThread}
-          isReadOnlyThread={Boolean(activeThread?.isLegacy)}
-          staffAvatars={staffAvatars}
-          savedTransferIds={savedTransferIds}
-          deletingIds={deletingIds}
-          selectionMode={selectionMode}
-          selectedForwardIds={selectedForwardIds}
-          busyId={busyId}
-          printingId={printingId}
-          downloadingId={downloadingId}
-          copiedId={copiedId}
-          copyingImageId={copyingImageId}
-          onToggleSelect={handleToggleSelectChatEntry}
-          onOpenContextMenu={handleOpenMessageContextMenu}
-          onOpenPreview={onOpenPreview}
-          onDirectPrint={handleDirectPrint}
-          onDirectDownload={handleDirectDownload}
-          onOpenAutoSaveFolder={handleOpenAutoSaveFolder}
-          onCopyText={handleCopyText}
-          onCopyTransferImage={handleCopyTransferImage}
-          onCopyReturnImage={handleCopyReturnImage}
-          onCopyFileLink={handleCopyFileLink}
-          onReply={handleReplyToTransfer}
-          onToggleStatus={handleToggle}
-          onRequestDelete={handleRequestDeleteMessage}
-        />
+        {/* Memoized Windowed Message Feed OR Clean Empty State */}
+        {!activeThread && selectedThreadKey !== 'ALL' ? (
+          <div className="flex-1 flex flex-col items-center justify-center px-6 text-center gap-3">
+            <div className="w-11 h-11 rounded-2xl bg-white border border-slate-200/80 text-slate-400 flex items-center justify-center">
+              <SquarePen className="w-5 h-5" />
+            </div>
+            <p className="text-sm font-medium text-slate-500">
+              {privateSidebarThreads.length > 0
+                ? 'Select a conversation'
+                : 'No active conversations'}
+            </p>
+            {staffDirectory.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSidebarTab('staff');
+                  setNewChatOpen(true);
+                  setNewChatQuery('');
+                }}
+                className="h-9 px-3.5 rounded-xl bg-[#F97316] hover:bg-orange-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <SquarePen className="w-3.5 h-3.5" />
+                <span>New Chat</span>
+              </button>
+            )}
+          </div>
+        ) : (
+          <DesktopMessageFeed
+            threadKey={selectedThreadKey}
+            chatFeed={chatFeed}
+            showSenderIdentity={!activeThread}
+            isReadOnlyThread={Boolean(activeThread?.isLegacy)}
+            staffAvatars={staffAvatars}
+            savedTransferIds={savedTransferIds}
+            deletingIds={deletingIds}
+            selectionMode={selectionMode}
+            selectedForwardIds={selectedForwardIds}
+            busyId={busyId}
+            printingId={printingId}
+            downloadingId={downloadingId}
+            copiedId={copiedId}
+            copyingImageId={copyingImageId}
+            onToggleSelect={handleToggleSelectChatEntry}
+            onOpenContextMenu={handleOpenMessageContextMenu}
+            onOpenPreview={onOpenPreview}
+            onDirectPrint={handleDirectPrint}
+            onDirectDownload={handleDirectDownload}
+            onOpenAutoSaveFolder={handleOpenAutoSaveFolder}
+            onCopyText={handleCopyText}
+            onCopyTransferImage={handleCopyTransferImage}
+            onCopyReturnImage={handleCopyReturnImage}
+            onCopyFileLink={handleCopyFileLink}
+            onReply={handleReplyToTransfer}
+            onToggleStatus={handleToggle}
+            onRequestDelete={handleRequestDeleteMessage}
+          />
+        )}
 
         {/* Bottom Area: Read-only Footer for Archived Chats OR Compact Active Composer */}
         {activeThread?.isLegacy ? (
@@ -2415,7 +2640,7 @@ export function DesktopMessengerView({
               )}
             </div>
           </div>
-        ) : !privateDestination.canSend && !replyTarget ? (
+        ) : !activeThread && selectedThreadKey !== 'ALL' ? null : !privateDestination.canSend && !replyTarget ? (
           <div className="shrink-0 bg-white border-t border-slate-200/80 px-4 py-2.5 flex items-center justify-center">
             <span className="text-xs text-slate-400">Select a conversation to message</span>
           </div>

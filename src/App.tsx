@@ -89,8 +89,14 @@ import {
   normalizeLanPort,
 } from './lib/lanTransfer';
 import {
+  preserveVerifiedSenderUid,
+  reconcileTransfersWithTrustedOwners,
+  resolveIncomingLanIdentity,
+} from './lib/lanIdentityVerification';
+import {
   downloadTransferBlob,
   ensureSharedOffice,
+  fetchVerifiedSentReceiptSenderUid,
   permanentlyDeleteStaffMessages,
   relayDeleteDeliveredTransfer,
   sendCloudTransferReply,
@@ -357,10 +363,16 @@ function OfficeDeskWorkspace({
   const cloudTransfersCountRef = useRef<number>(0);
   const officeReturnsCountRef = useRef<number>(0);
   const cloudPcMessagesCountRef = useRef<number>(0);
+  const isFirebaseAuthedRef = useRef<boolean>(isFirebaseAuthed);
+  const reconciledReceiptIdsRef = useRef<Set<string>>(new Set());
 
   if (listenerError) {
     throw listenerError;
   }
+
+  useEffect(() => {
+    isFirebaseAuthedRef.current = isFirebaseAuthed;
+  }, [isFirebaseAuthed]);
 
   useEffect(() => {
     alertsEnabledRef.current = alertsEnabled;
@@ -512,6 +524,8 @@ function OfficeDeskWorkspace({
       return '';
     };
 
+    let cancelled = false;
+    const receiptRetryTimers = new Set<ReturnType<typeof setTimeout>>();
     let pendingBatch: Array<{ transfer: FileTransfer; skipOsNotification: boolean }> = [];
     let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -663,9 +677,9 @@ function OfficeDeskWorkspace({
         : decodedNote;
       const note = sanitizeNote(noteWithUrgent);
 
-      const decodedSenderUid = sanitizeUid(
-        safeDecodeUriValue(pickFirstString(rawItem.senderUid, rawItem.uid))
-      );
+      const lanIdentity = resolveIncomingLanIdentity(rawItem, {
+        trustedDesktopBridge: Boolean(window.siteDropDesktop?.isDesktopApp),
+      });
       const decodedSenderName = safeDecodeUriValue(
         pickFirstString(rawItem.senderName, rawItem.staffName)
       );
@@ -688,7 +702,7 @@ function OfficeDeskWorkspace({
       const transfer: FileTransfer = {
         id: transferId,
         officeId: SHARED_OFFICE_ID,
-        senderUid: decodedSenderUid || undefined,
+        senderUid: lanIdentity.senderUid,
         senderRole: sanitizeSenderRole(decodedSenderRole || 'Office Staff'),
         senderName: sanitizeSenderName(decodedSenderName),
         fileName: cleanFileName,
@@ -722,9 +736,56 @@ function OfficeDeskWorkspace({
 
       pendingBatch.push({ transfer, skipOsNotification });
       scheduleFlushLanTransfers();
+
+      // Cross-check or complete sender identity via TLS-protected Firestore sentReceipts/{transferId}
+      // where Security Rules enforce senderUid == request.auth.uid.
+      if (lanIdentity.needsReceiptVerification && isFirebaseAuthedRef.current) {
+        const applyVerifiedReceiptUid = (verifiedUid: string) => {
+          if (cancelled || !verifiedUid) return;
+          setLocalHistoryTransfers(
+            updatePcHistoryTransferFields(transferId, { senderUid: verifiedUid })
+          );
+          setWifiTransfers((prev) => {
+            let changed = false;
+            const next = prev.map((existing) => {
+              if (existing.id !== transferId) return existing;
+              if (existing.senderUid === verifiedUid) return existing;
+              changed = true;
+              return { ...existing, senderUid: verifiedUid };
+            });
+            return changed ? next : prev;
+          });
+        };
+
+        const checkReceiptOnce = async (allowRetry: boolean) => {
+          if (cancelled || !isFirebaseAuthedRef.current) return;
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+          const verifiedUid = await fetchVerifiedSentReceiptSenderUid(transferId);
+          if (cancelled) return;
+          if (verifiedUid) {
+            reconciledReceiptIdsRef.current.add(transferId);
+            applyVerifiedReceiptUid(verifiedUid);
+            return;
+          }
+          if (allowRetry) {
+            const retryTimer = setTimeout(() => {
+              receiptRetryTimers.delete(retryTimer);
+              void checkReceiptOnce(false);
+            }, 2_500);
+            receiptRetryTimers.add(retryTimer);
+          }
+        };
+
+        void checkReceiptOnce(true);
+      }
     });
 
     return () => {
+      cancelled = true;
+      for (const timer of receiptRetryTimers) {
+        clearTimeout(timer);
+      }
+      receiptRetryTimers.clear();
       window.removeEventListener('pagehide', handlePageHide);
       flushPendingLanTransfers();
       if (typeof unsubscribe === 'function') {
@@ -1652,15 +1713,40 @@ function OfficeDeskWorkspace({
       const existing = byId.get(item.id);
       if (existing && existing.savedLocally) {
         // Already saved locally & pending relay cleanup — keep local savedPath/savedLocally intact
-        byId.set(item.id, enrich({ ...item, ...existing }));
+        // while preserving verified senderUid (never let an empty local UID overwrite a verified Cloud UID).
+        byId.set(
+          item.id,
+          enrich({
+            ...item,
+            ...existing,
+            senderUid: preserveVerifiedSenderUid(item.senderUid, existing.senderUid),
+          })
+        );
       } else {
-        byId.set(item.id, enrich(item));
+        byId.set(
+          item.id,
+          enrich({
+            ...item,
+            senderUid: preserveVerifiedSenderUid(item.senderUid, existing?.senderUid),
+          })
+        );
       }
     }
     for (const item of wifiTransfers) {
       if (matchesOfficePc(item, myPc)) {
         const existing = byId.get(item.id);
-        byId.set(item.id, enrich(existing ? { ...existing, ...item } : item));
+        byId.set(
+          item.id,
+          enrich(
+            existing
+              ? {
+                  ...existing,
+                  ...item,
+                  senderUid: preserveVerifiedSenderUid(existing.senderUid, item.senderUid),
+                }
+              : item
+          )
+        );
       }
     }
 
@@ -1673,6 +1759,80 @@ function OfficeDeskWorkspace({
     });
     return merged;
   }, [localHistoryTransfers, cloudTransfers, wifiTransfers, myPc, savedTransferIds, savedTransferPaths]);
+
+  // Recover missing senderUid on pre-fix local history records strictly from trusted
+  // matching Firestore transfer/sentReceipt IDs (never by matching display names).
+  useEffect(() => {
+    const unmatched = localHistoryTransfers.filter((item) => !sanitizeUid(item.senderUid));
+    if (unmatched.length === 0) return;
+
+    // 1. Immediate recovery from active Firestore cloudTransfers with exact matching ID
+    const trustedCloudOwners = new Map<string, string>();
+    for (const cloudItem of cloudTransfers) {
+      const verifiedUid = sanitizeUid(cloudItem.senderUid);
+      if (verifiedUid) {
+        trustedCloudOwners.set(cloudItem.id, verifiedUid);
+      }
+    }
+
+    if (trustedCloudOwners.size > 0) {
+      const { recoveredIds } = reconcileTransfersWithTrustedOwners(unmatched, trustedCloudOwners);
+      if (recoveredIds.length > 0) {
+        let latest = localHistoryTransfers;
+        for (const id of recoveredIds) {
+          const verifiedUid = trustedCloudOwners.get(id);
+          if (verifiedUid) {
+            reconciledReceiptIdsRef.current.add(id);
+            latest = updatePcHistoryTransferFields(id, { senderUid: verifiedUid });
+          }
+        }
+        setLocalHistoryTransfers(latest);
+      }
+    }
+
+    // 2. Bounded recovery from server-verified Firestore sentReceipts/{transferId}
+    if (!isFirebaseAuthed) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+    const candidates = unmatched
+      .filter((item) => !trustedCloudOwners.has(item.id) && !reconciledReceiptIdsRef.current.has(item.id))
+      .slice(0, 40);
+    if (candidates.length === 0) return;
+
+    for (const item of candidates) {
+      reconciledReceiptIdsRef.current.add(item.id);
+    }
+
+    let cancelled = false;
+    const runReceiptReconciliation = async () => {
+      const batchSize = 5;
+      for (let i = 0; i < candidates.length; i += batchSize) {
+        if (cancelled) return;
+        const slice = candidates.slice(i, i + batchSize);
+        const results = await Promise.all(
+          slice.map(async (item) => ({
+            id: item.id,
+            uid: await fetchVerifiedSentReceiptSenderUid(item.id),
+          }))
+        );
+        if (cancelled) return;
+        let updatedList: FileTransfer[] | null = null;
+        for (const res of results) {
+          if (res.uid) {
+            updatedList = updatePcHistoryTransferFields(res.id, { senderUid: res.uid });
+          }
+        }
+        if (updatedList) {
+          setLocalHistoryTransfers(updatedList);
+        }
+      }
+    };
+
+    void runReceiptReconciliation();
+    return () => {
+      cancelled = true;
+    };
+  }, [localHistoryTransfers, cloudTransfers, isFirebaseAuthed]);
 
   // Merge PC-to-PC localStorage history, live Cloud relay messages, and Direct Wi-Fi PC messages
   const pcMessages = useMemo(() => {
@@ -1691,12 +1851,37 @@ function OfficeDeskWorkspace({
     for (const msg of cloudPcMessages) {
       if (msg.fromPc !== myPc && msg.toPc !== myPc) continue;
       const existing = byId.get(msg.id);
-      byId.set(msg.id, enrichPc(existing?.savedPath ? { ...msg, ...existing } : msg));
+      byId.set(
+        msg.id,
+        enrichPc(
+          existing?.savedPath
+            ? {
+                ...msg,
+                ...existing,
+                senderUid: preserveVerifiedSenderUid(msg.senderUid, existing.senderUid),
+              }
+            : {
+                ...msg,
+                senderUid: preserveVerifiedSenderUid(msg.senderUid, existing?.senderUid),
+              }
+        )
+      );
     }
     for (const msg of wifiPcMessages) {
       if (msg.fromPc === myPc || msg.toPc === myPc) {
         const existing = byId.get(msg.id);
-        byId.set(msg.id, enrichPc(existing ? { ...existing, ...msg } : msg));
+        byId.set(
+          msg.id,
+          enrichPc(
+            existing
+              ? {
+                  ...existing,
+                  ...msg,
+                  senderUid: preserveVerifiedSenderUid(existing.senderUid, msg.senderUid),
+                }
+              : msg
+          )
+        );
       }
     }
 

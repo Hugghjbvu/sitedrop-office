@@ -1,6 +1,19 @@
 import type { FileTransfer, OfficeReturn, SenderRole, StaffProfile } from '../types';
 import { resolveStaffAvatar } from './staffProfilesStore';
-import { isTextOnlyTransfer, isValidUid, isVoiceOnlyTransfer } from './validation';
+import { isTextOnlyTransfer, isValidUid, isVoiceOnlyTransfer, sanitizeUid } from './validation';
+
+export interface StaffDirectoryEntry {
+  /** Strictly `uid:${uid}` */
+  key: string;
+  /** Verified persistent Firebase UID */
+  uid: string;
+  displayName: string;
+  senderName: string;
+  role: SenderRole;
+  avatar: string;
+  /** Short unique tag shown ONLY when 2+ registered users share the exact same displayName. */
+  disambiguationTag?: string;
+}
 
 export interface PrivateStaffThread {
   /** Strictly `uid:${uid}` for authenticated private users, or `legacy:...` for pre-upgrade shared threads. */
@@ -20,6 +33,7 @@ export interface PrivateStaffThread {
   returns: OfficeReturn[];
   pendingCount: number;
   urgentPendingCount: number;
+  /** Actual latest message/file/reply timestamp in ms (never profile.updatedAt). */
   latestMs: number;
   lastPreview: string;
 }
@@ -71,65 +85,144 @@ export function getPrivateReturnThreadKey(
 }
 
 /**
- * Builds isolated per-UID staff threads AND keeps legacy shared history cleanly separated.
+ * Builds the registered staff directory used by New Chat, Forwarding, and recipient selection.
+ * Strictly separated from active conversations so creating an account NEVER creates an empty chat.
+ */
+export function buildStaffDirectory(params: {
+  staffProfiles: readonly StaffProfile[];
+  staffAvatarsByUid: Readonly<Record<string, string>>;
+}): StaffDirectoryEntry[] {
+  const byUid = new Map<string, StaffDirectoryEntry>();
+
+  for (const prof of params.staffProfiles) {
+    const uid = sanitizeUid(prof.uid);
+    if (!uid) continue;
+    const senderName = prof.name.trim();
+    const displayName = senderName || prof.role;
+    byUid.set(uid, {
+      key: `uid:${uid}`,
+      uid,
+      displayName,
+      senderName,
+      role: prof.role,
+      avatar: resolveStaffAvatar(uid, params.staffAvatarsByUid, prof.avatar),
+    });
+  }
+
+  const entries = Array.from(byUid.values());
+  const nameCounts = new Map<string, number>();
+  for (const entry of entries) {
+    const norm = entry.displayName.trim().toLowerCase();
+    nameCounts.set(norm, (nameCounts.get(norm) ?? 0) + 1);
+  }
+  for (const entry of entries) {
+    const norm = entry.displayName.trim().toLowerCase();
+    if ((nameCounts.get(norm) ?? 0) > 1) {
+      entry.disambiguationTag = `#${entry.uid.slice(-4).toUpperCase()}`;
+    }
+  }
+
+  entries.sort((a, b) => {
+    const cmp = a.displayName.localeCompare(b.displayName);
+    if (cmp !== 0) return cmp;
+    return a.uid.localeCompare(b.uid);
+  });
+
+  return entries;
+}
+
+/**
+ * Creates a transient, unsaved compose thread when an operator picks a registered user
+ * from New Chat. Not listed in the sidebar until an actual message/file/voice note exists.
+ */
+export function createDraftPrivateThread(entry: StaffDirectoryEntry): PrivateStaffThread {
+  return {
+    key: entry.key,
+    recipientUid: entry.uid,
+    isLegacy: false,
+    senderRole: entry.role,
+    senderName: entry.senderName,
+    displayName: entry.displayName,
+    disambiguationTag: entry.disambiguationTag,
+    senderAvatar: entry.avatar,
+    transfers: [],
+    returns: [],
+    pendingCount: 0,
+    urgentPendingCount: 0,
+    latestMs: 0,
+    lastPreview: '',
+  };
+}
+
+/**
+ * Builds active per-UID staff conversations AND keeps unverified legacy shared history
+ * cleanly separated.
  *
  * Guarantees:
- * - Two users with identical names and identical roles (e.g. two "Subhan Ali" both "Office Staff")
- *   ALWAYS appear as two separate threads keyed by `uid:${uid}`.
+ * - Creating an account NEVER creates a visible chat (only actual transfers, messages,
+ *   voice notes, or office replies create a conversation).
+ * - Never uses `profile.updatedAt` as message time; sorts strictly by actual latest message time.
+ * - Two users with identical names and roles (e.g. two "Subhan Ali" both "Office Staff")
+ *   ALWAYS appear as two separate conversations keyed by `uid:${uid}`.
  * - Legacy unauthenticated transfers/returns (missing `senderUid` / `recipientUid`) are NEVER
- *   assigned to a private user based on name or role.
+ *   assigned to a private user based on display name or role.
+ * - Optional `trustedSenderUidByTransferId` recovers verified ownership ONLY by exact matching
+ *   transfer ID from server-enforced Firestore records.
  */
 export function buildPrivateStaffThreads(params: {
   staffProfiles: readonly StaffProfile[];
   transfers: readonly FileTransfer[];
   officeReturns: readonly OfficeReturn[];
   staffAvatarsByUid: Readonly<Record<string, string>>;
+  trustedSenderUidByTransferId?: ReadonlyMap<string, string>;
 }): PrivateStaffThread[] {
-  const map = new Map<string, PrivateStaffThread>();
-
-  // 1. Seed authenticated staff directory entries so operators can start private chats by UID
+  const profileByUid = new Map<string, StaffProfile>();
   for (const prof of params.staffProfiles) {
-    if (!isValidUid(prof.uid)) continue;
-    const key = `uid:${prof.uid}`;
-    const displayName = prof.name.trim() || prof.role;
-    const updatedMs = prof.updatedAt ? prof.updatedAt.toMillis() : 0;
-    map.set(key, {
-      key,
-      recipientUid: prof.uid,
-      isLegacy: false,
-      senderRole: prof.role,
-      senderName: prof.name.trim(),
-      displayName,
-      senderAvatar: resolveStaffAvatar(prof.uid, params.staffAvatarsByUid, prof.avatar),
-      transfers: [],
-      returns: [],
-      pendingCount: 0,
-      urgentPendingCount: 0,
-      latestMs: updatedMs,
-      lastPreview: '',
-    });
+    const uid = sanitizeUid(prof.uid);
+    if (uid) {
+      profileByUid.set(uid, prof);
+    }
   }
 
-  // 2. Attach incoming transfers strictly by senderUid (or to separate legacy bucket if senderUid missing)
-  for (const item of params.transfers) {
-    const hasUid = isValidUid(item.senderUid);
+  const map = new Map<string, PrivateStaffThread>();
+
+  // 1. Attach incoming transfers strictly by verified senderUid
+  //    (or to a separate read-only legacy bucket if no verified senderUid exists)
+  for (const rawItem of params.transfers) {
+    const directUid = sanitizeUid(rawItem.senderUid);
+    const recoveredUid =
+      !directUid && params.trustedSenderUidByTransferId
+        ? sanitizeUid(params.trustedSenderUidByTransferId.get(rawItem.id))
+        : '';
+    const effectiveUid = directUid || recoveredUid;
+    const hasUid = Boolean(effectiveUid);
+    const item =
+      hasUid && effectiveUid !== rawItem.senderUid
+        ? { ...rawItem, senderUid: effectiveUid }
+        : rawItem;
+
     const key = getPrivateTransferThreadKey(item);
-    const itemMs = item.createdAt ? item.createdAt.toMillis() : Date.now();
+    const itemMs = item.createdAt ? item.createdAt.toMillis() : 0;
+    const profile = effectiveUid ? profileByUid.get(effectiveUid) : undefined;
     const resolvedAvatar = resolveStaffAvatar(
-      item.senderUid,
+      effectiveUid || undefined,
       params.staffAvatarsByUid,
-      item.senderAvatar
+      profile?.avatar || item.senderAvatar
     );
+    const profileName = profile?.name.trim() || '';
+    const senderName = profileName || item.senderName.trim();
+    const senderRole = profile?.role || item.senderRole;
+    const displayName = senderName || senderRole;
     const existing = map.get(key);
 
     if (!existing) {
       map.set(key, {
         key,
-        recipientUid: hasUid ? item.senderUid!.trim() : undefined,
+        recipientUid: hasUid ? effectiveUid : undefined,
         isLegacy: !hasUid,
-        senderRole: item.senderRole,
-        senderName: item.senderName.trim(),
-        displayName: item.senderName.trim() || item.senderRole,
+        senderRole,
+        senderName,
+        displayName,
         senderAvatar: resolvedAvatar,
         transfers: [item],
         returns: [],
@@ -154,25 +247,35 @@ export function buildPrivateStaffThreads(params: {
     }
   }
 
-  // 3. Attach outgoing officeReturns strictly by recipientUid (or separate legacy bucket if recipientUid missing)
+  // 2. Attach outgoing officeReturns strictly by recipientUid
+  //    (or separate read-only legacy bucket if recipientUid missing)
   for (const ret of params.officeReturns) {
-    const hasUid = isValidUid(ret.recipientUid);
+    const cleanRecipientUid = sanitizeUid(ret.recipientUid);
+    const hasUid = Boolean(cleanRecipientUid);
     const key = getPrivateReturnThreadKey(ret);
     const retMs = ret.createdAt ? ret.createdAt.toMillis() : 0;
+    const profile = cleanRecipientUid ? profileByUid.get(cleanRecipientUid) : undefined;
     const existing = map.get(key);
 
     if (!existing) {
+      const profileName = profile?.name.trim() || '';
+      const senderName = hasUid ? profileName || ret.recipientName?.trim() || '' : '';
+      const senderRole = profile?.role || ret.recipientRole;
       const displayName = hasUid
-        ? ret.recipientName?.trim() || 'Private Staff User'
+        ? senderName || 'Private Staff User'
         : `${ret.recipientRole} (Legacy shared)`;
+      const resolvedAvatar = hasUid
+        ? resolveStaffAvatar(cleanRecipientUid, params.staffAvatarsByUid, profile?.avatar)
+        : '';
+
       map.set(key, {
         key,
-        recipientUid: hasUid ? ret.recipientUid!.trim() : undefined,
+        recipientUid: hasUid ? cleanRecipientUid : undefined,
         isLegacy: !hasUid,
-        senderRole: ret.recipientRole,
-        senderName: hasUid ? ret.recipientName?.trim() || '' : '',
+        senderRole,
+        senderName,
         displayName,
-        senderAvatar: hasUid ? resolveStaffAvatar(ret.recipientUid, params.staffAvatarsByUid) : '',
+        senderAvatar: resolvedAvatar,
         transfers: [],
         returns: [ret],
         pendingCount: 0,
@@ -191,27 +294,34 @@ export function buildPrivateStaffThreads(params: {
 
   const threads = Array.from(map.values());
 
-  // 4. Disambiguate identical display names among authenticated users so operators can tell them apart
-  const nameCounts = new Map<string, number>();
-  for (const thread of threads) {
-    if (thread.isLegacy || !thread.recipientUid) continue;
-    const norm = thread.displayName.trim().toLowerCase();
-    nameCounts.set(norm, (nameCounts.get(norm) ?? 0) + 1);
+  // 3. Disambiguate identical display names across ALL registered profiles + active UID threads
+  //    so duplicate names always show consistent #XXXX tags even if only one has messages so far.
+  const nameToUids = new Map<string, Set<string>>();
+  for (const prof of profileByUid.values()) {
+    const norm = (prof.name.trim() || prof.role).toLowerCase();
+    const uids = nameToUids.get(norm) ?? new Set<string>();
+    uids.add(prof.uid);
+    nameToUids.set(norm, uids);
   }
   for (const thread of threads) {
     if (thread.isLegacy || !thread.recipientUid) continue;
     const norm = thread.displayName.trim().toLowerCase();
-    if ((nameCounts.get(norm) ?? 0) > 1) {
+    const uids = nameToUids.get(norm) ?? new Set<string>();
+    uids.add(thread.recipientUid);
+    nameToUids.set(norm, uids);
+  }
+  for (const thread of threads) {
+    if (thread.isLegacy || !thread.recipientUid) continue;
+    const norm = thread.displayName.trim().toLowerCase();
+    if ((nameToUids.get(norm)?.size ?? 0) > 1) {
       thread.disambiguationTag = `#${thread.recipientUid.slice(-4).toUpperCase()}`;
     }
   }
 
-  // Sort: authenticated threads with activity/urgent first, then latest activity descending
+  // 4. Sort: verified active conversations first, archived legacy second;
+  //    strictly ordered by actual latest message time descending.
   threads.sort((a, b) => {
     if (a.isLegacy !== b.isLegacy) return a.isLegacy ? 1 : -1;
-    if (b.urgentPendingCount !== a.urgentPendingCount) {
-      return b.urgentPendingCount - a.urgentPendingCount;
-    }
     if (b.latestMs !== a.latestMs) return b.latestMs - a.latestMs;
     return a.displayName.localeCompare(b.displayName);
   });

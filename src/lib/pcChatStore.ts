@@ -25,7 +25,6 @@ import {
   type VoiceNoteAttachment,
 } from '../types';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
-import { getCurrentFirebaseIdToken } from './officeAuth';
 import {
   TransferCanceledError,
   extractNonLoopbackIpv4s,
@@ -528,7 +527,6 @@ export async function sendPcDirectTextMessage(input: {
   const byteSize = Math.max(1, new TextEncoder().encode(cleanNote).length);
 
   const senderUid = sanitizeUid(auth.currentUser?.uid);
-  const authToken = (await getCurrentFirebaseIdToken()) || undefined;
 
   // 1. Try Desktop PC-to-PC Fast LAN first (zero cloud write, works completely offline)
   const sendLanMessage =
@@ -548,7 +546,6 @@ export async function sendPcDirectTextMessage(input: {
           messageId,
           forwarded: input.forwarded === true ? true : undefined,
           senderUid: senderUid || undefined,
-          authToken,
         });
         if (res?.ok) {
           const nowTs = Timestamp.now();
@@ -647,7 +644,6 @@ export async function sendPcDirectVoiceMessage(input: {
   const approxBytes = Math.max(1, Math.round((voiceData.length * 3) / 4));
 
   const senderUid = sanitizeUid(auth.currentUser?.uid);
-  const authToken = (await getCurrentFirebaseIdToken()) || undefined;
 
   // 1. Try Desktop PC-to-PC Fast LAN first (zero cloud write, works completely offline)
   const sendLanMessage =
@@ -667,7 +663,6 @@ export async function sendPcDirectVoiceMessage(input: {
           messageId,
           forwarded: input.forwarded === true ? true : undefined,
           senderUid: senderUid || undefined,
-          authToken,
           voiceNoteData: voiceData,
           voiceNoteMimeType: cleanMime || 'audio/webm',
           voiceNoteDurationSec: durationSec,
@@ -795,7 +790,6 @@ export async function sendPcDirectFileMessage(input: {
       : generateTransferDocId();
 
   const senderUid = sanitizeUid(auth.currentUser?.uid);
-  const authToken = (await getCurrentFirebaseIdToken()) || undefined;
 
   // 1. Priority 1: Desktop PC-to-PC Fast LAN (unlimited file size, zero compression, zero-RAM disk streaming)
   const sendLanFile =
@@ -846,7 +840,6 @@ export async function sendPcDirectFileMessage(input: {
           messageId,
           forwarded: input.forwarded === true ? true : undefined,
           senderUid: senderUid || undefined,
-          authToken,
           ...(filePath ? { filePath } : { bytes }),
         });
 

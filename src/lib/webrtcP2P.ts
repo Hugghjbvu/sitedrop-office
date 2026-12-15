@@ -677,7 +677,7 @@ export function startWebRtcReceiver(options: {
                 }
                 return;
               }
-              const verifiedSenderUid = authenticatedSignalSenderUid || claimedSenderUid;
+              const verifiedSenderUid = authenticatedSignalSenderUid;
 
               if (isPcChannel) {
                 const fromPc = safeFromPc;

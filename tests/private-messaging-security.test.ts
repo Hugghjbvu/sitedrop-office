@@ -5,6 +5,7 @@ import path from 'node:path';
 
 import {
   buildPrivateStaffThreads,
+  buildStaffDirectory,
   resolvePrivateSendDestination,
 } from '../src/lib/privateChatModel';
 import {
@@ -122,9 +123,87 @@ test('1. 3-User Same-Role Chat Isolation: two "Subhan Ali" Office Staff + "Bilal
     updatedAt: makeTimestamp(1_600_000_100_000),
   };
 
-  const threads = buildPrivateStaffThreads({
+  // Staff directory lists all 3 registered accounts with duplicate-name disambiguation
+  const directory = buildStaffDirectory({
+    staffProfiles,
+    staffAvatarsByUid: {
+      [USER_A_UID]: 'data:image/png;base64,AAA',
+      [USER_B_UID]: 'data:image/png;base64,BBB',
+    },
+  });
+  const dirA = directory.find((d) => d.uid === USER_A_UID);
+  const dirB = directory.find((d) => d.uid === USER_B_UID);
+  const dirC = directory.find((d) => d.uid === USER_C_UID);
+  assert.ok(dirA && dirB && dirC, 'All 3 registered accounts must appear in staff directory');
+  assert.ok(dirA.disambiguationTag && dirB.disambiguationTag);
+  assert.notEqual(dirA.disambiguationTag, dirB.disambiguationTag);
+  assert.equal(dirC.disambiguationTag, undefined);
+
+  // Active threads only include users who have actual messages/files/returns (never empty accounts)
+  const initialThreads = buildPrivateStaffThreads({
     staffProfiles,
     transfers: [legacyTransferNamedSubhan],
+    officeReturns: [privateReturnToUserA, legacyRoleReturn],
+    staffAvatarsByUid: {
+      [USER_A_UID]: 'data:image/png;base64,AAA',
+      [USER_B_UID]: 'data:image/png;base64,BBB',
+    },
+  });
+  assert.ok(initialThreads.find((t) => t.key === `uid:${USER_A_UID}`));
+  assert.equal(
+    initialThreads.find((t) => t.key === `uid:${USER_B_UID}`),
+    undefined,
+    'User B with 0 messages must not create an empty visible chat'
+  );
+  assert.equal(
+    initialThreads.find((t) => t.key === `uid:${USER_C_UID}`),
+    undefined,
+    'User C with 0 messages must not create an empty visible chat'
+  );
+
+  // Once User B and User C send their own verified messages, all 3 stay strictly isolated by UID
+  const userBTransfer: FileTransfer = {
+    id: 'tr_user_b_001',
+    officeId: 'main-site-office',
+    senderUid: USER_B_UID,
+    senderRole: 'Office Staff',
+    senderName: 'Subhan Ali',
+    fileName: 'subhan_b_report.pdf',
+    fileExt: 'pdf',
+    mimeType: 'application/pdf',
+    fileSize: 22_000,
+    chunkCount: 0,
+    taskTag: 'Save',
+    note: 'From Subhan B',
+    status: 'pending',
+    targetPc: 'PC 1',
+    transferMode: 'cloud',
+    createdAt: makeTimestamp(1_700_000_500_000),
+    updatedAt: makeTimestamp(1_700_000_500_000),
+  };
+  const userCTransfer: FileTransfer = {
+    id: 'tr_user_c_001',
+    officeId: 'main-site-office',
+    senderUid: USER_C_UID,
+    senderRole: 'Office Staff',
+    senderName: 'Bilal Ahmed',
+    fileName: 'bilal_plan.pdf',
+    fileExt: 'pdf',
+    mimeType: 'application/pdf',
+    fileSize: 18_000,
+    chunkCount: 0,
+    taskTag: 'Print',
+    note: 'From Bilal C',
+    status: 'pending',
+    targetPc: 'PC 1',
+    transferMode: 'cloud',
+    createdAt: makeTimestamp(1_700_000_600_000),
+    updatedAt: makeTimestamp(1_700_000_600_000),
+  };
+
+  const threads = buildPrivateStaffThreads({
+    staffProfiles,
+    transfers: [legacyTransferNamedSubhan, userBTransfer, userCTransfer],
     officeReturns: [privateReturnToUserA, legacyRoleReturn],
     staffAvatarsByUid: {
       [USER_A_UID]: 'data:image/png;base64,AAA',
@@ -156,7 +235,8 @@ test('1. 3-User Same-Role Chat Isolation: two "Subhan Ali" Office Staff + "Bilal
 
   // CRITICAL: Legacy records NEVER get merged into User A or User B by name/role!
   assert.equal(threadA.transfers.length, 0, 'Legacy transfer named Subhan Ali must NOT attach to User A');
-  assert.equal(threadB.transfers.length, 0, 'Legacy transfer named Subhan Ali must NOT attach to User B');
+  assert.equal(threadB.transfers.length, 1, 'User B only contains its own verified transfer');
+  assert.equal(threadB.transfers[0].id, 'tr_user_b_001');
   assert.ok(legacyThreads.length >= 2, 'Legacy transfer and legacy role return stay isolated in legacy threads');
   assert.ok(legacyThreads.every((t) => t.recipientUid === undefined));
 

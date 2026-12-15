@@ -218,7 +218,7 @@ export interface SendTransferResult {
   storageAccess?: 'private';
 }
 
-async function writeSentReceiptBestEffort(params: {
+export async function writeSentReceiptBestEffort(params: {
   transferId: string;
   senderUid: string;
   senderDeviceId: string;
@@ -249,6 +249,29 @@ async function writeSentReceiptBestEffort(params: {
     });
   } catch {
     // Best-effort receipt sync; never fails a delivered file transfer
+  }
+}
+
+/**
+ * Looks up the server-verified sender UID from Firestore `sentReceipts/{transferId}`
+ * where Security Rules strictly enforce `senderUid == request.auth.uid` over TLS.
+ * Returns null if no verified receipt exists or if offline.
+ */
+export async function fetchVerifiedSentReceiptSenderUid(
+  transferId: string
+): Promise<string | null> {
+  const cleanId = typeof transferId === 'string' ? transferId.trim() : '';
+  if (!cleanId || cleanId.includes('/') || cleanId.length > 128) return null;
+  if (!auth.currentUser) return null;
+  try {
+    const receiptRef = doc(db, 'offices', SHARED_OFFICE_ID, 'sentReceipts', cleanId);
+    const snap = await getDoc(receiptRef);
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    const verifiedUid = sanitizeUid(data?.senderUid);
+    return verifiedUid || null;
+  } catch {
+    return null;
   }
 }
 
