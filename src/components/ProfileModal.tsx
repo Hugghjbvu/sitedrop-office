@@ -167,25 +167,29 @@ export function ProfileModal({
     onClose();
   };
 
+  const childModalOpen = logoutConfirmOpen || cropImageSrc !== null;
+
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Account Settings"
-      className={`fixed inset-0 z-50 bg-slate-950/40 flex items-end sm:items-center justify-center p-0 sm:p-4 ${
-        closing ? 'animate-backdrop-out' : 'animate-backdrop-in'
-      }`}
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !cropImageSrc && !logoutConfirmOpen && !closing) {
-          onClose();
-        }
-      }}
-    >
-      <div
-        className={`w-full sm:max-w-[396px] max-h-[92dvh] bg-white border-t sm:border border-slate-200 rounded-t-2xl sm:rounded-2xl overflow-hidden shadow-lg flex flex-col ${
-          closing ? 'animate-sheet-out' : 'animate-sheet-in'
-        }`}
-      >
+    <>
+      {!childModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Account Settings"
+          className={`fixed inset-0 z-50 bg-slate-950/40 flex items-end sm:items-center justify-center p-0 sm:p-4 ${
+            closing ? 'animate-backdrop-out' : 'animate-backdrop-in'
+          }`}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !closing) {
+              onClose();
+            }
+          }}
+        >
+          <div
+            className={`w-full sm:max-w-[396px] max-h-[92dvh] bg-white border-t sm:border border-slate-200 rounded-t-2xl sm:rounded-2xl overflow-hidden shadow-lg flex flex-col ${
+              closing ? 'animate-sheet-out' : 'animate-sheet-in'
+            }`}
+          >
         {/* Compact Header */}
         <div className="px-5 pt-3.5 pb-3 border-b border-slate-100 flex items-center justify-between gap-2 shrink-0">
           <h2 className="font-display text-base font-bold text-[#0F172A]">Account Settings</h2>
@@ -417,7 +421,9 @@ export function ProfileModal({
             </div>
           )}
         </div>
-      </div>
+          </div>
+        </div>
+      )}
 
       <AvatarCropModal
         open={cropImageSrc !== null}
@@ -436,12 +442,11 @@ export function ProfileModal({
           accountEmail={resolvedEmail || undefined}
           onCancel={() => setLogoutConfirmOpen(false)}
           onConfirm={async () => {
-            setLogoutConfirmOpen(false);
-            onClose();
             await onSignOut();
+            onClose();
           }}
         />
       )}
-    </div>
+    </>
   );
 }

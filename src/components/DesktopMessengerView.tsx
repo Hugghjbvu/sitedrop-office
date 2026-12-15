@@ -2680,6 +2680,7 @@ export function DesktopMessengerView({
         }
         onRequestLogout={() => setLogoutConfirmOpen(true)}
         onClose={() => setAccountSettingsOpen(false)}
+        suppressed={logoutConfirmOpen || userManagementOpen}
       />
 
       {/* Verified Admin Panel: User Management (Office PC Access & Requests) */}
@@ -2702,8 +2703,8 @@ export function DesktopMessengerView({
         accountEmail={operatorEmail || authUser?.email || undefined}
         onCancel={() => setLogoutConfirmOpen(false)}
         onConfirm={async () => {
-          setLogoutConfirmOpen(false);
           await onSignOut();
+          setLogoutConfirmOpen(false);
         }}
       />
     </div>

@@ -28,6 +28,7 @@ interface DesktopAccountSettingsModalProps {
   onOpenUserManagement?: () => void;
   onRequestLogout: () => void;
   onClose: () => void;
+  suppressed?: boolean;
 }
 
 type DesktopAccountTab = 'account' | 'password';
@@ -45,6 +46,7 @@ export function DesktopAccountSettingsModal({
   onOpenUserManagement,
   onRequestLogout,
   onClose,
+  suppressed = false,
 }: DesktopAccountSettingsModalProps) {
   const { mounted, closing } = useAnimatedMount(open, 160);
   const [activeTab, setActiveTab] = useState<DesktopAccountTab>('account');
@@ -64,7 +66,7 @@ export function DesktopAccountSettingsModal({
     return () => window.removeEventListener('keydown', handleKey);
   }, [open, onClose]);
 
-  if (!mounted) return null;
+  if (!mounted || (suppressed && !open)) return null;
 
   const resolvedEmail = operatorEmail || authUser?.email || '';
   const resolvedName =
