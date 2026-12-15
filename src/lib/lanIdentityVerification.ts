@@ -146,3 +146,158 @@ export function reconcileTransfersWithTrustedOwners(
     recoveredIds,
   };
 }
+
+export type SentReceiptLookupOutcome =
+  | { status: 'verified'; senderUid: string }
+  | { status: 'missing' }
+  | { status: 'error'; errorCode?: string };
+
+interface RetryEntry {
+  attempts: number;
+  nextRetryAtMs: number;
+  lastResult: 'missing' | 'error';
+}
+
+const DEFAULT_RECONCILE_BACKOFF_MS = [1_000, 3_000, 8_000, 20_000, 60_000] as const;
+
+/**
+ * Tracks server-verified Firestore ownership lookups for unverified LAN transfers.
+ *
+ * Critical guarantees:
+ * - ONLY marks a transfer ID as permanently reconciled once a server-enforced verified
+ *   Firebase UID (`status === 'verified'`) is returned.
+ * - NEVER marks `'missing'` or `'error'` lookups as reconciled.
+ * - Applies bounded exponential backoff per transfer ID so retries remain lightweight,
+ *   and allows instant backoff reset on reconnect (`online`) or app resume (`visibilitychange`).
+ */
+export class ReceiptReconciliationTracker {
+  private readonly verifiedOwners = new Map<string, string>();
+  private readonly inFlightIds = new Set<string>();
+  private readonly retryEntries = new Map<string, RetryEntry>();
+  private readonly backoffScheduleMs: readonly number[];
+
+  constructor(backoffScheduleMs: readonly number[] = DEFAULT_RECONCILE_BACKOFF_MS) {
+    this.backoffScheduleMs =
+      backoffScheduleMs.length > 0 ? backoffScheduleMs : DEFAULT_RECONCILE_BACKOFF_MS;
+  }
+
+  getVerifiedOwner(transferId: string): string | undefined {
+    return this.verifiedOwners.get(transferId);
+  }
+
+  getVerifiedOwnersSnapshot(): Map<string, string> {
+    return new Map(this.verifiedOwners);
+  }
+
+  isVerified(transferId: string): boolean {
+    return this.verifiedOwners.has(transferId);
+  }
+
+  isInFlight(transferId: string): boolean {
+    return this.inFlightIds.has(transferId);
+  }
+
+  markInFlight(transferId: string): void {
+    if (!transferId || this.verifiedOwners.has(transferId)) return;
+    this.inFlightIds.add(transferId);
+  }
+
+  clearInFlight(transferId: string): void {
+    this.inFlightIds.delete(transferId);
+  }
+
+  recordVerifiedOwner(transferId: string, senderUid: string): boolean {
+    const cleanUid = sanitizeUid(senderUid);
+    if (!transferId || !cleanUid || !isValidUid(cleanUid)) return false;
+    this.inFlightIds.delete(transferId);
+    this.retryEntries.delete(transferId);
+    const prev = this.verifiedOwners.get(transferId);
+    if (prev === cleanUid) return false;
+    this.verifiedOwners.set(transferId, cleanUid);
+    return true;
+  }
+
+  /**
+   * Records the outcome of a Firestore sentReceipt lookup.
+   * Failed or missing lookups are NEVER marked reconciled — they are scheduled for retry with backoff.
+   */
+  recordLookupOutcome(
+    transferId: string,
+    outcome: SentReceiptLookupOutcome,
+    nowMs = Date.now()
+  ): { verifiedUid?: string; scheduledRetryInMs?: number } {
+    this.inFlightIds.delete(transferId);
+
+    if (outcome.status === 'verified') {
+      const cleanUid = sanitizeUid(outcome.senderUid);
+      if (cleanUid && isValidUid(cleanUid)) {
+        this.recordVerifiedOwner(transferId, cleanUid);
+        return { verifiedUid: cleanUid };
+      }
+      // Invalid UID payload must never be trusted or marked reconciled
+      outcome = { status: 'missing' };
+    }
+
+    const prev = this.retryEntries.get(transferId);
+    const attempts = (prev?.attempts ?? 0) + 1;
+    const scheduleIdx = Math.min(attempts - 1, this.backoffScheduleMs.length - 1);
+    const delayMs = this.backoffScheduleMs[scheduleIdx];
+    this.retryEntries.set(transferId, {
+      attempts,
+      nextRetryAtMs: nowMs + delayMs,
+      lastResult: outcome.status,
+    });
+    return { scheduledRetryInMs: delayMs };
+  }
+
+  /**
+   * Resets backoff timers for all still-unverified transfers on network reconnect (`online`)
+   * or app resume (`visibilitychange` / `focus`), without touching already-verified IDs.
+   */
+  resetBackoffForReconnect(nowMs = Date.now()): void {
+    for (const [id, entry] of this.retryEntries.entries()) {
+      this.retryEntries.set(id, {
+        ...entry,
+        attempts: 0,
+        nextRetryAtMs: nowMs,
+      });
+    }
+  }
+
+  /**
+   * Selects unverified transfer IDs that are currently due for verification lookup,
+   * and returns the soonest remaining delay (ms) for any pending backoff entries.
+   */
+  selectDueCandidates(
+    unverifiedIds: readonly string[],
+    nowMs = Date.now(),
+    maxBatch = 40
+  ): { dueIds: string[]; nextDueDelayMs: number | null } {
+    const dueIds: string[] = [];
+    let soonestDelayMs: number | null = null;
+    const seen = new Set<string>();
+
+    for (const rawId of unverifiedIds) {
+      const id = typeof rawId === 'string' ? rawId.trim() : '';
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+
+      if (this.verifiedOwners.has(id) || this.inFlightIds.has(id)) continue;
+
+      const retry = this.retryEntries.get(id);
+      if (retry && retry.nextRetryAtMs > nowMs) {
+        const remaining = retry.nextRetryAtMs - nowMs;
+        if (soonestDelayMs === null || remaining < soonestDelayMs) {
+          soonestDelayMs = remaining;
+        }
+        continue;
+      }
+
+      if (dueIds.length < maxBatch) {
+        dueIds.push(id);
+      }
+    }
+
+    return { dueIds, nextDueDelayMs: soonestDelayMs };
+  }
+}

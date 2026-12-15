@@ -19,8 +19,10 @@ import { SHARED_OFFICE_ID, type OfficePcName } from '../types';
 import { auth, authPersistenceReady, db } from './firebase';
 import { clearHiddenMessageIdsForUid } from './localHiddenStore';
 import { clearLocalSentStoreForUid } from './localSentStore';
+import { clearMobileHistoryCacheForUid } from './mobileHistoryCache';
 import { clearPcLocalHistoryStore } from './pcLocalHistoryStore';
 import { clearUserProfileCache } from './profileStore';
+import { clearPendingSentReceiptsForUid } from './sentReceiptOutbox';
 import { isValidUid, sanitizeOfficePcName } from './validation';
 
 const OFFICE_PC_IDENTITY_KEY = 'sitedrop_my_pc';
@@ -774,6 +776,8 @@ export function clearSensitiveAccountCaches(options?: {
     clearCachedStaffSession();
     clearUserProfileCache(uid);
     clearLocalSentStoreForUid(uid);
+    clearMobileHistoryCacheForUid(uid);
+    clearPendingSentReceiptsForUid(uid);
     clearHiddenMessageIdsForUid(uid);
     clearMobileTargetPcPreference(uid);
   }

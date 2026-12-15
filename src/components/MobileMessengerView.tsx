@@ -46,6 +46,7 @@ import {
 } from '../lib/networkMode';
 import {
   downloadOfficeReturnBlob,
+  flushPendingSentReceipts,
   sendFileTransfer,
   sendTextMessageTransfer,
   sendVoiceNoteTransfer,
@@ -53,6 +54,15 @@ import {
   writeSentReceiptBestEffort,
   type UploadProgress,
 } from '../lib/officeStore';
+import {
+  buildMobileConversationTimeline,
+  resolveStableTargetPc,
+} from '../lib/mobileConversation';
+import {
+  loadCachedSentReceipts,
+  saveCachedSentReceipts,
+} from '../lib/mobileHistoryCache';
+import { dequeuePendingSentReceipt } from '../lib/sentReceiptOutbox';
 import {
   hasCompletedProfileSetup,
   loadUserProfile,
@@ -389,21 +399,14 @@ export function MobileMessengerView({
   const { mounted: pcMenuMounted, closing: pcMenuClosing } = useAnimatedMount(pcMenuOpen, 140);
 
   useEffect(() => {
-    if (targetPcOptions.length === 0) return;
-    const isInvalidOrBroadcast =
-      !targetPc || targetPc.trim().toLowerCase() === 'all pcs';
-    const pcsAvailable = mergedOfficePcs.length > 0;
-    if (isInvalidOrBroadcast) {
-      setTargetPc(targetPcOptions[0]);
-      return;
+    const resolved = resolveStableTargetPc({
+      currentTargetPc: targetPc,
+      targetPcOptions,
+    });
+    if (resolved && resolved !== targetPc) {
+      setTargetPc(resolved);
     }
-    if (pcsAvailable && !targetPcOptions.includes(targetPc)) {
-      const caseMatch = targetPcOptions.find(
-        (name) => name.trim().toLowerCase() === targetPc.trim().toLowerCase()
-      );
-      setTargetPc(caseMatch ?? targetPcOptions[0]);
-    }
-  }, [targetPc, targetPcOptions, mergedOfficePcs.length]);
+  }, [targetPc, targetPcOptions]);
 
   const [taskTag, setTaskTag] = useState<TaskTag>('Print');
   const [urgent, setUrgent] = useState(false);
@@ -438,7 +441,10 @@ export function MobileMessengerView({
   );
   const [pendingOutgoing, setPendingOutgoing] = useState<PendingOutgoingItem[]>([]);
   const [sessionPreviewUrls, setSessionPreviewUrls] = useState<Record<string, string>>({});
-  const [sentReceipts, setSentReceipts] = useState<SentReceipt[]>([]);
+  const [sentReceipts, setSentReceipts] = useState<SentReceipt[]>(() =>
+    loadCachedSentReceipts(currentUserUid)
+  );
+  const [receiptSyncEpoch, setReceiptSyncEpoch] = useState(0);
   const [hiddenIds, setHiddenIds] = useState<Set<string>>(() =>
     loadHiddenMessageIds(currentUserUid)
   );
@@ -488,6 +494,7 @@ export function MobileMessengerView({
   const pcMenuRef = useRef<HTMLDivElement | null>(null);
   const dragCounterRef = useRef(0);
   const activeTransferAbortRef = useRef<AbortController | null>(null);
+  const prevNetworkKindRef = useRef<DetectedNetworkKind>(networkKind);
 
   useEffect(() => {
     selectedItemsRef.current = selectedItems;
@@ -509,7 +516,12 @@ export function MobileMessengerView({
   useEffect(() => {
     setLocalSentStoreUid(currentUserUid);
     setLocalSentItems(loadLocalSentItems(currentUserUid));
+    setSentReceipts(loadCachedSentReceipts(currentUserUid));
     setHiddenIds(loadHiddenMessageIds(currentUserUid));
+    const savedPc = sanitizeTargetPc(loadMobileTargetPcPreference(currentUserUid));
+    if (savedPc) {
+      setTargetPc(savedPc);
+    }
     const localProfile = loadUserProfile(currentUserUid);
     const localComplete = hasCompletedProfileSetup(currentUserUid);
     setProfile(localProfile);
@@ -585,12 +597,24 @@ export function MobileMessengerView({
     };
   }, []);
 
-  // Listen to live Network Information API ("change"), online, offline, and visibilitychange events
+  // Listen to live Network Information API ("change"), online, offline, and visibilitychange events.
+  // Flush local sent items immediately and smoothly re-sync Firestore receipts on Wi-Fi <-> Cellular transitions
+  // without ever clearing cached conversation history.
   useEffect(() => {
     return subscribeNetworkChanges((nextKind) => {
+      const prevKind = prevNetworkKindRef.current;
+      prevNetworkKindRef.current = nextKind;
+      flushLocalSentStore();
       setNetworkKind(nextKind);
+
+      if (nextKind !== 'offline' && prevKind !== nextKind) {
+        setReceiptSyncEpoch((epoch) => epoch + 1);
+        if (isFirebaseAuthed) {
+          void flushPendingSentReceipts(currentUserUid);
+        }
+      }
     });
-  }, []);
+  }, [currentUserUid, isFirebaseAuthed]);
 
   // Direct Wi-Fi background preconnector (silently pre-connects on Wi-Fi, completely skipped on cellular SIM)
   useEffect(() => {
@@ -718,10 +742,50 @@ export function MobileMessengerView({
 
   const isDirectWifiConnected = wifiStatus === 'connected' || hasMatchingLanPc(targetPc);
 
-  // Subscribe strictly to this authenticated user's live sent status & PC replies
+  // Subscribe strictly to this authenticated user's live sent status & PC replies,
+  // persisting updates to UID-scoped local cache so history never disappears on Wi-Fi <-> Cellular switches.
   useEffect(() => {
-    return subscribeMySentReceipts(currentUserUid, setSentReceipts);
-  }, [currentUserUid]);
+    if (!isFirebaseAuthed) return;
+    return subscribeMySentReceipts(currentUserUid, (items) => {
+      setSentReceipts(items);
+      saveCachedSentReceipts(currentUserUid, items);
+    });
+  }, [currentUserUid, isFirebaseAuthed, receiptSyncEpoch]);
+
+  // Flush any queued sentReceipts (e.g. created while offline on LAN or during network handoff)
+  // on mount, reconnect, app resume, and window focus.
+  useEffect(() => {
+    if (!isFirebaseAuthed) return;
+
+    const triggerFlush = () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      void flushPendingSentReceipts(currentUserUid);
+    };
+
+    triggerFlush();
+
+    const handleOnline = () => {
+      setReceiptSyncEpoch((epoch) => epoch + 1);
+      triggerFlush();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        triggerFlush();
+      }
+    };
+    const handleFocus = () => {
+      triggerFlush();
+    };
+
+    window.addEventListener('online', handleOnline);
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('focus', handleFocus);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', handleFocus);
+    };
+  }, [currentUserUid, isFirebaseAuthed]);
 
   const appendFiles = useCallback(
     (incomingFiles: File[], options?: { fromShare?: boolean }) => {
@@ -874,101 +938,31 @@ export function MobileMessengerView({
     };
   }, [appendFiles]);
 
-  // Build unified chronological WhatsApp timeline
-  const timeline = useMemo<TimelineEntry[]>(() => {
-    const localById = new Map(localSentItems.map((item) => [item.id, item]));
-    const receiptById = new Map(sentReceipts.map((r) => [r.transferId || r.id, r]));
-    const allSentIds = new Set<string>([...localById.keys(), ...receiptById.keys()]);
-
-    const entries: TimelineEntry[] = [];
-
-    for (const id of allSentIds) {
-      if (hiddenIds.has(id)) continue;
-      const local = localById.get(id);
-      const receipt = receiptById.get(id);
-      const createdAtMs =
-        local?.createdAtMs ?? (receipt?.createdAt ? receipt.createdAt.toMillis() : Date.now());
-      const fileName = local?.fileName || receipt?.fileName || 'Item';
-      const fileExt =
-        local?.fileExt ||
-        (fileName.includes('.') ? fileName.split('.').pop()?.toLowerCase() || 'txt' : 'txt');
-
-      entries.push({
-        kind: 'outgoing',
-        id,
-        createdAtMs,
-        fileName,
-        fileExt,
-        mimeType: local?.mimeType,
-        fileSize: local?.fileSize ?? 0,
-        note: local?.note ?? '',
-        taskTag: local?.taskTag ?? receipt?.taskTag ?? 'Print',
-        targetPc: local?.targetPc || receipt?.targetPc || targetPc,
-        transferMode: local?.transferMode ?? receipt?.transferMode ?? 'cloud',
-        status: receipt?.status ?? 'pending',
-        pcReply: receipt?.pcReply ?? '',
-        isTextOnly: local?.isTextOnly ?? (!local && !fileName.includes('.')),
-        isVoiceOnly: local?.isVoiceOnly ?? false,
-        fileUrl: local?.fileUrl,
-        storagePath: local?.storagePath,
-        storageAccess: local?.storageAccess,
-        forwarded: local?.forwarded === true ? true : undefined,
-        imageThumbDataUrl: local?.imageThumbDataUrl ?? sessionPreviewUrls[id],
-        voiceNoteData: local?.voiceNoteData,
-        voiceNoteMimeType: local?.voiceNoteMimeType,
-        voiceNoteDurationSec: local?.voiceNoteDurationSec,
-      });
-    }
-
-    for (const pending of pendingOutgoing) {
-      entries.push({
-        kind: 'outgoing',
-        id: pending.tempId,
-        createdAtMs: pending.createdAtMs,
-        fileName: pending.fileName,
-        fileExt: pending.fileExt,
-        fileSize: pending.fileSize,
-        note: pending.note,
-        taskTag: pending.taskTag,
-        targetPc: pending.targetPc,
-        transferMode: pending.transferMode,
-        status: 'pending',
-        pcReply: '',
-        isTextOnly: false,
-        isVoiceOnly: false,
-        isSending: true,
-        sendingPercent: pending.percent,
-        imageThumbDataUrl: pending.previewUrl ?? undefined,
-      });
-    }
-
-    for (const ret of officeReturns) {
-      const retKey = `ret_${ret.id}`;
-      if (hiddenIds.has(retKey)) continue;
-      // Strictly ignore ALL incoming Office-to-Mobile replies/messages older than sitedrop_first_joined_at (or without a timestamp)
-      const retCreatedMs = ret.createdAt ? ret.createdAt.toMillis() : null;
-      if (retCreatedMs === null || retCreatedMs < firstJoinedAt) {
-        continue;
-      }
-      entries.push({
-        kind: 'incoming',
-        id: retKey,
-        createdAtMs: retCreatedMs,
-        item: ret,
-      });
-    }
-
-    entries.sort((a, b) => a.createdAtMs - b.createdAtMs);
-    return entries;
-  }, [
-    localSentItems,
-    pendingOutgoing,
-    sessionPreviewUrls,
-    sentReceipts,
-    officeReturns,
-    hiddenIds,
-    firstJoinedAt,
-  ]);
+  // Build ONE persistent chronological conversation per verified UID + destination PC,
+  // independent of network mode (Wi-Fi vs Mobile Data / Cloud).
+  const timeline = useMemo<TimelineEntry[]>(
+    () =>
+      buildMobileConversationTimeline({
+        targetPc,
+        localSentItems,
+        sentReceipts,
+        pendingOutgoing,
+        sessionPreviewUrls,
+        officeReturns,
+        hiddenIds,
+        firstJoinedAt,
+      }),
+    [
+      targetPc,
+      localSentItems,
+      pendingOutgoing,
+      sessionPreviewUrls,
+      sentReceipts,
+      officeReturns,
+      hiddenIds,
+      firstJoinedAt,
+    ]
+  );
 
   // Auto-scroll ONLY the inner chat container to the bottom when new messages or PC replies arrive
   const latestReplySignature = useMemo(
@@ -1087,21 +1081,24 @@ export function MobileMessengerView({
           (progress) => setBatchProgress({ currentIndex: 1, total: 1, fileProgress: progress })
         );
 
-        const nextLocal = saveLocalSentItem({
-          id: result.transferId,
-          fileName: `Voice Note (${formatVoiceDuration(recordedVoice.durationSec)})`,
-          fileExt: 'webm',
-          fileSize: 0,
-          note: finalNote,
-          taskTag: sentTag,
-          targetPc: sentTarget,
-          transferMode: result.mode,
-          isVoiceOnly: true,
-          voiceNoteData: recordedVoice.data,
-          voiceNoteMimeType: recordedVoice.mimeType,
-          voiceNoteDurationSec: recordedVoice.durationSec,
-          createdAtMs: Date.now(),
-        });
+        const nextLocal = saveLocalSentItem(
+          {
+            id: result.transferId,
+            fileName: `Voice Note (${formatVoiceDuration(recordedVoice.durationSec)})`,
+            fileExt: 'webm',
+            fileSize: 0,
+            note: finalNote,
+            taskTag: sentTag,
+            targetPc: sentTarget,
+            transferMode: result.mode,
+            isVoiceOnly: true,
+            voiceNoteData: recordedVoice.data,
+            voiceNoteMimeType: recordedVoice.mimeType,
+            voiceNoteDurationSec: recordedVoice.durationSec,
+            createdAtMs: Date.now(),
+          },
+          { immediate: true }
+        );
         setLocalSentItems(nextLocal);
         setUrgent(false);
       } catch (err) {
@@ -1325,21 +1322,24 @@ export function MobileMessengerView({
         setSessionPreviewUrls((prev) => ({ ...prev, [result.transferId]: previewUrl }));
       }
 
-      const nextLocal = saveLocalSentItem({
-        id: result.transferId,
-        fileName: item.file.name,
-        fileExt: ext,
-        mimeType: item.file.type || undefined,
-        fileSize: realSize,
-        note: idx === 0 ? finalNote : '',
-        taskTag: sentTag,
-        targetPc: sentTarget,
-        transferMode: result.mode,
-        fileUrl: result.fileUrl,
-        storagePath: result.storagePath,
-        storageAccess: result.storageAccess,
-        createdAtMs: baseCreatedAtMs + idx,
-      });
+      const nextLocal = saveLocalSentItem(
+        {
+          id: result.transferId,
+          fileName: item.file.name,
+          fileExt: ext,
+          mimeType: item.file.type || undefined,
+          fileSize: realSize,
+          note: idx === 0 ? finalNote : '',
+          taskTag: sentTag,
+          targetPc: sentTarget,
+          transferMode: result.mode,
+          fileUrl: result.fileUrl,
+          storagePath: result.storagePath,
+          storageAccess: result.storageAccess,
+          createdAtMs: baseCreatedAtMs + idx,
+        },
+        { immediate: total <= 20 }
+      );
       setLocalSentItems(nextLocal);
       setPendingOutgoing((prev) => prev.filter((p) => p.tempId !== item.id));
 
@@ -1534,11 +1534,32 @@ export function MobileMessengerView({
           if (qItem.meta) {
             finalizeSentItem(qItem.meta, qItem.originalIndex, info);
           }
+          if (info.mode === 'wifi' && currentUserUid) {
+            void writeSentReceiptBestEffort({
+              transferId: info.transferId,
+              senderUid: currentUserUid,
+              senderDeviceId: getOrCreateSenderDeviceId(),
+              senderRole: sanitizeSenderRole(profile.role),
+              displayLabel: sanitizeFileName(qItem.file.name),
+              taskTag: sentTag,
+              targetPc: sentTarget,
+              mode: 'wifi',
+            });
+          }
         },
       });
 
       // Flush batched localStorage sent history immediately after batch finishes
       flushLocalSentStore();
+
+      // Remove queued outbox receipts ONLY for items that definitely did not deliver
+      for (const qItem of [...result.skippedLargeNativeItems, ...result.failedRetryItems]) {
+        const hasConfirmed = Boolean(qItem.confirmedDestinations && qItem.confirmedDestinations.size > 0);
+        const hasUncertain = Boolean(qItem.uncertainDestinations && qItem.uncertainDestinations.size > 0);
+        if (!hasConfirmed && !hasUncertain) {
+          dequeuePendingSentReceipt(currentUserUid, qItem.transferId);
+        }
+      }
 
       if (result.canceled) {
         setPendingOutgoing((prev) => {
