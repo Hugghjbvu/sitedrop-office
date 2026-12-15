@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { listenForReturnPeer, receiveDirectReturns, tryDirectReturn, isDirectReturn } from '../src/lib/directReturns.ts';
+import { wifiReceipt, returnDimensions, listenForReturnPeer, receiveDirectReturns, tryDirectReturn, isDirectReturn } from '../src/lib/directReturns.ts';
 
 class Endpoint extends EventTarget {
   bufferedAmount = 0;
@@ -58,7 +58,19 @@ test('PC returns use a verified LAN channel, with ordered concurrent saves and c
   assert.equal(await tryDirectReturn(small,save), null);
   assert.equal(copies.size,4);
   writable = true;
+  const size = Math.round(78.2 * 1048576);
+  const file = new File([new Uint8Array(size - 3), 'end'], 'SiteDrop-Setup (1).exe');
+  const id = await tryDirectReturn({...input,id:'large',file},save);
+  assert.ok(id);
+  assert.deepEqual(returnDimensions(id, wifiReceipt(size)), {fileSize:size,chunkCount:0});
+  assert.equal(copies.get('person'+id)!.size, size);
+  assert.equal(await copies.get('person'+id)!.slice(-3).text(), 'end');
+  for (const n of [52428800,52428801,262144000]) {
+    assert.equal(returnDimensions(id,wifiReceipt(n)).fileSize,n);
+  }
+  assert.throws(() => wifiReceipt(262144001));
   stats.set('there',{candidateType:'relay'});
+  assert.equal(await tryDirectReturn({...input,file},save),null);
   assert.equal(await tryDirectReturn(small,save),null);
   stats.set('there',{candidateType:'host'});
   disconnect();
