@@ -2773,6 +2773,13 @@ function SiteDropRouter() {
       void syncStaffAccountMetaToFirestore(user);
 
       // Always verify Office Operator authorization against Firebase/Firestore (never trust device type).
+      // Staff only requires Firebase authentication. Resolve office privileges
+      // separately so mobile startup never waits for the office directory.
+      if (desiredModeRef.current !== 'office') {
+        setOperatorAccess(INITIAL_OPERATOR_ACCESS);
+        setAuthUser(user);
+        setAuthReady(true);
+      }
       void checkOfficeOperatorAccess(user)
         .then((result) => {
           if (!active || gen !== checkGeneration) return;
@@ -2830,7 +2837,7 @@ function SiteDropRouter() {
     });
   }, [authReady, authUser, desiredMode, applyOperatorAccessResult]);
 
-  // Fade out the frame-0 branded splash smoothly (300ms ease-out) once auth hydrates and the view paints
+  // Fade out the frame-0 branded splash smoothly once auth hydrates and the view paints
   useEffect(() => {
     if (!authReady || typeof document === 'undefined') return;
     const splash = document.getElementById('sitedrop-splash');
@@ -2843,7 +2850,7 @@ function SiteDropRouter() {
         splash.classList.add('sd-splash-hidden');
         removeTimer = window.setTimeout(() => {
           splash.remove();
-        }, 340);
+        }, 170);
       });
     });
 

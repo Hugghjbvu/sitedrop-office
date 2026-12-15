@@ -200,12 +200,14 @@ function formatCleanThreadName(thread: PrivateStaffThread): string {
 }
 
 interface SidebarThreadRowProps {
+  unreadCount: number;
   thread: PrivateStaffThread;
   active: boolean;
   onSelect: (threadKey: string) => void;
 }
 
 const SidebarThreadRow = memo(function SidebarThreadRow({
+  unreadCount,
   thread,
   active,
   onSelect,
@@ -264,10 +266,10 @@ const SidebarThreadRow = memo(function SidebarThreadRow({
             </span>
           )}
         </div>
-        {(thread.lastPreview || thread.pendingCount > 0) && (
+        {(thread.lastPreview || unreadCount > 0) && (
           <div className="mt-0.5 flex items-center justify-between gap-2 min-h-[16px]">
             <p className="text-xs text-slate-500 truncate">{thread.lastPreview}</p>
-            {thread.pendingCount > 0 && (
+            {unreadCount > 0 && (
               <span
                 className={`min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold font-mono tabular-nums inline-flex items-center justify-center shrink-0 ${
                   thread.urgentPendingCount > 0
@@ -275,7 +277,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow({
                     : 'bg-[#0F172A] text-white'
                 }`}
               >
-                {thread.pendingCount}
+                {unreadCount}
               </span>
             )}
           </div>
@@ -686,9 +688,27 @@ export function DesktopMessengerView({
       ),
     [visibleSidebarThreads]
   );
-  const archivedPendingTotal = useMemo(
-    () => archivedSidebarThreads.reduce((sum, t) => sum + t.pendingCount, 0),
-    [archivedSidebarThreads]
+  // A read receipt follows the incoming transfer across LAN reconciliation.
+  // Reading never completes a print job or counts an outgoing office reply.
+  const readKey = JSON.stringify(['sitedrop.read.v1', operatorUid, resolvedDestinationPcId || receivingPc]);
+  const readIds = useMemo(() => {
+    try {
+      const ids = JSON.parse(localStorage.getItem(readKey) || '[]');
+      return new Set<string>(Array.isArray(ids) ? ids : []);
+    } catch { return new Set<string>(); }
+  }, [readKey]);
+  const [readRevision, setReadRevision] = useState(0);
+  const unread = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const thread of senderThreads) {
+      counts.set(thread.key, thread.transfers.filter(item => !readIds.has(item.id)).length);
+    }
+    return counts;
+  }, [senderThreads, readIds, readRevision]);
+  const totalUnread = Array.from(unread.values()).reduce((a, b) => a + b, 0);
+  const archivedUnreadTotal = useMemo(
+    () => archivedSidebarThreads.reduce((sum, t) => sum + (unread.get(t.key) ?? 0), 0),
+    [archivedSidebarThreads, unread]
   );
   const isArchivedSectionOpen =
     archivedExpanded ||
@@ -1013,6 +1033,29 @@ export function DesktopMessengerView({
     entries.sort((a, b) => a.createdAtMs - b.createdAtMs);
     return entries;
   }, [activeThread, selectedThreadKey, pcTransfers, visibleOfficeReturns, quickFilter, searchQuery]);
+
+  useEffect(() => {
+    if (sidebarTab !== 'staff' || !operatorUid || !chatFeed.length) return;
+    const markOpenFeed = () => {
+      if (document.hidden || !document.hasFocus()) return;
+      const previousSize = readIds.size;
+      for (const entry of chatFeed) {
+        if (entry.kind === 'transfer') readIds.add(entry.item.id);
+      }
+      if (previousSize === readIds.size) return;
+      try { localStorage.setItem(readKey, JSON.stringify(Array.from(readIds).slice(-20000))); }
+      catch { /* Retain session reads if storage is unavailable. */ }
+      setReadRevision(n => n + 1);
+    };
+    const frame = requestAnimationFrame(markOpenFeed);
+    window.addEventListener('focus', markOpenFeed);
+    document.addEventListener('visibilitychange', markOpenFeed);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener('focus', markOpenFeed);
+      document.removeEventListener('visibilitychange', markOpenFeed);
+    };
+  }, [sidebarTab, operatorUid, readIds, readKey, chatFeed]);
 
   // Keep latest pending transfer handy for 1-click quick reply chips even when replyTarget isn't explicitly clicked
   const latestPendingInView = useMemo<FileTransfer | null>(() => {
@@ -1857,7 +1900,7 @@ export function DesktopMessengerView({
           )}
 
           {/* Row 2: Compact PC Identity Selector + Search + All Inbox Toggle */}
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
             <div className="relative shrink-0">
               <button
                 type="button"
@@ -1942,7 +1985,7 @@ export function DesktopMessengerView({
               )}
             </div>
 
-            <div className="relative flex-1 min-w-0">
+            <div className="relative order-last w-full min-w-0">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="search"
@@ -1950,7 +1993,7 @@ export function DesktopMessengerView({
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search"
                 aria-label="Search chats or files"
-                className="w-full h-8 pl-8 pr-2 bg-[#F8FAFC] border border-slate-200/80 rounded-lg text-xs text-[#0F172A] placeholder:text-slate-400 focus:bg-white focus:outline-none focus:border-[#0F172A] transition-colors"
+                className="w-full h-9 pl-8 pr-3 bg-[#F8FAFC] border border-slate-200/80 rounded-lg text-xs text-[#0F172A] placeholder:text-slate-400 focus:bg-white focus:outline-none focus:border-[#0F172A] transition-colors"
               />
             </div>
 
@@ -2089,7 +2132,7 @@ export function DesktopMessengerView({
               }`}
             >
               <span>Staff</span>
-              {globalCounts.pending > 0 && (
+              {totalUnread > 0 && (
                 <span
                   className={`min-w-[16px] h-[16px] px-1 rounded-full text-[10px] font-bold font-mono tabular-nums inline-flex items-center justify-center shrink-0 ${
                     globalCounts.urgent > 0
@@ -2099,7 +2142,7 @@ export function DesktopMessengerView({
                         : 'bg-slate-300 text-slate-800'
                   }`}
                 >
-                  {globalCounts.pending}
+                  {totalUnread}
                 </span>
               )}
             </button>
@@ -2291,7 +2334,7 @@ export function DesktopMessengerView({
                     </div>
                     <div className="mt-0.5 flex items-center justify-between gap-2">
                       <p className="text-xs text-slate-500 truncate">{allLatestPreview}</p>
-                      {globalCounts.pending > 0 && (
+                      {totalUnread > 0 && (
                         <span
                           className={`min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold font-mono tabular-nums inline-flex items-center justify-center shrink-0 ${
                             globalCounts.urgent > 0
@@ -2299,7 +2342,7 @@ export function DesktopMessengerView({
                               : 'bg-[#F97316] text-white'
                           }`}
                         >
-                          {globalCounts.pending}
+                          {totalUnread}
                         </span>
                       )}
                     </div>
@@ -2345,6 +2388,7 @@ export function DesktopMessengerView({
                     <SidebarThreadRow
                       key={thread.key}
                       thread={thread}
+                      unreadCount={unread.get(thread.key) ?? 0}
                       active={selectedThreadKey === thread.key}
                       onSelect={handleSelectThreadKey}
                     />
@@ -2373,6 +2417,7 @@ export function DesktopMessengerView({
                           <SidebarThreadRow
                             key={thread.key}
                             thread={thread}
+                            unreadCount={unread.get(thread.key) ?? 0}
                             active={selectedThreadKey === thread.key}
                             onSelect={handleSelectThreadKey}
                           />
@@ -2398,9 +2443,9 @@ export function DesktopMessengerView({
                           </span>
                         </span>
                         <span className="inline-flex items-center gap-1.5 shrink-0">
-                          {archivedPendingTotal > 0 && !isArchivedSectionOpen && (
+                          {archivedUnreadTotal > 0 && !isArchivedSectionOpen && (
                             <span className="min-w-[16px] h-[16px] px-1 rounded-full bg-slate-200 text-slate-700 text-[10px] font-bold font-mono tabular-nums inline-flex items-center justify-center">
-                              {archivedPendingTotal}
+                              {archivedUnreadTotal}
                             </span>
                           )}
                           {isArchivedSectionOpen ? (
@@ -2417,6 +2462,7 @@ export function DesktopMessengerView({
                             <SidebarThreadRow
                               key={thread.key}
                               thread={thread}
+                              unreadCount={unread.get(thread.key) ?? 0}
                               active={selectedThreadKey === thread.key}
                               onSelect={handleSelectThreadKey}
                             />
@@ -2533,16 +2579,6 @@ export function DesktopMessengerView({
                   className="text-slate-400 inline-flex items-center shrink-0"
                 >
                   <Lock className="w-3.5 h-3.5" />
-                </span>
-              )}
-              {activeThread && activeThread.pendingCount > 0 && (
-                <span className="text-[11px] font-semibold font-mono tabular-nums text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded-md shrink-0">
-                  {activeThread.pendingCount} pending
-                </span>
-              )}
-              {!activeThread && selectedThreadKey === 'ALL' && globalCounts.pending > 0 && (
-                <span className="text-[11px] font-semibold font-mono tabular-nums text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded-md shrink-0">
-                  {globalCounts.pending} pending
                 </span>
               )}
             </div>

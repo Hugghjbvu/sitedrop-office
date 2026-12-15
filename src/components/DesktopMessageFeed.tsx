@@ -337,7 +337,7 @@ const IncomingTransferRow = memo(function IncomingTransferRow({
 
   return (
     <div
-      className={`[content-visibility:auto] [contain-intrinsic-size:1px_140px] space-y-1.5 ${
+      className={`${selectionMode ? '' : '[content-visibility:auto] [contain-intrinsic-size:1px_140px]'} space-y-1.5 ${
         isDeleting ? 'animate-msg-out' : 'animate-msg-in'
       }`}
     >

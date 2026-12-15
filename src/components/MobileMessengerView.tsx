@@ -1,3 +1,4 @@
+import { saveAndroidDocument } from '../lib/saveOfficeAttachment';
 import {
   useCallback,
   useEffect,
@@ -1937,6 +1938,16 @@ export function MobileMessengerView({
     setDownloadingReturnId(ret.id);
     try {
       const blob = await downloadOfficeReturnBlob(ret);
+      if (window.siteDropSavePort) {
+        if (await saveAndroidDocument(window.siteDropSavePort, blob, ret.fileName)) {
+          setForwardToast('Saved ' + ret.fileName);
+        }
+        return;
+      }
+      if (window.siteDropAndroid) {
+        setErrorMsg('Update SiteDrop Android to save files, then reopen the app.');
+        return;
+      }
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
