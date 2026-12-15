@@ -1,4 +1,4 @@
-import { useState, type FocusEvent, type FormEvent } from 'react';
+import { useEffect, useState, type FocusEvent, type FormEvent } from 'react';
 import { Eye, EyeOff, Loader2, Lock, Mail } from 'lucide-react';
 import {
   MIN_PASSWORD_LENGTH,
@@ -33,6 +33,18 @@ export function StaffAuthScreen({ existingLocalName }: StaffAuthScreenProps) {
   const [googleSubmitting, setGoogleSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [forgotOpen, setForgotOpen] = useState(false);
+
+  useEffect(() => {
+    if (mode !== 'signup' || forgotOpen) return;
+    const back = (event: Event) => {
+      event.preventDefault();
+      if (submitting || googleSubmitting) return;
+      setMode('signin');
+      setErrorMsg(null);
+    };
+    window.addEventListener('sitedrop-back', back);
+    return () => window.removeEventListener('sitedrop-back', back);
+  }, [mode, forgotOpen, submitting, googleSubmitting]);
 
   const isBusy = submitting || googleSubmitting;
   const showGoogleOption = !isAndroidNativeApp();
