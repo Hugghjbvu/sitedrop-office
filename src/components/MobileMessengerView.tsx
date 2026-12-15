@@ -112,6 +112,7 @@ import {
   extractSafeExtension,
   formatFileSize,
   generateTransferDocId,
+  taskTransferId,
   getFileCategory,
   getOrCreateSenderDeviceId,
   inferExtensionFromMimeType,
@@ -1104,13 +1105,11 @@ export function MobileMessengerView({
       : 'Urgent';
   };
 
-  const taskPrompt = 'Select Print, Email or Save first.';
   const handleAutoSendVoiceNote = useCallback(
     async (recordedVoice: VoiceNoteAttachment) => {
       if (submitting) return;
-      if (!taskTag) return setErrorMsg(taskPrompt);
       const finalNote = buildFinalNote('', urgent);
-      const sentTag = taskTag;
+      const sentTag: TaskTag = taskTag ?? 'Save';
       const sentTarget = targetPc;
 
       if (
@@ -1129,6 +1128,7 @@ export function MobileMessengerView({
       try {
         const result = await sendVoiceNoteTransfer(
           {
+            transferId: taskTransferId(generateTransferDocId(), taskTag),
             voiceNote: recordedVoice,
             note: finalNote,
             senderUid: currentUserUid,
@@ -1231,12 +1231,11 @@ export function MobileMessengerView({
   ) => {
     e?.preventDefault();
     if (submitting || recording || !hasSendablePayload) return;
-    if (!taskTag) return setErrorMsg(taskPrompt);
 
     const rawNote = note.trim();
     const sentUrgent = urgent;
     const finalNote = buildFinalNote(rawNote, sentUrgent);
-    const sentTag = taskTag;
+    const sentTag: TaskTag = taskTag ?? 'Save';
     const sentTarget = targetPc;
 
     setSubmitting(true);
@@ -1257,6 +1256,7 @@ export function MobileMessengerView({
       try {
         const result = await sendTextMessageTransfer(
           {
+            transferId: taskTransferId(generateTransferDocId(), taskTag),
             note: finalNote,
             senderUid: currentUserUid,
             senderRole: profile.role,
@@ -1306,7 +1306,11 @@ export function MobileMessengerView({
     //    Priority 1: Native Android Fast LAN (unlimited file sizes, direct disk-to-PC streaming, works offline on Office Wi-Fi)
     //    Priority 2: Direct Wi-Fi / WebRTC (cap at 250 MB)
     //    Priority 3: Cloud / Supabase (cap at 50 MB)
-    const queue = [...selectedItems];
+    const queue = selectedItems.map(item => ({
+      ...item,
+      // Preserve the same document ID on a retry, including partial deliveries.
+      transferId: item.lastError ? item.transferId : taskTransferId(item.transferId, taskTag),
+    }));
     const total = queue.length;
     const queueIdSet = new Set(queue.map((item) => item.id));
     const baseCreatedAtMs = Date.now();
@@ -1837,10 +1841,9 @@ export function MobileMessengerView({
     (entry: TimelineEntry) => {
       const fwd = timelineEntryToForwardable(entry);
       if (!fwd) return;
-      if (!taskTag) return setErrorMsg(taskPrompt);
       setForwardModalMessages([fwd]);
     },
-    [timelineEntryToForwardable, taskTag]
+    [timelineEntryToForwardable]
   );
 
   const handleForwardSelected = useCallback(() => {
@@ -1852,9 +1855,8 @@ export function MobileMessengerView({
       if (fwd) ordered.push(fwd);
     }
     if (ordered.length === 0) return;
-    if (!taskTag) return setErrorMsg(taskPrompt);
     setForwardModalMessages(ordered);
-  }, [selectedForwardIds, timeline, timelineEntryToForwardable, taskTag]);
+  }, [selectedForwardIds, timeline, timelineEntryToForwardable]);
 
   const forwardRecipients = useMemo(() => {
     const fastLanPcNames = new Set(
@@ -2829,7 +2831,6 @@ export function MobileMessengerView({
                   aria-pressed={active}
                   onClick={() => {
                     setTaskTag(active ? undefined : tag);
-                    if (errorMsg === taskPrompt) setErrorMsg(null);
                   }}
                   className={`px-2.5 h-7 rounded-[10px] text-xs font-semibold inline-flex items-center gap-1 transition-colors duration-150 whitespace-nowrap cursor-pointer ${
                     active
@@ -2941,10 +2942,6 @@ export function MobileMessengerView({
                     type="button"
                     disabled={submitting || !voiceSupported}
                     {...micButtonHandlers}
-                    onPointerDown={(event) => {
-                      if (!taskTag) return setErrorMsg(taskPrompt);
-                      micButtonHandlers.onPointerDown(event);
-                    }}
                     aria-label="Hold to record voice note"
                     title="Hold to record, slide up to lock, slide left to cancel"
                     className={`w-[46px] h-[46px] rounded-full flex items-center justify-center shrink-0 touch-none select-none transition-transform duration-150 cursor-pointer disabled:opacity-40 ${
