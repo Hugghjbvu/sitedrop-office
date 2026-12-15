@@ -7,6 +7,7 @@ import {
   type SenderRole,
   type TargetPc,
   type TaskTag,
+  type TransferIdentityState,
   type TransferMode,
   type TransferStatus,
 } from '../types';
@@ -22,6 +23,7 @@ interface StoredPcTransfer {
   id: string;
   officeId: string;
   senderUid?: string;
+  identityVerificationState?: TransferIdentityState;
   senderRole: SenderRole;
   senderName: string;
   senderAvatar?: string;
@@ -117,13 +119,27 @@ function getPcMessageCreatedMs(m: PcDirectMessage): number {
   return m.createdAt ? m.createdAt.toMillis() : 0;
 }
 
+function resolveStoredIdentityState(
+  senderUid: string | undefined,
+  rawState: unknown
+): TransferIdentityState | undefined {
+  if (sanitizeUid(senderUid)) return 'verified';
+  if (rawState === 'pending' || rawState === 'legacy') return rawState;
+  return undefined;
+}
+
 function serializeTransfer(t: FileTransfer): StoredPcTransfer {
   const now = Date.now();
   const cleanSenderUid = sanitizeUid(t.senderUid);
+  const identityVerificationState = resolveStoredIdentityState(
+    cleanSenderUid || undefined,
+    t.identityVerificationState
+  );
   return {
     id: t.id,
     officeId: t.officeId || SHARED_OFFICE_ID,
     senderUid: cleanSenderUid || undefined,
+    identityVerificationState,
     senderRole: t.senderRole,
     senderName: t.senderName,
     senderAvatar: compactAvatarForStorage(t.senderAvatar),
@@ -155,10 +171,15 @@ function serializeTransfer(t: FileTransfer): StoredPcTransfer {
 
 function deserializeTransfer(rec: StoredPcTransfer): FileTransfer {
   const cleanSenderUid = sanitizeUid(rec.senderUid);
+  const identityVerificationState = resolveStoredIdentityState(
+    cleanSenderUid || undefined,
+    rec.identityVerificationState
+  );
   return {
     id: rec.id,
     officeId: rec.officeId || SHARED_OFFICE_ID,
     senderUid: cleanSenderUid || undefined,
+    identityVerificationState,
     senderRole: rec.senderRole || 'Office Staff',
     senderName: rec.senderName || '',
     senderAvatar: rec.senderAvatar || '',
@@ -435,11 +456,17 @@ export function clearPcLocalHistoryStore(): void {
 }
 
 function mergeTransferRecord(prev: FileTransfer, incoming: FileTransfer): FileTransfer {
+  const resolvedSenderUid = preserveVerifiedSenderUid(prev.senderUid, incoming.senderUid);
+  const resolvedIdentityState = resolveStoredIdentityState(
+    resolvedSenderUid,
+    incoming.identityVerificationState ?? prev.identityVerificationState
+  );
   return {
     ...prev,
     ...incoming,
     // Never overwrite an existing verified senderUid with an empty or missing value.
-    senderUid: preserveVerifiedSenderUid(prev.senderUid, incoming.senderUid),
+    senderUid: resolvedSenderUid,
+    identityVerificationState: resolvedIdentityState,
     savedPath: incoming.savedPath || prev.savedPath,
     savedLocally: Boolean(
       incoming.savedLocally || incoming.isLanDirect || incoming.savedPath || prev.savedLocally
@@ -505,7 +532,14 @@ export function updatePcHistoryTransferFields(
   patch: Partial<
     Pick<
       FileTransfer,
-      'senderUid' | 'status' | 'pcReply' | 'savedPath' | 'savedLocally' | 'fileUrl' | 'storagePath'
+      | 'senderUid'
+      | 'identityVerificationState'
+      | 'status'
+      | 'pcReply'
+      | 'savedPath'
+      | 'savedLocally'
+      | 'fileUrl'
+      | 'storagePath'
     >
   >
 ): FileTransfer[] {
@@ -518,12 +552,19 @@ export function updatePcHistoryTransferFields(
     'senderUid' in patch
       ? preserveVerifiedSenderUid(patch.senderUid, prev.senderUid)
       : prev.senderUid;
+  const nextIdentityState = resolveStoredIdentityState(
+    nextSenderUid,
+    'identityVerificationState' in patch
+      ? patch.identityVerificationState
+      : prev.identityVerificationState
+  );
 
   const next = [...existing];
   next[idx] = {
     ...prev,
     ...patch,
     senderUid: nextSenderUid,
+    identityVerificationState: nextIdentityState,
     updatedAt: Timestamp.now(),
   };
   cachedTransfers = next;

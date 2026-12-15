@@ -93,6 +93,7 @@ import {
   ReceiptReconciliationTracker,
   reconcileTransfersWithTrustedOwners,
   resolveIncomingLanIdentity,
+  runReceiptReconciliationBatch,
 } from './lib/lanIdentityVerification';
 import {
   loadCachedOfficeReturns,
@@ -437,12 +438,20 @@ function OfficeDeskWorkspace({
 
       const pairMap = new Map(validPairs);
 
-      // Reconcile persisted local history records only when verified owner differs
+      // Reconcile persisted local history records (both pending and previously archived)
+      // whenever verified ownership arrives or identityVerificationState needs promotion.
       let latestLocal: FileTransfer[] | null = null;
       for (const item of localHistoryTransfersRef.current) {
         const verifiedUid = pairMap.get(item.id);
-        if (verifiedUid && sanitizeUid(item.senderUid) !== verifiedUid) {
-          latestLocal = updatePcHistoryTransferFields(item.id, { senderUid: verifiedUid });
+        if (
+          verifiedUid &&
+          (sanitizeUid(item.senderUid) !== verifiedUid ||
+            item.identityVerificationState !== 'verified')
+        ) {
+          latestLocal = updatePcHistoryTransferFields(item.id, {
+            senderUid: verifiedUid,
+            identityVerificationState: 'verified',
+          });
         }
       }
       if (latestLocal) {
@@ -454,11 +463,19 @@ function OfficeDeskWorkspace({
         let changed = false;
         const next = prev.map((existing) => {
           const verifiedUid = pairMap.get(existing.id);
-          if (!verifiedUid || sanitizeUid(existing.senderUid) === verifiedUid) {
+          if (
+            !verifiedUid ||
+            (sanitizeUid(existing.senderUid) === verifiedUid &&
+              existing.identityVerificationState === 'verified')
+          ) {
             return existing;
           }
           changed = true;
-          return { ...existing, senderUid: verifiedUid };
+          return {
+            ...existing,
+            senderUid: verifiedUid,
+            identityVerificationState: 'verified' as const,
+          };
         });
         return changed ? next : prev;
       });
@@ -635,8 +652,14 @@ function OfficeDeskWorkspace({
       const transfersOnly = batch.map((entry) => {
         const verifiedOwner = tracker.getVerifiedOwner(entry.transfer.id);
         const effectiveUid = preserveVerifiedSenderUid(verifiedOwner, entry.transfer.senderUid);
-        return effectiveUid && effectiveUid !== entry.transfer.senderUid
-          ? { ...entry.transfer, senderUid: effectiveUid }
+        return effectiveUid &&
+          (effectiveUid !== entry.transfer.senderUid ||
+            entry.transfer.identityVerificationState !== 'verified')
+          ? {
+              ...entry.transfer,
+              senderUid: effectiveUid,
+              identityVerificationState: 'verified' as const,
+            }
           : entry.transfer;
       });
       const addedSavedIds: string[] = [];
@@ -805,11 +828,12 @@ function OfficeDeskWorkspace({
       );
 
       // Store ONLY lightweight metadata — file is already saved once on disk at savedPath by Desktop app.
-      // Never fetch(), buffer into Blob/ArrayBuffer/IndexedDB/Cache, or re-save via Auto-Save.
+      // Newly received unverified LAN files enter temporary `'pending'` verification state (NOT legacy archive).
       const transfer: FileTransfer = {
         id: transferId,
         officeId: SHARED_OFFICE_ID,
         senderUid: initialResolvedUid,
+        identityVerificationState: initialResolvedUid ? 'verified' : 'pending',
         senderRole: sanitizeSenderRole(decodedSenderRole || 'Office Staff'),
         senderName: sanitizeSenderName(decodedSenderName),
         fileName: cleanFileName,
@@ -846,31 +870,41 @@ function OfficeDeskWorkspace({
 
       // Cross-check or complete sender identity via TLS-protected Firestore sentReceipts/{transferId}
       // where Security Rules enforce senderUid == request.auth.uid.
-      // Uses structured fetchVerifiedSentReceiptStatus (never marks missing/error lookups as reconciled).
+      // Uses structured fetchVerifiedSentReceiptStatus with safe finally cleanup.
       if (lanIdentity.needsReceiptVerification && !preVerifiedOwner && isFirebaseAuthedRef.current) {
         const tracker = receiptTrackerRef.current;
-        if (!tracker.isVerified(transferId) && !tracker.isInFlight(transferId)) {
-          tracker.markInFlight(transferId);
-          void fetchVerifiedSentReceiptStatus(transferId)
-            .then((outcome) => {
-              if (cancelled) {
-                tracker.clearInFlight(transferId);
-                return;
-              }
-              const recorded = tracker.recordLookupOutcome(transferId, outcome);
+        const attemptToken = tracker.markInFlight(transferId);
+        if (attemptToken !== null) {
+          void (async () => {
+            try {
+              const outcome = await fetchVerifiedSentReceiptStatus(transferId);
+              if (cancelled) return;
+              const recorded = tracker.recordLookupOutcome(
+                transferId,
+                outcome,
+                Date.now(),
+                attemptToken
+              );
               if (recorded.verifiedUid) {
                 applyVerifiedReceiptOwners(new Map([[transferId, recorded.verifiedUid]]));
               } else {
                 // Schedule bounded exponential backoff retry via reconciliation effect
                 setReconcileTick((t) => t + 1);
               }
-            })
-            .catch(() => {
-              tracker.recordLookupOutcome(transferId, { status: 'error', errorCode: 'unknown' });
+            } catch {
               if (!cancelled) {
+                tracker.recordLookupOutcome(
+                  transferId,
+                  { status: 'error', errorCode: 'unknown' },
+                  Date.now(),
+                  attemptToken
+                );
                 setReconcileTick((t) => t + 1);
               }
-            });
+            } finally {
+              tracker.clearInFlight(transferId, attemptToken);
+            }
+          })();
         }
       }
     });
@@ -1579,7 +1613,14 @@ function OfficeDeskWorkspace({
 
     const stopReceiver = startWebRtcReceiver({
       sessionId: mySessionId,
-      onFileReceived: (transfer) => {
+      onFileReceived: (rawTransfer) => {
+        const verifiedOwner = receiptTrackerRef.current.getVerifiedOwner(rawTransfer.id);
+        const resolvedUid = preserveVerifiedSenderUid(verifiedOwner, rawTransfer.senderUid);
+        const transfer: FileTransfer = {
+          ...rawTransfer,
+          senderUid: resolvedUid,
+          identityVerificationState: resolvedUid ? 'verified' : 'pending',
+        };
         setLocalHistoryTransfers(upsertPcHistoryTransfer(transfer));
         setWifiTransfers((prev) => {
           const withoutDup = prev.filter((item) => item.id !== transfer.id);
@@ -1817,16 +1858,21 @@ function OfficeDeskWorkspace({
       );
       const verifiedOwnerUid = verifiedReceiptOwners.get(item.id);
       const resolvedSenderUid = preserveVerifiedSenderUid(verifiedOwnerUid, item.senderUid);
+      const resolvedIdentityState = resolvedSenderUid
+        ? ('verified' as const)
+        : item.identityVerificationState;
       if (
         resolvedPath === item.savedPath &&
         isSaved === Boolean(item.savedLocally) &&
-        resolvedSenderUid === item.senderUid
+        resolvedSenderUid === item.senderUid &&
+        resolvedIdentityState === item.identityVerificationState
       ) {
         return item;
       }
       return {
         ...item,
         senderUid: resolvedSenderUid,
+        identityVerificationState: resolvedIdentityState,
         savedPath: resolvedPath,
         savedLocally: isSaved,
       };
@@ -1973,60 +2019,25 @@ function OfficeDeskWorkspace({
       };
     }
 
-    for (const id of dueIds) {
-      tracker.markInFlight(id);
-    }
-
     let cancelled = false;
-    const runReceiptReconciliation = async () => {
-      const batchSize = 5;
-      let soonestRetryMs: number | null = nextDueDelayMs;
-
-      for (let i = 0; i < dueIds.length; i += batchSize) {
-        if (cancelled) {
-          for (let j = i; j < dueIds.length; j++) {
-            tracker.clearInFlight(dueIds[j]);
-          }
-          return;
-        }
-        const slice = dueIds.slice(i, i + batchSize);
-        const results = await Promise.all(
-          slice.map(async (id) => ({
-            id,
-            outcome: await fetchVerifiedSentReceiptStatus(id),
-          }))
-        );
-        if (cancelled) {
-          for (const res of results) {
-            tracker.clearInFlight(res.id);
-          }
-          return;
-        }
-
-        const verifiedBatch = new Map<string, string>();
-        for (const res of results) {
-          const recorded = tracker.recordLookupOutcome(res.id, res.outcome);
-          if (recorded.verifiedUid) {
-            verifiedBatch.set(res.id, recorded.verifiedUid);
-          } else if (typeof recorded.scheduledRetryInMs === 'number') {
-            if (soonestRetryMs === null || recorded.scheduledRetryInMs < soonestRetryMs) {
-              soonestRetryMs = recorded.scheduledRetryInMs;
-            }
-          }
-        }
-
-        if (verifiedBatch.size > 0) {
-          applyVerifiedReceiptOwners(verifiedBatch);
-        }
-      }
-
-      if (!cancelled) {
-        scheduleNextRetry(soonestRetryMs);
-      }
-    };
-
     // Uses structured fetchVerifiedSentReceiptStatus (upgraded from nullable fetchVerifiedSentReceiptSenderUid)
-    void runReceiptReconciliation();
+    // and marks IDs in-flight strictly per running batch of 5 with safe finally cleanup.
+    void runReceiptReconciliationBatch({
+      tracker,
+      dueIds,
+      batchSize: 5,
+      initialSoonestRetryMs: nextDueDelayMs,
+      isCancelled: () => cancelled,
+      lookup: (id) => fetchVerifiedSentReceiptStatus(id),
+      onVerifiedBatch: (verifiedBatch) => {
+        applyVerifiedReceiptOwners(verifiedBatch);
+      },
+    }).then((result) => {
+      if (!cancelled && !result.cancelled) {
+        scheduleNextRetry(result.soonestRetryMs);
+      }
+    });
+
     return () => {
       cancelled = true;
       if (retryTimer !== null) clearTimeout(retryTimer);

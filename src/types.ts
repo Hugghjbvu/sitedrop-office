@@ -55,6 +55,7 @@ export interface VoiceNoteAttachment {
 
 export type StorageAccessMode = 'private' | 'legacy-public';
 export type MessageVisibility = 'private' | 'legacy-shared';
+export type TransferIdentityState = 'verified' | 'pending' | 'legacy';
 
 export interface OfficeOperator {
   uid: string;
@@ -97,6 +98,7 @@ export interface FileTransfer {
   id: string;
   officeId: string;
   senderUid?: string;
+  identityVerificationState?: TransferIdentityState;
   recipientUid?: string;
   senderRole: SenderRole;
   senderName: string;

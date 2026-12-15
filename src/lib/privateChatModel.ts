@@ -16,12 +16,14 @@ export interface StaffDirectoryEntry {
 }
 
 export interface PrivateStaffThread {
-  /** Strictly `uid:${uid}` for authenticated private users, or `legacy:...` for pre-upgrade shared threads. */
+  /** Strictly `uid:${uid}` for authenticated private users, `pending:...` for new unverified LAN transfers awaiting receipt verification, or `legacy:...` for pre-upgrade archived history. */
   key: string;
-  /** Verified persistent Firebase UID for private one-to-one delivery (undefined ONLY for legacy shared threads). */
+  /** Verified persistent Firebase UID for private one-to-one delivery (undefined for pending/legacy threads). */
   recipientUid?: string;
-  /** True ONLY for pre-upgrade shared/unauthenticated records that lack a verified Firebase UID. */
+  /** True ONLY for historical pre-upgrade archived records that lack a verified Firebase UID. */
   isLegacy: boolean;
+  /** True for newly received unverified LAN transfers awaiting server-confirmed receipt verification (NOT archived). */
+  isPendingVerification?: boolean;
   senderRole: SenderRole;
   senderName: string;
   /** Base display name (e.g. "Subhan Ali"). */
@@ -65,13 +67,22 @@ export function getReturnPreviewSummary(ret: OfficeReturn): string {
   return ret.fileName;
 }
 
+export function isPendingVerificationTransfer(
+  item: Pick<FileTransfer, 'senderUid' | 'identityVerificationState'>
+): boolean {
+  return !isValidUid(item.senderUid) && item.identityVerificationState === 'pending';
+}
+
 export function getPrivateTransferThreadKey(
-  item: Pick<FileTransfer, 'senderUid' | 'senderRole' | 'senderName'>
+  item: Pick<FileTransfer, 'senderUid' | 'senderRole' | 'senderName' | 'identityVerificationState'>
 ): string {
   if (isValidUid(item.senderUid)) {
     return `uid:${item.senderUid.trim()}`;
   }
   const cleanName = item.senderName.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (isPendingVerificationTransfer(item)) {
+    return cleanName ? `pending:${item.senderRole}:${cleanName}` : `pending:${item.senderRole}`;
+  }
   return cleanName ? `legacy:${item.senderRole}:${cleanName}` : `legacy:${item.senderRole}`;
 }
 
@@ -140,6 +151,7 @@ export function createDraftPrivateThread(entry: StaffDirectoryEntry): PrivateSta
     key: entry.key,
     recipientUid: entry.uid,
     isLegacy: false,
+    isPendingVerification: false,
     senderRole: entry.role,
     senderName: entry.senderName,
     displayName: entry.displayName,
@@ -155,8 +167,8 @@ export function createDraftPrivateThread(entry: StaffDirectoryEntry): PrivateSta
 }
 
 /**
- * Builds active per-UID staff conversations AND keeps unverified legacy shared history
- * cleanly separated.
+ * Builds active per-UID staff conversations AND keeps newly received unverified LAN transfers
+ * in a temporary pending-verification state while preserving historical legacy archives.
  *
  * Guarantees:
  * - Creating an account NEVER creates a visible chat (only actual transfers, messages,
@@ -164,10 +176,13 @@ export function createDraftPrivateThread(entry: StaffDirectoryEntry): PrivateSta
  * - Never uses `profile.updatedAt` as message time; sorts strictly by actual latest message time.
  * - Two users with identical names and roles (e.g. two "Subhan Ali" both "Office Staff")
  *   ALWAYS appear as two separate conversations keyed by `uid:${uid}`.
- * - Legacy unauthenticated transfers/returns (missing `senderUid` / `recipientUid`) are NEVER
- *   assigned to a private user based on display name or role.
- * - Optional `trustedSenderUidByTransferId` recovers verified ownership ONLY by exact matching
- *   transfer ID from server-enforced Firestore records.
+ * - Newly received unverified LAN transfers (`identityVerificationState === 'pending'`) stay
+ *   in a temporary read-only `isPendingVerification: true` bucket rather than immediately
+ *   appearing inside Legacy Archived Chats.
+ * - Unverified transfers (pending or legacy) are NEVER merged into a private user by display name.
+ * - Optional `trustedSenderUidByTransferId` automatically reconciles BOTH pending and previously
+ *   archived transfers into `uid:${verifiedUid}` ONLY by exact matching transfer ID from
+ *   server-enforced Firestore records.
  */
 export function buildPrivateStaffThreads(params: {
   staffProfiles: readonly StaffProfile[];
@@ -186,8 +201,8 @@ export function buildPrivateStaffThreads(params: {
 
   const map = new Map<string, PrivateStaffThread>();
 
-  // 1. Attach incoming transfers strictly by verified senderUid
-  //    (or to a separate read-only legacy bucket if no verified senderUid exists)
+  // 1. Attach incoming transfers strictly by verified senderUid, temporary pending-verification
+  //    state, or separate read-only legacy archive bucket.
   for (const rawItem of params.transfers) {
     const directUid = sanitizeUid(rawItem.senderUid);
     const recoveredUid =
@@ -196,11 +211,12 @@ export function buildPrivateStaffThreads(params: {
         : '';
     const effectiveUid = directUid || recoveredUid;
     const hasUid = Boolean(effectiveUid);
-    const item =
-      hasUid && effectiveUid !== rawItem.senderUid
-        ? { ...rawItem, senderUid: effectiveUid }
+    const item: FileTransfer =
+      hasUid && (effectiveUid !== rawItem.senderUid || rawItem.identityVerificationState !== 'verified')
+        ? { ...rawItem, senderUid: effectiveUid, identityVerificationState: 'verified' }
         : rawItem;
 
+    const isPending = !hasUid && isPendingVerificationTransfer(item);
     const key = getPrivateTransferThreadKey(item);
     const itemMs = item.createdAt ? item.createdAt.toMillis() : 0;
     const profile = effectiveUid ? profileByUid.get(effectiveUid) : undefined;
@@ -219,7 +235,8 @@ export function buildPrivateStaffThreads(params: {
       map.set(key, {
         key,
         recipientUid: hasUid ? effectiveUid : undefined,
-        isLegacy: !hasUid,
+        isLegacy: !hasUid && !isPending,
+        isPendingVerification: isPending,
         senderRole,
         senderName,
         displayName,
@@ -272,6 +289,7 @@ export function buildPrivateStaffThreads(params: {
         key,
         recipientUid: hasUid ? cleanRecipientUid : undefined,
         isLegacy: !hasUid,
+        isPendingVerification: false,
         senderRole,
         senderName,
         displayName,
@@ -304,24 +322,30 @@ export function buildPrivateStaffThreads(params: {
     nameToUids.set(norm, uids);
   }
   for (const thread of threads) {
-    if (thread.isLegacy || !thread.recipientUid) continue;
+    if (thread.isLegacy || thread.isPendingVerification || !thread.recipientUid) continue;
     const norm = thread.displayName.trim().toLowerCase();
     const uids = nameToUids.get(norm) ?? new Set<string>();
     uids.add(thread.recipientUid);
     nameToUids.set(norm, uids);
   }
   for (const thread of threads) {
-    if (thread.isLegacy || !thread.recipientUid) continue;
+    if (thread.isLegacy || thread.isPendingVerification || !thread.recipientUid) continue;
     const norm = thread.displayName.trim().toLowerCase();
     if ((nameToUids.get(norm)?.size ?? 0) > 1) {
       thread.disambiguationTag = `#${thread.recipientUid.slice(-4).toUpperCase()}`;
     }
   }
 
-  // 4. Sort: verified active conversations first, archived legacy second;
-  //    strictly ordered by actual latest message time descending.
+  // 4. Sort: verified active conversations first, pending verification second, archived legacy last;
+  //    strictly ordered by actual latest message time descending within each tier.
+  const tierRank = (t: PrivateStaffThread): number => {
+    if (t.isLegacy) return 2;
+    if (t.isPendingVerification) return 1;
+    return 0;
+  };
   threads.sort((a, b) => {
-    if (a.isLegacy !== b.isLegacy) return a.isLegacy ? 1 : -1;
+    const rankDiff = tierRank(a) - tierRank(b);
+    if (rankDiff !== 0) return rankDiff;
     if (b.latestMs !== a.latestMs) return b.latestMs - a.latestMs;
     return a.displayName.localeCompare(b.displayName);
   });
@@ -331,7 +355,7 @@ export function buildPrivateStaffThreads(params: {
 
 /**
  * Resolves the exact private send destination for the currently open chat.
- * NEVER falls back to role-based delivery when recipient identity is missing or ambiguous.
+ * NEVER falls back to role-based delivery when recipient identity is missing, pending, or ambiguous.
  */
 export function resolvePrivateSendDestination(
   activeThread: PrivateStaffThread | null,
@@ -345,6 +369,18 @@ export function resolvePrivateSendDestination(
       recipientRole: 'Office Staff',
       destinationLabel: 'Select an individual chat to send privately',
       blockedReason: 'Select a specific person from the sidebar to send privately.',
+    };
+  }
+
+  if (activeThread.isPendingVerification) {
+    return {
+      canSend: false,
+      recipientUid: null,
+      recipientName: activeThread.displayName,
+      recipientRole: activeThread.senderRole,
+      destinationLabel: 'Verifying sender identity…',
+      blockedReason:
+        'Verifying sender identity with SiteDrop. Once confirmed, this transfer will move into the sender’s verified private chat automatically.',
     };
   }
 

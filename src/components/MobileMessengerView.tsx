@@ -600,6 +600,54 @@ export function MobileMessengerView({
   // Listen to live Network Information API ("change"), online, offline, and visibilitychange events.
   // Flush local sent items immediately and smoothly re-sync Firestore receipts on Wi-Fi <-> Cellular transitions
   // without ever clearing cached conversation history.
+  const receiptRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const runReceiptOutboxFlushRef = useRef<(options?: { forceAll?: boolean }) => void>(() => {});
+
+  const scheduleReceiptOutboxRetry = useCallback((delayMs: number) => {
+    if (!isMountedRef.current) return;
+    if (receiptRetryTimerRef.current !== null) {
+      clearTimeout(receiptRetryTimerRef.current);
+      receiptRetryTimerRef.current = null;
+    }
+    const clampedDelay = Math.max(500, Math.min(120_000, Math.round(delayMs)));
+    receiptRetryTimerRef.current = setTimeout(() => {
+      receiptRetryTimerRef.current = null;
+      if (!isMountedRef.current) return;
+      runReceiptOutboxFlushRef.current({ forceAll: false });
+    }, clampedDelay);
+  }, []);
+
+  const runReceiptOutboxFlush = useCallback(
+    (options?: { forceAll?: boolean }) => {
+      if (!isFirebaseAuthed || !currentUserUid) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (receiptRetryTimerRef.current !== null) {
+        clearTimeout(receiptRetryTimerRef.current);
+        receiptRetryTimerRef.current = null;
+      }
+      void flushPendingSentReceipts(currentUserUid, options).then((res) => {
+        if (!isMountedRef.current) return;
+        if (res.remainingCount > 0 && res.nextRetryInMs !== null) {
+          scheduleReceiptOutboxRetry(res.nextRetryInMs);
+        }
+      });
+    },
+    [currentUserUid, isFirebaseAuthed, scheduleReceiptOutboxRetry]
+  );
+
+  useEffect(() => {
+    runReceiptOutboxFlushRef.current = runReceiptOutboxFlush;
+  }, [runReceiptOutboxFlush]);
+
+  useEffect(() => {
+    return () => {
+      if (receiptRetryTimerRef.current !== null) {
+        clearTimeout(receiptRetryTimerRef.current);
+        receiptRetryTimerRef.current = null;
+      }
+    };
+  }, []);
+
   useEffect(() => {
     return subscribeNetworkChanges((nextKind) => {
       const prevKind = prevNetworkKindRef.current;
@@ -610,11 +658,11 @@ export function MobileMessengerView({
       if (nextKind !== 'offline' && prevKind !== nextKind) {
         setReceiptSyncEpoch((epoch) => epoch + 1);
         if (isFirebaseAuthed) {
-          void flushPendingSentReceipts(currentUserUid);
+          runReceiptOutboxFlush({ forceAll: true });
         }
       }
     });
-  }, [currentUserUid, isFirebaseAuthed]);
+  }, [currentUserUid, isFirebaseAuthed, runReceiptOutboxFlush]);
 
   // Direct Wi-Fi background preconnector (silently pre-connects on Wi-Fi, completely skipped on cellular SIM)
   useEffect(() => {
@@ -752,29 +800,25 @@ export function MobileMessengerView({
     });
   }, [currentUserUid, isFirebaseAuthed, receiptSyncEpoch]);
 
-  // Flush any queued sentReceipts (e.g. created while offline on LAN or during network handoff)
-  // on mount, reconnect, app resume, and window focus.
+  // Flush any queued sentReceipts (e.g. created while offline on LAN, during network handoff,
+  // or after transient write failures) on mount, reconnect, app resume, and window focus,
+  // with automatic periodic exponential-backoff retries while online.
   useEffect(() => {
     if (!isFirebaseAuthed) return;
 
-    const triggerFlush = () => {
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-      void flushPendingSentReceipts(currentUserUid);
-    };
-
-    triggerFlush();
+    runReceiptOutboxFlush({ forceAll: true });
 
     const handleOnline = () => {
       setReceiptSyncEpoch((epoch) => epoch + 1);
-      triggerFlush();
+      runReceiptOutboxFlush({ forceAll: true });
     };
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
-        triggerFlush();
+        runReceiptOutboxFlush({ forceAll: true });
       }
     };
     const handleFocus = () => {
-      triggerFlush();
+      runReceiptOutboxFlush({ forceAll: true });
     };
 
     window.addEventListener('online', handleOnline);
@@ -785,7 +829,7 @@ export function MobileMessengerView({
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('focus', handleFocus);
     };
-  }, [currentUserUid, isFirebaseAuthed]);
+  }, [currentUserUid, isFirebaseAuthed, runReceiptOutboxFlush]);
 
   const appendFiles = useCallback(
     (incomingFiles: File[], options?: { fromShare?: boolean }) => {
@@ -1101,6 +1145,7 @@ export function MobileMessengerView({
         );
         setLocalSentItems(nextLocal);
         setUrgent(false);
+        runReceiptOutboxFlush({ forceAll: false });
       } catch (err) {
         setErrorMsg(mapMobileSendError(err));
       } finally {
@@ -1114,6 +1159,7 @@ export function MobileMessengerView({
       profile.avatar,
       profile.name,
       profile.role,
+      runReceiptOutboxFlush,
       submitting,
       targetPc,
       taskTag,
@@ -1219,6 +1265,7 @@ export function MobileMessengerView({
           { immediate: true }
         );
         setLocalSentItems(nextLocal);
+        runReceiptOutboxFlush({ forceAll: false });
         setNote('');
         setUrgent(false);
       } catch (err) {
@@ -1482,6 +1529,10 @@ export function MobileMessengerView({
               taskTag: sentTag,
               targetPc: sentTarget,
               mode: 'wifi',
+            }).then((writeState) => {
+              if (writeState === 'queued') {
+                scheduleReceiptOutboxRetry(1_500);
+              }
             });
           }
 
@@ -1544,6 +1595,10 @@ export function MobileMessengerView({
               taskTag: sentTag,
               targetPc: sentTarget,
               mode: 'wifi',
+            }).then((writeState) => {
+              if (writeState === 'queued') {
+                scheduleReceiptOutboxRetry(1_500);
+              }
             });
           }
         },
@@ -1560,6 +1615,8 @@ export function MobileMessengerView({
           dequeuePendingSentReceipt(currentUserUid, qItem.transferId);
         }
       }
+      // Ensure any remaining queued receipts from this batch have an active retry scheduled
+      runReceiptOutboxFlush({ forceAll: false });
 
       if (result.canceled) {
         setPendingOutgoing((prev) => {

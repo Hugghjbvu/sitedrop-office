@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   onSnapshot,
@@ -42,7 +43,11 @@ import { getPrivateTransferThreadKey } from './privateChatModel';
 import {
   dequeuePendingSentReceipt,
   enqueuePendingSentReceipt,
+  getNextPendingSentReceiptDelayMs,
   loadPendingSentReceipts,
+  markPendingSentReceiptRetry,
+  resetPendingSentReceiptsBackoff,
+  selectDuePendingSentReceipts,
   type PendingSentReceiptRecord,
   type SentReceiptWriteInput,
 } from './sentReceiptOutbox';
@@ -241,7 +246,94 @@ function extractFirestoreErrorCode(error: unknown): string {
   return '';
 }
 
-async function writeNormalizedSentReceiptToFirestore(
+const RECEIPT_FIRESTORE_OP_TIMEOUT_MS = 12_000;
+const inFlightReceiptWrites = new Map<string, Promise<'confirmed' | 'queued'>>();
+
+function withOperationTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      const err = new Error(`${label} timed out`) as Error & { code?: string };
+      err.code = 'deadline-exceeded';
+      reject(err);
+    }, timeoutMs);
+
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+/**
+ * Validates a server-confirmed Firestore `sentReceipts/{transferId}` document payload.
+ * Strictly requires:
+ * - matching `officeId` (when present),
+ * - exact matching `transferId === expectedTransferId` (when `transferId` is present),
+ * - valid server-enforced `senderUid`.
+ */
+export function validateServerSentReceiptData(
+  expectedTransferId: string,
+  data: Record<string, unknown> | undefined
+): SentReceiptLookupOutcome {
+  const cleanId = typeof expectedTransferId === 'string' ? expectedTransferId.trim() : '';
+  if (!cleanId || cleanId.includes('/') || cleanId.length > 128 || !data) {
+    return { status: 'missing' };
+  }
+  const officeId = typeof data.officeId === 'string' ? data.officeId.trim() : '';
+  if (officeId && officeId !== SHARED_OFFICE_ID) {
+    return { status: 'missing' };
+  }
+  const receiptTransferId = typeof data.transferId === 'string' ? data.transferId.trim() : '';
+  if (receiptTransferId && receiptTransferId !== cleanId) {
+    return { status: 'missing' };
+  }
+  const verifiedUid = sanitizeUid(data.senderUid);
+  if (!verifiedUid || !isValidUid(verifiedUid)) {
+    return { status: 'missing' };
+  }
+  return { status: 'verified', senderUid: verifiedUid };
+}
+
+/**
+ * Creates a deduplicated async runner keyed by `uid:transferId` so concurrent writes
+ * (e.g. parallel LAN pre-write + onItemConfirmed + periodic outbox flush) share one
+ * single in-flight write and always clean up in `finally`.
+ */
+export function createDeduplicatedReceiptWriter<T>(
+  execute: (record: PendingSentReceiptRecord) => Promise<T>
+): (record: PendingSentReceiptRecord) => Promise<T> {
+  const active = new Map<string, Promise<T>>();
+  return (record: PendingSentReceiptRecord): Promise<T> => {
+    const key = `${record.senderUid}:${record.transferId}`;
+    const existing = active.get(key);
+    if (existing) return existing;
+
+    const run = Promise.resolve()
+      .then(() => execute(record))
+      .finally(() => {
+        if (active.get(key) === run) {
+          active.delete(key);
+        }
+      });
+    active.set(key, run);
+    return run;
+  };
+}
+
+async function performSentReceiptWriteToFirestore(
   record: PendingSentReceiptRecord
 ): Promise<'confirmed' | 'queued'> {
   const authedUid = sanitizeUid(auth.currentUser?.uid);
@@ -271,14 +363,18 @@ async function writeNormalizedSentReceiptToFirestore(
 
   try {
     // Fast path: write directly without an extra ensureSharedOffice() round-trip
-    await setDoc(receiptRef, payload);
+    await withOperationTimeout(
+      setDoc(receiptRef, payload),
+      RECEIPT_FIRESTORE_OP_TIMEOUT_MS,
+      'sentReceipt setDoc'
+    );
     dequeuePendingSentReceipt(record.senderUid, record.transferId);
     return 'confirmed';
   } catch (firstErr) {
     const code = extractFirestoreErrorCode(firstErr);
     // Staff rules allow `create` only (operators update). If LAN pre-write already created
-    // this receipt (e.g. before Cloud fallback on the same transferId), verify ownership
-    // via getDoc and treat as confirmed.
+    // this receipt (e.g. before Cloud fallback on the same transferId), verify server-confirmed
+    // ownership via getDocFromServer and treat as confirmed.
     if (
       code === 'permission-denied' ||
       code.endsWith('/permission-denied') ||
@@ -286,10 +382,17 @@ async function writeNormalizedSentReceiptToFirestore(
       code.endsWith('/already-exists')
     ) {
       try {
-        const existingSnap = await getDoc(receiptRef);
+        const existingSnap = await withOperationTimeout(
+          getDocFromServer(receiptRef),
+          RECEIPT_FIRESTORE_OP_TIMEOUT_MS,
+          'sentReceipt verify'
+        );
         if (existingSnap.exists()) {
-          const existingUid = sanitizeUid(existingSnap.data()?.senderUid);
-          if (existingUid === record.senderUid) {
+          const validated = validateServerSentReceiptData(
+            record.transferId,
+            existingSnap.data() as Record<string, unknown>
+          );
+          if (validated.status === 'verified' && validated.senderUid === record.senderUid) {
             dequeuePendingSentReceipt(record.senderUid, record.transferId);
             return 'confirmed';
           }
@@ -299,63 +402,117 @@ async function writeNormalizedSentReceiptToFirestore(
       }
 
       try {
-        await ensureSharedOffice();
-        await setDoc(receiptRef, payload);
+        await withOperationTimeout(
+          ensureSharedOffice(),
+          RECEIPT_FIRESTORE_OP_TIMEOUT_MS,
+          'ensureSharedOffice'
+        );
+        await withOperationTimeout(
+          setDoc(receiptRef, payload),
+          RECEIPT_FIRESTORE_OP_TIMEOUT_MS,
+          'sentReceipt retry setDoc'
+        );
         dequeuePendingSentReceipt(record.senderUid, record.transferId);
         return 'confirmed';
       } catch {
+        markPendingSentReceiptRetry(record.senderUid, record.transferId);
         return 'queued';
       }
     }
 
-    // Transient/network error — keep durably queued in outbox for reconnect/resume retry
+    // Transient/network/timeout error — keep durably queued in outbox with exponential backoff
+    markPendingSentReceiptRetry(record.senderUid, record.transferId);
+    return 'queued';
+  }
+}
+
+function writeNormalizedSentReceiptToFirestore(
+  record: PendingSentReceiptRecord
+): Promise<'confirmed' | 'queued'> {
+  const key = `${record.senderUid}:${record.transferId}`;
+  const existing = inFlightReceiptWrites.get(key);
+  if (existing) {
+    return existing;
+  }
+
+  const run = performSentReceiptWriteToFirestore(record).finally(() => {
+    if (inFlightReceiptWrites.get(key) === run) {
+      inFlightReceiptWrites.delete(key);
+    }
+  });
+  inFlightReceiptWrites.set(key, run);
+  return run;
+}
+
+/**
+ * Durably records a TLS-protected Firestore `sentReceipts/{transferId}` (where Security Rules
+ * enforce `senderUid == request.auth.uid`). Persists into a UID-scoped local outbox first,
+ * deduplicates concurrent writes per transferId, and schedules exponential backoff on failure
+ * so offline LAN sends or transient mobile network drops automatically sync.
+ */
+export async function writeSentReceiptBestEffort(
+  params: SentReceiptWriteInput
+): Promise<'confirmed' | 'queued'> {
+  const normalized = enqueuePendingSentReceipt(params);
+  if (!normalized) return 'confirmed';
+  try {
+    return await writeNormalizedSentReceiptToFirestore(normalized);
+  } catch {
+    markPendingSentReceiptRetry(normalized.senderUid, normalized.transferId);
     return 'queued';
   }
 }
 
 /**
- * Durably records a TLS-protected Firestore `sentReceipts/{transferId}` (where Security Rules
- * enforce `senderUid == request.auth.uid`). Persists into a UID-scoped local outbox first so
- * offline LAN sends or transient mobile network drops automatically sync on reconnect/resume.
- */
-export async function writeSentReceiptBestEffort(
-  params: SentReceiptWriteInput
-): Promise<void> {
-  const normalized = enqueuePendingSentReceipt(params);
-  if (!normalized) return;
-  try {
-    await writeNormalizedSentReceiptToFirestore(normalized);
-  } catch {
-    // Kept in local outbox for automatic retry; never fails a delivered file transfer
-  }
-}
-
-/**
- * Flushes any queued UID-scoped `sentReceipts` created while offline on LAN or during
- * Wi-Fi <-> Cellular transitions. Safe to call on mount, online, visibilitychange, and network change.
+ * Flushes due queued UID-scoped `sentReceipts` created while offline on LAN, during
+ * Wi-Fi <-> Cellular transitions, or after transient write failures.
+ * Pass `{ forceAll: true }` on reconnect/resume/network switch to reset backoff immediately.
  */
 export async function flushPendingSentReceipts(
-  uid: string
-): Promise<{ confirmedIds: string[]; remainingCount: number }> {
+  uid: string,
+  options?: { forceAll?: boolean }
+): Promise<{ confirmedIds: string[]; remainingCount: number; nextRetryInMs: number | null }> {
   const cleanUid = sanitizeUid(uid);
-  if (!cleanUid) return { confirmedIds: [], remainingCount: 0 };
+  if (!cleanUid) return { confirmedIds: [], remainingCount: 0, nextRetryInMs: null };
 
-  const pending = loadPendingSentReceipts(cleanUid);
-  if (pending.length === 0) return { confirmedIds: [], remainingCount: 0 };
+  if (options?.forceAll) {
+    resetPendingSentReceiptsBackoff(cleanUid);
+  }
+
+  const { due, nextRetryInMs: initialNextRetryInMs, totalCount } =
+    selectDuePendingSentReceipts(cleanUid);
+  if (totalCount === 0) {
+    return { confirmedIds: [], remainingCount: 0, nextRetryInMs: null };
+  }
 
   const authedUid = sanitizeUid(auth.currentUser?.uid);
   if (!authedUid || authedUid !== cleanUid) {
-    return { confirmedIds: [], remainingCount: pending.length };
+    return {
+      confirmedIds: [],
+      remainingCount: totalCount,
+      nextRetryInMs: getNextPendingSentReceiptDelayMs(cleanUid),
+    };
   }
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return { confirmedIds: [], remainingCount: pending.length };
+    return {
+      confirmedIds: [],
+      remainingCount: totalCount,
+      nextRetryInMs: getNextPendingSentReceiptDelayMs(cleanUid),
+    };
+  }
+  if (due.length === 0) {
+    return {
+      confirmedIds: [],
+      remainingCount: totalCount,
+      nextRetryInMs: initialNextRetryInMs,
+    };
   }
 
   const confirmedIds: string[] = [];
   const batchSize = 4;
-  for (let i = 0; i < pending.length; i += batchSize) {
+  for (let i = 0; i < due.length; i += batchSize) {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) break;
-    const slice = pending.slice(i, i + batchSize);
+    const slice = due.slice(i, i + batchSize);
     const results = await Promise.all(
       slice.map(async (record) => ({
         transferId: record.transferId,
@@ -370,14 +527,15 @@ export async function flushPendingSentReceipts(
   }
 
   const remainingCount = loadPendingSentReceipts(cleanUid).length;
-  return { confirmedIds, remainingCount };
+  const nextRetryInMs = getNextPendingSentReceiptDelayMs(cleanUid);
+  return { confirmedIds, remainingCount, nextRetryInMs };
 }
 
 /**
- * Structured lookup of the server-verified sender UID from Firestore `sentReceipts/{transferId}`
- * where Security Rules strictly enforce `senderUid == request.auth.uid` over TLS.
- * Distinguishes `'verified'`, `'missing'`, and `'error'` so callers never mark failed or
- * not-yet-written receipt lookups as reconciled.
+ * Structured, server-confirmed lookup of the verified sender UID from Firestore
+ * `sentReceipts/{transferId}` where Security Rules strictly enforce `senderUid == request.auth.uid`.
+ * Uses `getDocFromServer` with a finite timeout and strict `transferId` matching so stale cache
+ * misses, mismatched IDs, or offline errors can never poison identity reconciliation.
  */
 export async function fetchVerifiedSentReceiptStatus(
   transferId: string
@@ -394,12 +552,14 @@ export async function fetchVerifiedSentReceiptStatus(
   }
   try {
     const receiptRef = doc(db, 'offices', SHARED_OFFICE_ID, 'sentReceipts', cleanId);
-    const snap = await getDoc(receiptRef);
+    const snap = await withOperationTimeout(
+      getDocFromServer(receiptRef),
+      RECEIPT_FIRESTORE_OP_TIMEOUT_MS,
+      'sentReceipt getDocFromServer'
+    );
     if (!snap.exists()) return { status: 'missing' };
-    const data = snap.data();
-    const verifiedUid = sanitizeUid(data?.senderUid);
-    if (!verifiedUid) return { status: 'missing' };
-    return { status: 'verified', senderUid: verifiedUid };
+    if (snap.id !== cleanId) return { status: 'missing' };
+    return validateServerSentReceiptData(cleanId, snap.data() as Record<string, unknown>);
   } catch (err) {
     return {
       status: 'error',
@@ -425,6 +585,7 @@ export async function fetchVerifiedSentReceiptSenderUid(
  * (protected by `isOfficeOperator()` in firestore.rules) so Fast LAN transfers arriving
  * before the mobile receipt write completes are automatically reconciled the instant
  * the verified receipt lands in Firestore.
+ * Strictly validates `docSnap.id`, matching `transferId`, and skips unconfirmed local writes.
  */
 export function subscribeRecentOfficeSentReceipts(
   onChange: (ownerByTransferId: Map<string, string>) => void
@@ -441,14 +602,13 @@ export function subscribeRecentOfficeSentReceipts(
       if (snapshot.metadata.fromCache && snapshot.empty) return;
       const owners = new Map<string, string>();
       for (const docSnap of snapshot.docs) {
-        const data = docSnap.data();
-        const verifiedUid = sanitizeUid(data?.senderUid);
-        if (!verifiedUid) continue;
-        owners.set(docSnap.id, verifiedUid);
-        const rawTransferId = typeof data?.transferId === 'string' ? data.transferId.trim() : '';
-        if (rawTransferId && !rawTransferId.includes('/')) {
-          owners.set(rawTransferId, verifiedUid);
-        }
+        if (docSnap.metadata.hasPendingWrites) continue;
+        const validated = validateServerSentReceiptData(
+          docSnap.id,
+          docSnap.data() as Record<string, unknown>
+        );
+        if (validated.status !== 'verified') continue;
+        owners.set(docSnap.id, validated.senderUid);
       }
       onChange(owners);
     },

@@ -234,6 +234,15 @@ const SidebarThreadRow = memo(function SidebarThreadRow({
                 {thread.disambiguationTag}
               </span>
             )}
+            {thread.isPendingVerification && (
+              <span
+                title="Verifying sender identity via SiteDrop"
+                aria-label="Verifying sender identity"
+                className="text-amber-500 inline-flex items-center shrink-0"
+              >
+                <Loader2 className="w-3 h-3 animate-spin" />
+              </span>
+            )}
             {thread.isLegacy && (
               <span
                 title="Read-only archived conversation from before private UID messaging"
@@ -641,13 +650,24 @@ export function DesktopMessengerView({
     });
   }, [senderThreads, quickFilter, searchQuery]);
 
-  // Separate verified private UID conversations from legacy shared read-only conversations
+  // Separate verified private UID conversations, temporary pending-verification LAN threads,
+  // and legacy shared read-only archived conversations.
   const privateSidebarThreads = useMemo(
-    () => visibleSidebarThreads.filter((thread) => !thread.isLegacy),
+    () =>
+      visibleSidebarThreads.filter(
+        (thread) => !thread.isLegacy && !thread.isPendingVerification
+      ),
+    [visibleSidebarThreads]
+  );
+  const pendingVerificationThreads = useMemo(
+    () => visibleSidebarThreads.filter((thread) => Boolean(thread.isPendingVerification)),
     [visibleSidebarThreads]
   );
   const archivedSidebarThreads = useMemo(
-    () => visibleSidebarThreads.filter((thread) => thread.isLegacy),
+    () =>
+      visibleSidebarThreads.filter(
+        (thread) => thread.isLegacy && !thread.isPendingVerification
+      ),
     [visibleSidebarThreads]
   );
   const archivedPendingTotal = useMemo(
@@ -658,7 +678,9 @@ export function DesktopMessengerView({
     archivedExpanded ||
     (searchQuery.trim().length > 0 &&
       privateSidebarThreads.length === 0 &&
+      pendingVerificationThreads.length === 0 &&
       archivedSidebarThreads.length > 0);
+  const selectedPendingTransferIdsRef = useRef<string[]>([]);
 
   // Group PC-to-PC messages per peer PC + compute online status & unread counts
   const officePcThreads = useMemo(() => {
@@ -807,8 +829,31 @@ export function DesktopMessengerView({
 
     if (showAllInbox && selectedThreadKey === 'ALL') return;
     if (selectedThreadKey && selectedThreadKey !== 'ALL' && !selectedThreadKey.startsWith('PC:')) {
-      const stillExists = senderThreads.some((t) => t.key === selectedThreadKey);
-      if (stillExists) return;
+      const existingSelected = senderThreads.find((t) => t.key === selectedThreadKey);
+      if (existingSelected) {
+        if (existingSelected.isPendingVerification) {
+          selectedPendingTransferIdsRef.current = existingSelected.transfers.map((t) => t.id);
+        } else {
+          selectedPendingTransferIdsRef.current = [];
+        }
+        return;
+      }
+      // If a viewed pending-verification thread was just reconciled into a verified private chat,
+      // follow its transfer smoothly into the verified `uid:${uid}` conversation.
+      if (selectedThreadKey.startsWith('pending:') && selectedPendingTransferIdsRef.current.length > 0) {
+        const trackedIds = new Set(selectedPendingTransferIdsRef.current);
+        const reconciledThread = senderThreads.find(
+          (t) =>
+            !t.isLegacy &&
+            !t.isPendingVerification &&
+            t.transfers.some((tr) => trackedIds.has(tr.id))
+        );
+        selectedPendingTransferIdsRef.current = [];
+        if (reconciledThread) {
+          setSelectedThreadKey(reconciledThread.key);
+          return;
+        }
+      }
       if (
         draftChatUid &&
         selectedThreadKey === `uid:${draftChatUid}` &&
@@ -2259,7 +2304,9 @@ export function DesktopMessengerView({
                     </div>
                   ))}
                 </div>
-              ) : privateSidebarThreads.length === 0 && archivedSidebarThreads.length === 0 ? (
+              ) : privateSidebarThreads.length === 0 &&
+                pendingVerificationThreads.length === 0 &&
+                archivedSidebarThreads.length === 0 ? (
                 <div className="px-4 py-8 text-center space-y-2.5">
                   <p className="text-xs text-slate-400">No active chats</p>
                   {staffDirectory.length > 0 && (
@@ -2286,6 +2333,37 @@ export function DesktopMessengerView({
                       onSelect={handleSelectThreadKey}
                     />
                   ))}
+
+                  {/* Temporary Verification-Pending LAN Transfers (Never classified as Legacy Archived) */}
+                  {pendingVerificationThreads.length > 0 && (
+                    <div
+                      className={
+                        privateSidebarThreads.length > 0
+                          ? 'pt-2 mt-2 border-t border-slate-100'
+                          : ''
+                      }
+                    >
+                      <div className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px] font-semibold text-amber-700">
+                        <span className="inline-flex items-center gap-1.5 min-w-0">
+                          <Loader2 className="w-3 h-3 animate-spin text-amber-500 shrink-0" />
+                          <span className="truncate">Verifying sender</span>
+                        </span>
+                        <span className="font-mono tabular-nums text-amber-600/80">
+                          {pendingVerificationThreads.length}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 space-y-0.5">
+                        {pendingVerificationThreads.map((thread) => (
+                          <SidebarThreadRow
+                            key={thread.key}
+                            thread={thread}
+                            active={selectedThreadKey === thread.key}
+                            onSelect={handleSelectThreadKey}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Collapsible Archived Chats Section (Legacy Read-Only History) */}
                   {archivedSidebarThreads.length > 0 && (
@@ -2420,6 +2498,16 @@ export function DesktopMessengerView({
               {activeThread?.disambiguationTag && (
                 <span className="text-[10.5px] font-mono font-semibold text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded shrink-0">
                   {activeThread.disambiguationTag}
+                </span>
+              )}
+              {activeThread?.isPendingVerification && (
+                <span
+                  title="Verifying sender identity via SiteDrop"
+                  aria-label="Verifying sender identity"
+                  className="text-[11px] font-medium text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded-md inline-flex items-center gap-1 shrink-0"
+                >
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  <span>Verifying</span>
                 </span>
               )}
               {activeThread?.isLegacy && (
@@ -2613,8 +2701,34 @@ export function DesktopMessengerView({
           />
         )}
 
-        {/* Bottom Area: Read-only Footer for Archived Chats OR Compact Active Composer */}
-        {activeThread?.isLegacy ? (
+        {/* Bottom Area: Read-only Footer for Pending Verification / Archived Chats OR Compact Active Composer */}
+        {activeThread?.isPendingVerification ? (
+          <div className="shrink-0 bg-white border-t border-slate-200/80 px-4 py-2.5 flex items-center justify-center">
+            <div ref={readOnlyInfoRef} className="relative inline-flex items-center gap-1.5 text-xs text-amber-700">
+              <Loader2 className="w-3.5 h-3.5 text-amber-500 animate-spin shrink-0" aria-hidden="true" />
+              <span className="font-medium">Verifying sender identity…</span>
+              <button
+                type="button"
+                onClick={() => setReadOnlyInfoOpen((v) => !v)}
+                aria-expanded={readOnlyInfoOpen}
+                aria-label="About sender verification"
+                title="About sender verification"
+                className="w-6 h-6 rounded-md text-amber-600/80 hover:text-[#0F172A] hover:bg-slate-100 inline-flex items-center justify-center transition-colors duration-150 cursor-pointer"
+              >
+                <Info className="w-3.5 h-3.5" />
+              </button>
+              {readOnlyInfoOpen && (
+                <div
+                  role="tooltip"
+                  className="absolute bottom-full mb-2 left-1/2 -translate-x-1/2 w-72 rounded-xl bg-[#0F172A] text-white text-xs leading-relaxed px-3 py-2.5 shadow-lg z-30 animate-pop-up"
+                >
+                  {privateDestination.blockedReason ||
+                    'Verifying sender identity with SiteDrop. Once confirmed, this transfer will move into the sender’s verified private chat automatically.'}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : activeThread?.isLegacy ? (
           <div className="shrink-0 bg-white border-t border-slate-200/80 px-4 py-2.5 flex items-center justify-center">
             <div ref={readOnlyInfoRef} className="relative inline-flex items-center gap-1.5 text-xs text-slate-500">
               <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
