@@ -1,3 +1,4 @@
+import { getFriendlyErrorMessage } from '../src/lib/friendlyErrors.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { wifiIdPrefix, wifiReceipt, returnDimensions, listenForReturnPeer, receiveDirectReturns, tryDirectReturn, isDirectReturn } from '../src/lib/directReturns.ts';
@@ -35,12 +36,20 @@ test('PC returns use a verified LAN channel, with ordered concurrent saves and c
   for (let i = 0; i < bytes.length; i++) bytes[i] = i % 239;
   const input = {uid:'operator',recipient:'person',id:'a',file:new Blob([bytes]),active:()=>true};
   assert.equal(await tryDirectReturn(input, save), null);
+  let reason = '';
+  assert.equal(await tryDirectReturn({...input,onIssue: msg => { reason = msg; }},save),null);
+  assert.match(reason,/Phone link/);
+  assert.match(getFriendlyErrorMessage(new Error('Direct Wi-Fi unavailable. Cloud limit is 50 MB.')), /Direct Wi-Fi/);
+  assert.equal(getFriendlyErrorMessage('Direct Wi-Fi: '+reason),'Direct Wi-Fi: '+reason);
+  const waiting = tryDirectReturn({...input,id:'waiting',waitMs:1500,file:new Blob(['test'])}, save);
   let writable = true;
   receiveDirectReturns(phone as unknown as RTCDataChannel, 'person', () => true, async (...args) => {
     if (!writable) throw Error('quota exceeded');
     return save(...args);
   });
-  await Promise.resolve();
+  const lateId = await waiting;
+  assert.ok(lateId);
+  copies.clear();
   assert.equal(await tryDirectReturn({...input,recipient:'other'},save), null);
   assert.equal(await tryDirectReturn({...input,uid:'other'},save), null);
   const ids = await Promise.all(['a','b'].map(id => tryDirectReturn({...input,id}, save)));
@@ -75,6 +84,10 @@ test('PC returns use a verified LAN channel, with ordered concurrent saves and c
     assert.equal(returnDimensions(key,receipt).fileSize,n);
   }
   assert.throws(() => wifiReceipt(Number.NaN));
+  stats.set('there',{candidateType:'prflx', address:'192.168.1.23'});
+  assert.ok(await tryDirectReturn(small,save));
+  stats.set('there',{candidateType:'prflx', address:'203.0.113.12'});
+  assert.equal(await tryDirectReturn(small,save),null);
   stats.set('there',{candidateType:'relay'});
   assert.equal(await tryDirectReturn({...input,file},save),null);
   assert.equal(await tryDirectReturn(small,save),null);
