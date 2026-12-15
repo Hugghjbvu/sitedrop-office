@@ -175,7 +175,7 @@ function buildNotificationTitle(
   const cleanDept = department.trim();
 
   if (urgent) {
-    return `URGENT · ${cleanName || cleanDept || 'Site Drop'}`;
+    return `URGENT · ${cleanName || cleanDept || 'SiteDrop'}`;
   }
 
   if (cleanName) {
@@ -185,7 +185,7 @@ function buildNotificationTitle(
     return cleanName;
   }
 
-  return cleanDept || 'Site Drop';
+  return cleanDept || 'SiteDrop';
 }
 
 function buildNotificationBody(transfer: FileTransfer, urgent: boolean): string {

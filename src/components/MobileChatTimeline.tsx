@@ -193,11 +193,16 @@ export const MobileChatTimeline = memo(function MobileChatTimeline({
 
   if (timeline.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center text-center select-none">
-        <div className="w-12 h-12 rounded-2xl bg-white border border-slate-200/90 flex items-center justify-center mb-2.5 shadow-xs">
-          <img src="./icon.svg" alt="" width={28} height={28} className="w-7 h-7" />
-        </div>
-        <p className="font-display text-sm font-bold text-slate-900">Send to {targetPc}</p>
+      <div className="flex flex-col items-center justify-center text-center select-none gap-2.5">
+        <img
+          src="./icon.svg"
+          alt="SiteDrop"
+          width={36}
+          height={36}
+          draggable={false}
+          className="w-9 h-9 rounded-xl"
+        />
+        <p className="font-display text-sm font-semibold text-[#0F172A]">{targetPc}</p>
       </div>
     );
   }
@@ -249,7 +254,7 @@ export const MobileChatTimeline = memo(function MobileChatTimeline({
                 </div>
               )}
               <UserAvatar name={ret.fromPc} role="Office" size="xs" />
-              <div className="bg-white border border-slate-200/90 text-slate-900 rounded-2xl rounded-bl-sm px-3 py-2.5 shadow-2xs space-y-2 min-w-0">
+              <div className="bg-white border border-slate-200/80 text-[#0F172A] rounded-2xl rounded-bl-sm px-3 py-2.5 space-y-2 min-w-0">
                 <div className="flex items-center justify-between gap-3 text-[11px]">
                   <span className="font-semibold text-orange-700">
                     {ret.fromPc ? `${ret.fromPc} · Office` : 'Office PC'}
@@ -396,10 +401,10 @@ export const MobileChatTimeline = memo(function MobileChatTimeline({
                 </div>
               )}
               <div
-                className={`max-w-[85%] md:max-w-[460px] rounded-2xl rounded-br-sm px-3 py-2.5 shadow-2xs space-y-2 ${
+                className={`max-w-[85%] md:max-w-[460px] rounded-2xl rounded-br-sm px-3 py-2.5 space-y-2 ${
                   isUrgentMsg
-                    ? 'bg-slate-900 text-white ring-1 ring-red-500/80'
-                    : 'bg-slate-900 text-white'
+                    ? 'bg-[#0F172A] text-white ring-1 ring-red-500/80'
+                    : 'bg-[#0F172A] text-white'
                 }`}
               >
                 {entry.forwarded && <ForwardedBadge variant="dark" />}

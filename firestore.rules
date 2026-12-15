@@ -51,6 +51,11 @@ service cloud.firestore {
       return officeId == 'main-site-office';
     }
 
+    function matchesAuthTokenEmail(emailVal) {
+      return (request.auth.token.email is string && emailVal == request.auth.token.email) ||
+        (!(request.auth.token.email is string) && emailVal == '');
+    }
+
     function isValidTargetPc(name) {
       return name is string && name.size() >= 1 && name.size() <= 30 && name.trim().lower() != 'all pcs';
     }
@@ -93,6 +98,54 @@ service cloud.firestore {
         isSharedOffice(data.officeId) &&
         data.active is bool &&
         (!('displayName' in data) || (data.displayName is string && data.displayName.size() >= 0 && data.displayName.size() <= 80)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStaffAccountMeta(data, metaUid) {
+      return data.keys().hasAll([
+          'uid', 'officeId', 'email', 'displayName', 'mobileActive',
+          'lastSeenAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'officeId', 'email', 'displayName', 'mobileActive',
+          'lastSeenAt', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidUid(data.uid) &&
+        data.uid == metaUid &&
+        isValidId(data.officeId) &&
+        isSharedOffice(data.officeId) &&
+        data.email is string && data.email.size() >= 0 && data.email.size() <= 254 &&
+        data.displayName is string && data.displayName.size() >= 0 && data.displayName.size() <= 80 &&
+        data.mobileActive is bool &&
+        data.lastSeenAt is timestamp &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPcAccessRequest(data, requesterUid) {
+      return data.keys().hasAll([
+          'uid', 'officeId', 'name', 'email', 'role', 'avatar',
+          'note', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'officeId', 'name', 'email', 'role', 'avatar',
+          'note', 'status', 'reviewedByUid', 'reviewedAt',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidUid(data.uid) &&
+        data.uid == requesterUid &&
+        isValidId(data.officeId) &&
+        isSharedOffice(data.officeId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+        data.email is string && data.email.size() >= 0 && data.email.size() <= 254 &&
+        data.role is string && data.role.size() >= 1 && data.role.size() <= 40 &&
+        data.avatar is string && data.avatar.size() >= 0 && data.avatar.size() <= 200000 &&
+        data.note is string && data.note.size() >= 0 && data.note.size() <= 200 &&
+        data.status is string && data.status.size() >= 7 && data.status.size() <= 8 &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        (!('reviewedByUid' in data) || isValidUid(data.reviewedByUid)) &&
+        (!('reviewedAt' in data) || data.reviewedAt is timestamp) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -391,6 +444,103 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly(['active', 'displayName', 'updatedAt']);
 
       allow delete: if isGlobalAdmin() && isValidUid(operatorUid);
+    }
+
+    // =========================================================================
+    // Collection: /staff_account_meta/{metaUid}
+    // PII-isolated account metadata (email, mobile status) readable ONLY by owner or global admin
+    // =========================================================================
+    match /staff_account_meta/{metaUid} {
+      allow get: if isSignedIn() &&
+        isValidUid(metaUid) &&
+        (request.auth.uid == metaUid || isGlobalAdmin());
+
+      allow list: if isGlobalAdmin() && isSharedOffice(resource.data.officeId);
+
+      allow create: if isSignedIn() &&
+        isValidUid(metaUid) &&
+        metaUid == request.auth.uid &&
+        isValidStaffAccountMeta(incoming(), metaUid) &&
+        matchesAuthTokenEmail(incoming().email) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().lastSeenAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isValidUid(metaUid) &&
+        metaUid == request.auth.uid &&
+        isValidStaffAccountMeta(incoming(), metaUid) &&
+        matchesAuthTokenEmail(incoming().email) &&
+        incoming().uid == existing().uid &&
+        incoming().officeId == existing().officeId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().lastSeenAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'email', 'displayName', 'mobileActive', 'lastSeenAt', 'updatedAt'
+        ]);
+
+      allow delete: if isGlobalAdmin() && isValidUid(metaUid);
+    }
+
+    // =========================================================================
+    // Collection: /pc_access_requests/{requesterUid}
+    // Staff can request Office PC access (status='pending' ONLY); ONLY verified admins can approve/reject
+    // =========================================================================
+    match /pc_access_requests/{requesterUid} {
+      allow get: if isSignedIn() &&
+        isValidUid(requesterUid) &&
+        (request.auth.uid == requesterUid || isGlobalAdmin());
+
+      allow list: if isGlobalAdmin() && isSharedOffice(resource.data.officeId);
+
+      allow create: if isSignedIn() &&
+        isValidUid(requesterUid) &&
+        requesterUid == request.auth.uid &&
+        isValidPcAccessRequest(incoming(), requesterUid) &&
+        matchesAuthTokenEmail(incoming().email) &&
+        incoming().status == 'pending' &&
+        !('reviewedByUid' in incoming()) &&
+        !('reviewedAt' in incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isValidUid(requesterUid) &&
+        isValidPcAccessRequest(incoming(), requesterUid) &&
+        incoming().uid == existing().uid &&
+        incoming().officeId == existing().officeId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Action 1: Verified global admin approves or rejects the PC access request
+          (
+            isGlobalAdmin() &&
+            incoming().status in ['approved', 'rejected'] &&
+            'reviewedByUid' in incoming() &&
+            incoming().reviewedByUid == request.auth.uid &&
+            'reviewedAt' in incoming() &&
+            incoming().reviewedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'reviewedByUid', 'reviewedAt', 'updatedAt'
+            ])
+          ) ||
+          // Action 2: Requester re-submits a pending request after rejection or disabled operator status
+          (
+            request.auth.uid == requesterUid &&
+            !isOfficeOperator() &&
+            existing().status in ['rejected', 'approved'] &&
+            incoming().status == 'pending' &&
+            matchesAuthTokenEmail(incoming().email) &&
+            (!('reviewedByUid' in existing()) || ('reviewedByUid' in incoming() && incoming().reviewedByUid == existing().reviewedByUid)) &&
+            (!('reviewedAt' in existing()) || ('reviewedAt' in incoming() && incoming().reviewedAt == existing().reviewedAt)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'email', 'role', 'avatar', 'note', 'status', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isGlobalAdmin() && isValidUid(requesterUid);
     }
 
     // =========================================================================

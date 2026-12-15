@@ -11,6 +11,7 @@ import {
 } from 'firebase/firestore';
 import { BLUEPRINT_LIMITS, SHARED_OFFICE_ID, type StaffProfile, type UserProfile } from '../types';
 import { auth, db } from './firebase';
+import { syncStaffAccountMetaToFirestore } from './officeAccessStore';
 import { isValidUid, sanitizeSenderAvatar, sanitizeSenderName, sanitizeSenderRole } from './validation';
 
 const STAFF_PROFILES_COLLECTION = 'staff_profiles';
@@ -84,6 +85,11 @@ export async function syncStaffProfileToFirestore(
   const normalizedName = normalizeStaffNameKey(cleanName);
   const sig = buildSyncSignature(uid, cleanName, cleanRole, safeAvatar);
   const sigKey = `${LAST_SYNCED_SIG_PREFIX}${uid}`;
+
+  // Always keep PII-isolated staff_account_meta/{uid} fresh once per session for admin User Management
+  if (auth.currentUser && auth.currentUser.uid === uid) {
+    void syncStaffAccountMetaToFirestore(auth.currentUser, cleanName, { force: options?.force });
+  }
 
   if (!options?.force && typeof window !== 'undefined') {
     try {

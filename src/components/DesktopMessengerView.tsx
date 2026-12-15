@@ -28,9 +28,11 @@ import {
   SlidersHorizontal,
   Trash2,
   UserCircle,
+  Users,
   Wifi,
   X,
 } from 'lucide-react';
+import type { User } from 'firebase/auth';
 import { copyLoadedImageToClipboard, copyTextToClipboard } from '../lib/copyImage';
 import { downloadTransferDirectly, printTransferDirectly } from '../lib/directPrint';
 import type { RejectedFileEntry } from '../lib/desktopDrop';
@@ -114,7 +116,7 @@ import {
   openDesktopSavedFileOrFolder,
 } from '../lib/pcAutoSave';
 import { resolveStaffAvatar } from '../lib/staffProfilesStore';
-import type { AuthUserLike } from '../lib/officeAuth';
+import { subscribeAdminPcAccessRequests } from '../lib/officeAccessStore';
 import { AttachmentQueueTray } from './AttachmentQueueTray';
 import { AttachPopupMenu } from './AttachPopupMenu';
 import { AutoGrowTextarea } from './AutoGrowTextarea';
@@ -135,6 +137,7 @@ import { PcDirectChatPane } from './PcDirectChatPane';
 import { PWAInstallButton } from './PWAInstallButton';
 import { TransferImageThumb } from './TransferImageThumb';
 import { UserAvatar } from './UserAvatar';
+import { UserManagementModal } from './UserManagementModal';
 import { VoiceNotePlayer } from './VoiceNotePlayer';
 
 type QuickFilter = 'all' | 'pending' | 'print' | 'urgent';
@@ -159,7 +162,8 @@ interface DesktopMessengerViewProps {
   operatorUid?: string;
   operatorDisplayName?: string;
   operatorPhotoUrl?: string;
-  authUser?: AuthUserLike | null;
+  authUser?: User | null;
+  isVerifiedAdmin?: boolean;
   isFirebaseAuthed?: boolean;
   onlinePeers: OnlineOfficePeer[];
   mySessionId: string;
@@ -239,6 +243,7 @@ export function DesktopMessengerView({
   operatorDisplayName,
   operatorPhotoUrl,
   authUser,
+  isVerifiedAdmin = false,
   isFirebaseAuthed = true,
   onlinePeers,
   mySessionId,
@@ -352,7 +357,25 @@ export function DesktopMessengerView({
   );
   const [forwardToast, setForwardToast] = useState<string | null>(null);
   const [accountSettingsOpen, setAccountSettingsOpen] = useState(false);
+  const [userManagementOpen, setUserManagementOpen] = useState(false);
+  const [pendingPcRequestCount, setPendingPcRequestCount] = useState(0);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
+
+  // Live pending PC access request counter for verified administrators only
+  useEffect(() => {
+    if (!isVerifiedAdmin || !isFirebaseAuthed) {
+      setPendingPcRequestCount(0);
+      return;
+    }
+    return subscribeAdminPcAccessRequests(
+      (requests) => {
+        setPendingPcRequestCount(requests.filter((r) => r.status === 'pending').length);
+      },
+      () => {
+        // Ignore transient badge read error; UserManagementModal surfaces detailed diagnostics on open
+      }
+    );
+  }, [isVerifiedAdmin, isFirebaseAuthed]);
 
   // Bottom WhatsApp-style Reply & Private File composer state (scoped per authenticated recipient thread)
   const [replyTarget, setReplyTarget] = useState<FileTransfer | null>(null);
@@ -1428,25 +1451,25 @@ export function DesktopMessengerView({
   const effectiveReplyTarget = replyTarget ?? latestPendingInView;
 
   return (
-    <div className="h-screen w-full flex overflow-hidden bg-[#F1F5F9]">
+    <div className="h-screen w-full flex overflow-hidden bg-[#F8FAFC]">
       {/* ================================================================= */}
       {/* LEFT SIDEBAR (WhatsApp Web / Telegram Desktop Style)              */}
       {/* ================================================================= */}
-      <aside className="w-[320px] xl:w-[344px] shrink-0 bg-white border-r border-slate-200/90 flex flex-col">
-        {/* Sidebar Row 1: Crisp Logo + Site Drop + Auto-Save + Bell */}
+      <aside className="w-[320px] xl:w-[344px] shrink-0 bg-white border-r border-slate-200/80 flex flex-col">
+        {/* Sidebar Row 1: Crisp Logo + SiteDrop + Auto-Save + Bell */}
         <div className="px-3 py-2.5 border-b border-slate-200/80 space-y-2.5 shrink-0">
           <div className="pwa-titlebar-drag flex items-center justify-between gap-2 min-h-[34px]">
             <div className="flex items-center gap-2 shrink-0">
               <img
                 src="./icon.svg"
-                alt="Site Drop"
+                alt="SiteDrop"
                 width={30}
                 height={30}
                 draggable={false}
-                className="w-[30px] h-[30px] rounded-[7px] shrink-0 select-none shadow-2xs"
+                className="w-[30px] h-[30px] rounded-lg shrink-0 select-none"
               />
-              <h1 className="font-display text-[15px] font-bold tracking-[-0.02em] text-slate-900 leading-none whitespace-nowrap antialiased">
-                Site Drop
+              <h1 className="font-display text-[15px] font-bold tracking-[-0.02em] text-[#0F172A] leading-none whitespace-nowrap antialiased">
+                SiteDrop
               </h1>
             </div>
 
@@ -1518,6 +1541,27 @@ export function DesktopMessengerView({
               </button>
 
               <PWAInstallButton />
+
+              {isVerifiedAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setUserManagementOpen(true)}
+                  aria-label="User Management"
+                  title={
+                    pendingPcRequestCount > 0
+                      ? `User Management (${pendingPcRequestCount} pending PC access request${pendingPcRequestCount === 1 ? '' : 's'})`
+                      : 'User Management'
+                  }
+                  className="relative w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-700 hover:text-slate-950 hover:border-slate-300 hover:bg-slate-50 flex items-center justify-center shrink-0 transition-all duration-150 active:scale-95 cursor-pointer"
+                >
+                  <Users className="w-4 h-4" />
+                  {pendingPcRequestCount > 0 && (
+                    <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-orange-600 text-[10px] font-bold text-white flex items-center justify-center tabular-nums ring-2 ring-white">
+                      {pendingPcRequestCount > 9 ? '9+' : pendingPcRequestCount}
+                    </span>
+                  )}
+                </button>
+              )}
 
               <button
                 type="button"
@@ -3192,10 +3236,26 @@ export function DesktopMessengerView({
         operatorDisplayName={operatorDisplayName}
         operatorPhotoUrl={operatorPhotoUrl}
         authUser={authUser}
+        isVerifiedAdmin={isVerifiedAdmin}
+        pendingPcRequestCount={pendingPcRequestCount}
         isFirebaseAuthed={isFirebaseAuthed}
+        onOpenUserManagement={
+          isVerifiedAdmin ? () => setUserManagementOpen(true) : undefined
+        }
         onRequestLogout={() => setLogoutConfirmOpen(true)}
         onClose={() => setAccountSettingsOpen(false)}
       />
+
+      {/* Verified Admin Panel: User Management (Office PC Access & Requests) */}
+      {isVerifiedAdmin && (
+        <UserManagementModal
+          open={userManagementOpen}
+          isVerifiedAdmin={isVerifiedAdmin}
+          currentAdminUser={authUser}
+          staffProfiles={staffProfiles}
+          onClose={() => setUserManagementOpen(false)}
+        />
+      )}
 
       {/* Safe Logout Confirmation Dialog with Active Transfer Warning */}
       <LogoutConfirmModal

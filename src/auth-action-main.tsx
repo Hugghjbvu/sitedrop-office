@@ -24,7 +24,7 @@ class AuthActionErrorBoundary extends React.Component<
           <div className="w-full max-w-[440px] bg-white border border-slate-200 rounded-2xl shadow-[0_20px_50px_-24px_rgba(15,23,42,0.18)] p-7 text-center">
             <h1 className="text-xl font-bold text-slate-900">Something went wrong</h1>
             <p className="mt-2 text-sm text-slate-600 leading-relaxed">
-              We could not display this security page. Please open your email link again or return to Site Drop.
+              We could not display this security page. Please open your email link again or return to SiteDrop.
             </p>
             <a
               href="./"

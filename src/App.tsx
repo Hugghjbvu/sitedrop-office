@@ -4,7 +4,11 @@ import { DesktopMessengerView } from './components/DesktopMessengerView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FilePreviewModal } from './components/FilePreviewModal';
 import { MobileMessengerView } from './components/MobileMessengerView';
-import { OfficeLoginView, OfficePcIdentityPicker } from './components/OfficeLoginView';
+import {
+  OfficeAccessGateView,
+  OfficeLoginView,
+  OfficePcIdentityPicker,
+} from './components/OfficeLoginView';
 import { StaffAuthScreen } from './components/StaffAuthScreen';
 import { installOutsideFileDropGuard } from './lib/desktopDrop';
 import {
@@ -53,8 +57,10 @@ import {
   resolveSiteDropRouteScreen,
 } from './lib/authRouting';
 import {
-  checkIsOfficeOperator,
+  checkOfficeOperatorAccess,
+  clearCachedOfficeSession,
   clearOfficePcIdentity,
+  isBootstrappedAdminUser,
   loadSavedOfficePcIdentity,
   markOfficeSessionVerified,
   markStaffSessionVerified,
@@ -62,9 +68,12 @@ import {
   saveOfficePcIdentity,
   signOutOffice,
   signOutStaff,
+  subscribeMyOfficeOperatorStatus,
   subscribeOfficeAuth,
   waitForFirebaseAuthReady,
+  type OfficeOperatorCheckResult,
 } from './lib/officeAuth';
+import { syncStaffAccountMetaToFirestore } from './lib/officeAccessStore';
 import {
   addOfficePc,
   deleteOfficePc,
@@ -251,6 +260,7 @@ interface OfficeDeskWorkspaceProps {
   officePcs: OfficePc[];
   officePcsLoaded: boolean;
   authUser: User;
+  isVerifiedAdmin: boolean;
   isFirebaseAuthed: boolean;
   onSelectMyPc: (pc: OfficePcName) => void;
   onAddPc: (name: string) => Promise<OfficePc>;
@@ -264,6 +274,7 @@ function OfficeDeskWorkspace({
   officePcs,
   officePcsLoaded,
   authUser,
+  isVerifiedAdmin,
   isFirebaseAuthed,
   onSelectMyPc,
   onAddPc,
@@ -2022,6 +2033,7 @@ function OfficeDeskWorkspace({
         operatorDisplayName={authUser.displayName || undefined}
         operatorPhotoUrl={authUser.photoURL || undefined}
         authUser={authUser}
+        isVerifiedAdmin={isVerifiedAdmin}
         isFirebaseAuthed={isFirebaseAuthed}
         onlinePeers={onlinePeers}
         mySessionId={mySessionId}
@@ -2078,12 +2090,14 @@ function OfficeDeskWorkspace({
 
 interface OfficeAuthenticatedAppProps {
   authUser: User;
+  isVerifiedAdmin: boolean;
   isFirebaseAuthed: boolean;
   onSignedOut?: () => void;
 }
 
 function OfficeAuthenticatedApp({
   authUser,
+  isVerifiedAdmin,
   isFirebaseAuthed,
   onSignedOut,
 }: OfficeAuthenticatedAppProps) {
@@ -2182,6 +2196,7 @@ function OfficeAuthenticatedApp({
       officePcs={effectiveOfficePcs}
       officePcsLoaded={officePcsLoaded && officePcs.length > 0}
       authUser={authUser}
+      isVerifiedAdmin={isVerifiedAdmin}
       isFirebaseAuthed={isFirebaseAuthed}
       onSelectMyPc={handleSelectPc}
       onAddPc={handleAddPc}
@@ -2191,6 +2206,12 @@ function OfficeAuthenticatedApp({
     />
   );
 }
+
+const INITIAL_OPERATOR_ACCESS: OfficeOperatorCheckResult = {
+  authorized: false,
+  isAdmin: false,
+  reason: 'not-authorized',
+};
 
 function SiteDropRouter() {
   const locationHash = useLocationHash();
@@ -2203,7 +2224,28 @@ function SiteDropRouter() {
   // Never bypass Firebase Authentication using cached local profiles.
   const [authReady, setAuthReady] = useState<boolean>(false);
   const [authUser, setAuthUser] = useState<User | null>(null);
-  const [isOperator, setIsOperator] = useState<boolean>(false);
+  const [operatorAccess, setOperatorAccess] = useState<OfficeOperatorCheckResult>(
+    INITIAL_OPERATOR_ACCESS
+  );
+  const [retryingAccess, setRetryingAccess] = useState<boolean>(false);
+
+  const isOperator = operatorAccess.authorized;
+  const isVerifiedAdmin = operatorAccess.isAdmin || isBootstrappedAdminUser(authUser);
+
+  const applyOperatorAccessResult = useCallback(
+    (user: User, result: OfficeOperatorCheckResult) => {
+      setOperatorAccess(result);
+      if (desiredModeRef.current === 'office' && result.authorized) {
+        markOfficeSessionVerified(user.email, user.uid);
+      } else {
+        if (result.reason === 'not-authorized' || result.reason === 'operator-disabled') {
+          clearCachedOfficeSession();
+        }
+        markStaffSessionVerified(user.uid, user.email);
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     let active = true;
@@ -2214,29 +2256,34 @@ function SiteDropRouter() {
       const gen = ++checkGeneration;
       if (!user) {
         setAuthUser(null);
-        setIsOperator(false);
+        setOperatorAccess(INITIAL_OPERATOR_ACCESS);
         setAuthReady(true);
         return;
       }
 
+      // Sync PII-isolated account metadata (email & mobile status) so verified admins see
+      // this user cleanly in User Management without exposing email to non-admin operators.
+      void syncStaffAccountMetaToFirestore(user);
+
       // Always verify Office Operator authorization against Firebase/Firestore (never trust device type).
-      void checkIsOfficeOperator(user)
-        .then((operatorAllowed) => {
+      void checkOfficeOperatorAccess(user)
+        .then((result) => {
           if (!active || gen !== checkGeneration) return;
           setAuthUser(user);
-          setIsOperator(operatorAllowed);
-          if (desiredModeRef.current === 'office' && operatorAllowed) {
-            markOfficeSessionVerified(user.email, user.uid);
-          } else {
-            markStaffSessionVerified(user.uid, user.email);
-          }
+          applyOperatorAccessResult(user, result);
           setAuthReady(true);
         })
         .catch(() => {
           if (!active || gen !== checkGeneration) return;
+          const fallbackResult: OfficeOperatorCheckResult = {
+            authorized: false,
+            isAdmin: false,
+            reason: 'connection-error',
+            message:
+              'Could not reach Firestore to verify Office PC access. Check your internet connection and click Retry.',
+          };
           setAuthUser(user);
-          setIsOperator(false);
-          markStaffSessionVerified(user.uid, user.email);
+          applyOperatorAccessResult(user, fallbackResult);
           setAuthReady(true);
         });
     };
@@ -2262,7 +2309,19 @@ function SiteDropRouter() {
       window.removeEventListener('online', handleOnline);
       unsubscribe?.();
     };
-  }, []);
+  }, [applyOperatorAccessResult]);
+
+  // Real-time authorization listener in Office PC mode:
+  // Automatically unlocks Desktop EXE / Website /#office the instant an admin approves PC access
+  // (and revokes immediately if an admin disables PC access).
+  useEffect(() => {
+    if (!authReady || !authUser || desiredMode !== 'office') return;
+    if (isBootstrappedAdminUser(authUser)) return;
+
+    return subscribeMyOfficeOperatorStatus(authUser, (nextResult) => {
+      applyOperatorAccessResult(authUser, nextResult);
+    });
+  }, [authReady, authUser, desiredMode, applyOperatorAccessResult]);
 
   // Fade out the frame-0 branded splash smoothly (300ms ease-out) once auth hydrates and the view paints
   useEffect(() => {
@@ -2288,12 +2347,38 @@ function SiteDropRouter() {
     };
   }, [authReady]);
 
+  const handleRetryOfficeAccess = useCallback(async () => {
+    if (!authUser || retryingAccess) return;
+    setRetryingAccess(true);
+    try {
+      if (typeof authUser.reload === 'function') {
+        await authUser.reload().catch(() => undefined);
+      }
+      if (typeof authUser.getIdToken === 'function') {
+        await authUser.getIdToken(true).catch(() => undefined);
+      }
+      const freshResult = await checkOfficeOperatorAccess(authUser);
+      applyOperatorAccessResult(authUser, freshResult);
+    } finally {
+      setRetryingAccess(false);
+    }
+  }, [authUser, retryingAccess, applyOperatorAccessResult]);
+
   const handleSignOutStaff = useCallback(async () => {
     try {
       await signOutStaff();
     } finally {
       setAuthUser(null);
-      setIsOperator(false);
+      setOperatorAccess(INITIAL_OPERATOR_ACCESS);
+    }
+  }, []);
+
+  const handleSignOutOfficeGate = useCallback(async () => {
+    try {
+      await signOutOffice();
+    } finally {
+      setAuthUser(null);
+      setOperatorAccess(INITIAL_OPERATOR_ACCESS);
     }
   }, []);
 
@@ -2316,27 +2401,32 @@ function SiteDropRouter() {
       <OfficeAuthenticatedApp
         key={`office:${authUser.uid}`}
         authUser={authUser}
+        isVerifiedAdmin={isVerifiedAdmin}
         isFirebaseAuthed={true}
         onSignedOut={() => {
           setAuthUser(null);
-          setIsOperator(false);
+          setOperatorAccess(INITIAL_OPERATOR_ACCESS);
         }}
       />
     );
   }
 
-  // Office PC login or access-denied screen (Desktop EXE or explicit Website /#office route)
-  if (routeScreen === 'office-login' || routeScreen === 'office-access-denied') {
+  // Authenticated user without Office PC access (or Firestore check failure): show Request PC Access / Retry gate
+  if (routeScreen === 'office-access-denied' && authUser) {
     return (
-      <OfficeLoginView
-        accessDeniedMessage={
-          routeScreen === 'office-access-denied'
-            ? 'This account is signed in as Staff. Sign out to log in with an authorized Office PC operator account.'
-            : null
-        }
-        onSignOutCurrent={authUser ? () => void handleSignOutStaff() : undefined}
+      <OfficeAccessGateView
+        authUser={authUser}
+        accessCheck={operatorAccess}
+        retrying={retryingAccess}
+        onRetry={handleRetryOfficeAccess}
+        onSignOut={handleSignOutOfficeGate}
       />
     );
+  }
+
+  // Unauthenticated Office PC login (Desktop EXE or explicit Website /#office route)
+  if (routeScreen === 'office-login') {
+    return <OfficeLoginView />;
   }
 
   // Authenticated Mobile Staff mode (Android APK, Mobile PWA, or Website default `/` route —

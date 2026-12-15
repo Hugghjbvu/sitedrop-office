@@ -141,17 +141,17 @@ export function AuthActionPage() {
   // Update browser tab title to match the active state
   useEffect(() => {
     if (status === 'reset-form') {
-      document.title = 'Create a New Password — Site Drop';
+      document.title = 'Create a New Password — SiteDrop';
     } else if (status === 'reset-success') {
-      document.title = 'Password Updated — Site Drop';
+      document.title = 'Password Updated — SiteDrop';
     } else if (status === 'verify-email-success') {
-      document.title = 'Email Verified — Site Drop';
+      document.title = 'Email Verified — SiteDrop';
     } else if (status === 'recover-email-success') {
-      document.title = 'Email Restored — Site Drop';
+      document.title = 'Email Restored — SiteDrop';
     } else if (status === 'invalid-link') {
-      document.title = 'Link Expired — Site Drop';
+      document.title = 'Link Expired — SiteDrop';
     } else {
-      document.title = 'Verifying Link — Site Drop';
+      document.title = 'Verifying Link — SiteDrop';
     }
   }, [status]);
 
@@ -367,7 +367,7 @@ export function AuthActionPage() {
                       : 'Verifying your secure link'}
                 </h1>
                 <p className="mt-1.5 text-sm text-slate-600 max-w-xs leading-relaxed">
-                  Please wait a moment while we confirm your Site Drop security link.
+                  Please wait a moment while we confirm your SiteDrop security link.
                 </p>
               </div>
             )}
@@ -379,7 +379,7 @@ export function AuthActionPage() {
                   Create a new password
                 </h1>
                 <p className="mt-1.5 text-sm text-slate-600 leading-relaxed">
-                  Choose a strong password for your Site Drop account.
+                  Choose a strong password for your SiteDrop account.
                 </p>
 
                 {maskedEmail && (
@@ -572,7 +572,7 @@ export function AuthActionPage() {
                   Password updated
                 </h1>
                 <p className="mt-2 text-sm text-slate-600 leading-relaxed">
-                  Your Site Drop password has been changed successfully. You can now sign in with
+                  Your SiteDrop password has been changed successfully. You can now sign in with
                   your new password.
                 </p>
                 {maskedEmail && (
@@ -599,7 +599,7 @@ export function AuthActionPage() {
                   Email verified
                 </h1>
                 <p className="mt-2 text-sm text-slate-600 leading-relaxed">
-                  Your email address has been verified. You can now continue to Site Drop.
+                  Your email address has been verified. You can now continue to SiteDrop.
                 </p>
                 <a
                   href={safeReturnUrl}
@@ -794,7 +794,7 @@ export function AuthActionPage() {
         </div>
 
         <footer className="mt-5 text-center text-xs text-slate-500">
-          Site Drop · Account Security
+          SiteDrop · Account Security
         </footer>
       </main>
     </div>

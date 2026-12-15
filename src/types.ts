@@ -60,6 +60,35 @@ export interface OfficeOperator {
   uid: string;
   officeId: string;
   active: boolean;
+  displayName?: string;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export interface StaffAccountMeta {
+  uid: string;
+  officeId: string;
+  email: string;
+  displayName: string;
+  mobileActive: boolean;
+  lastSeenAt: Timestamp | null;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export type PcAccessRequestStatus = 'pending' | 'approved' | 'rejected';
+
+export interface PcAccessRequest {
+  uid: string;
+  officeId: string;
+  name: string;
+  email: string;
+  role: SenderRole;
+  avatar: string;
+  note: string;
+  status: PcAccessRequestStatus;
+  reviewedByUid?: string;
+  reviewedAt?: Timestamp | null;
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
 }
@@ -235,6 +264,8 @@ export const BLUEPRINT_LIMITS = {
   MAX_CHUNK_COUNT: 25,
   MAX_CHUNK_DATA_LENGTH: 700000,
   NOTE_MAX_LENGTH: 300,
+  PC_ACCESS_NOTE_MAX_LENGTH: 200,
+  EMAIL_MAX_LENGTH: 254,
   PC_REPLY_MAX_LENGTH: 160,
   VOICE_NOTE_MAX_BASE64_LENGTH: 250000,
   VOICE_NOTE_MIME_MAX_LENGTH: 64,

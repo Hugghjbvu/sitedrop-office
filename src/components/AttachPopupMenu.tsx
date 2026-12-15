@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { Camera, FileText, Image as ImageIcon, Paperclip } from 'lucide-react';
 import { useAnimatedMount } from '../hooks/useAnimatedMount';
 
@@ -11,10 +11,10 @@ interface AttachPopupMenuProps {
 }
 
 /**
- * Unified WhatsApp-style Attach button with spring-animated floating popup menu
- * above the composer offering Camera, Gallery, and Document actions.
+ * Clean Attach trigger with compact floating menu above the composer
+ * offering Camera, Gallery, and Document actions.
  */
-export function AttachPopupMenu({
+export const AttachPopupMenu = memo(function AttachPopupMenu({
   disabled = false,
   onSelectCamera,
   onSelectGallery,
@@ -22,7 +22,7 @@ export function AttachPopupMenu({
   variant = 'pill',
 }: AttachPopupMenuProps) {
   const [open, setOpen] = useState(false);
-  const { mounted, closing } = useAnimatedMount(open, 155);
+  const { mounted, closing } = useAnimatedMount(open, 140);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -69,18 +69,18 @@ export function AttachPopupMenu({
         aria-label="Attach photo, camera, or document"
         title="Attach"
         onClick={() => setOpen((v) => !v)}
-        className={`w-11 h-11 rounded-full flex items-center justify-center shrink-0 transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-40 ${
+        className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 transition-colors duration-150 active:scale-95 cursor-pointer disabled:opacity-40 ${
           variant === 'standalone'
             ? open
-              ? 'bg-slate-900 text-white'
+              ? 'bg-[#0F172A] text-white'
               : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
             : open
-              ? 'bg-slate-900 text-white'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
+              ? 'bg-[#0F172A] text-white'
+              : 'text-slate-500 hover:text-[#0F172A] hover:bg-slate-100'
         }`}
       >
         <Paperclip
-          className={`w-[22px] h-[22px] transition-transform duration-200 ${
+          className={`w-5 h-5 transition-transform duration-150 ${
             open ? 'rotate-45' : ''
           }`}
         />
@@ -90,7 +90,7 @@ export function AttachPopupMenu({
         <div
           role="menu"
           aria-label="Attach options"
-          className={`absolute left-0 bottom-full mb-2.5 w-56 bg-white border border-slate-200/90 rounded-2xl shadow-xl p-1.5 z-40 origin-bottom-left ${
+          className={`absolute left-0 bottom-full mb-2 w-48 bg-white border border-slate-200 rounded-2xl shadow-lg p-1.5 z-40 origin-bottom-left ${
             closing ? 'animate-attach-out' : 'animate-attach-in'
           }`}
         >
@@ -98,42 +98,36 @@ export function AttachPopupMenu({
             type="button"
             role="menuitem"
             onClick={() => handleAction(onSelectCamera)}
-            className={`w-full min-h-[44px] px-2.5 py-2 rounded-xl hover:bg-slate-50 active:bg-slate-100 flex items-center gap-3 text-left transition-all duration-150 active:scale-[0.97] cursor-pointer ${
-              closing ? '' : 'animate-attach-item-1'
-            }`}
+            className="w-full min-h-[44px] px-2.5 py-2 rounded-xl hover:bg-slate-50 active:bg-slate-100 flex items-center gap-3 text-left transition-colors duration-150 cursor-pointer"
           >
-            <span className="w-9 h-9 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
-              <Camera className="w-[18px] h-[18px]" />
+            <span className="w-8 h-8 rounded-lg bg-slate-100 text-[#0F172A] flex items-center justify-center shrink-0">
+              <Camera className="w-4 h-4" />
             </span>
-            <span className="text-sm font-semibold text-slate-800">Camera</span>
+            <span className="text-sm font-medium text-[#0F172A]">Camera</span>
           </button>
 
           <button
             type="button"
             role="menuitem"
             onClick={() => handleAction(onSelectGallery)}
-            className={`w-full min-h-[44px] px-2.5 py-2 rounded-xl hover:bg-slate-50 active:bg-slate-100 flex items-center gap-3 text-left transition-all duration-150 active:scale-[0.97] cursor-pointer ${
-              closing ? '' : 'animate-attach-item-2'
-            }`}
+            className="w-full min-h-[44px] px-2.5 py-2 rounded-xl hover:bg-slate-50 active:bg-slate-100 flex items-center gap-3 text-left transition-colors duration-150 cursor-pointer"
           >
-            <span className="w-9 h-9 rounded-full bg-violet-50 text-violet-600 flex items-center justify-center shrink-0">
-              <ImageIcon className="w-[18px] h-[18px]" />
+            <span className="w-8 h-8 rounded-lg bg-slate-100 text-[#0F172A] flex items-center justify-center shrink-0">
+              <ImageIcon className="w-4 h-4" />
             </span>
-            <span className="text-sm font-semibold text-slate-800">Gallery</span>
+            <span className="text-sm font-medium text-[#0F172A]">Gallery</span>
           </button>
 
           <button
             type="button"
             role="menuitem"
             onClick={() => handleAction(onSelectDocument)}
-            className={`w-full min-h-[44px] px-2.5 py-2 rounded-xl hover:bg-slate-50 active:bg-slate-100 flex items-center gap-3 text-left transition-all duration-150 active:scale-[0.97] cursor-pointer ${
-              closing ? '' : 'animate-attach-item-3'
-            }`}
+            className="w-full min-h-[44px] px-2.5 py-2 rounded-xl hover:bg-slate-50 active:bg-slate-100 flex items-center gap-3 text-left transition-colors duration-150 cursor-pointer"
           >
-            <span className="w-9 h-9 rounded-full bg-sky-50 text-sky-600 flex items-center justify-center shrink-0">
-              <FileText className="w-[18px] h-[18px]" />
+            <span className="w-8 h-8 rounded-lg bg-slate-100 text-[#0F172A] flex items-center justify-center shrink-0">
+              <FileText className="w-4 h-4" />
             </span>
-            <span className="text-sm font-semibold text-slate-800 whitespace-nowrap">
+            <span className="text-sm font-medium text-[#0F172A] whitespace-nowrap">
               Document
             </span>
           </button>
@@ -141,4 +135,4 @@ export function AttachPopupMenu({
       )}
     </div>
   );
-}
+});

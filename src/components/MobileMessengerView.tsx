@@ -385,7 +385,7 @@ export function MobileMessengerView({
     return saved || fallback;
   });
   const [pcMenuOpen, setPcMenuOpen] = useState(false);
-  const { mounted: pcMenuMounted, closing: pcMenuClosing } = useAnimatedMount(pcMenuOpen, 155);
+  const { mounted: pcMenuMounted, closing: pcMenuClosing } = useAnimatedMount(pcMenuOpen, 140);
 
   useEffect(() => {
     if (targetPcOptions.length === 0) return;
@@ -2053,22 +2053,22 @@ export function MobileMessengerView({
   };
 
   return (
-    <div className="h-[100dvh] w-full flex flex-col md:flex-row bg-[#edf1f5] md:bg-[#F1F5F9] overflow-hidden overscroll-none">
+    <div className="h-[100dvh] w-full flex flex-col md:flex-row bg-[#F8FAFC] overflow-hidden overscroll-none">
       {/* Desktop Left Sidebar (>= 768px): User Profile + Target PC Selector */}
-      <aside className="hidden md:flex md:w-[280px] lg:w-[300px] shrink-0 bg-white border-r border-slate-200/90 flex-col">
+      <aside className="hidden md:flex md:w-[272px] lg:w-[292px] shrink-0 bg-white border-r border-slate-200/80 flex-col">
         {/* Brand Row */}
         <div className="pwa-titlebar-drag h-14 shrink-0 px-4 border-b border-slate-200/80 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <img
               src="./icon.svg"
-              alt="Site Drop"
+              alt="SiteDrop"
               width={28}
               height={28}
               draggable={false}
-              className="w-7 h-7 rounded-[7px] shrink-0 select-none shadow-2xs"
+              className="w-7 h-7 rounded-lg shrink-0 select-none"
             />
-            <span className="font-display text-[15px] font-bold tracking-[-0.02em] text-slate-900 whitespace-nowrap">
-              Site Drop
+            <span className="font-display text-[15px] font-bold tracking-[-0.02em] text-[#0F172A] whitespace-nowrap">
+              SiteDrop
             </span>
           </div>
           <PWAInstallButton />
@@ -2076,20 +2076,20 @@ export function MobileMessengerView({
 
         {/* User Profile Card */}
         <div className="p-3 border-b border-slate-200/80">
-          <div className="flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl bg-slate-50 border border-slate-200/70">
+          <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200/70">
             <button
               type="button"
               onClick={() => setProfileOpen(true)}
-              aria-label="Edit profile"
-              className="flex items-center gap-3 min-w-0 flex-1 text-left rounded-lg cursor-pointer group"
+              aria-label="Account Settings"
+              className="flex items-center gap-2.5 min-w-0 flex-1 text-left rounded-lg cursor-pointer group"
             >
               <UserAvatar
                 name={profile.name}
                 role={profile.role}
                 avatarUrl={profile.avatar}
-                size="nav"
+                size="md"
               />
-              <span className="font-display text-base font-semibold text-slate-900 truncate leading-tight group-hover:text-slate-700 transition-colors">
+              <span className="font-display text-[14.5px] font-semibold text-[#0F172A] truncate leading-tight group-hover:text-slate-700 transition-colors">
                 {displayName}
               </span>
             </button>
@@ -2097,61 +2097,61 @@ export function MobileMessengerView({
               type="button"
               onClick={() => setProfileOpen(true)}
               aria-label="Edit profile"
-              className="h-8 px-2.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 shrink-0 transition-all duration-150 active:scale-95 cursor-pointer"
+              className="w-8 h-8 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-slate-600 hover:text-[#0F172A] inline-flex items-center justify-center shrink-0 transition-transform duration-150 active:scale-95 cursor-pointer"
+              title="Account Settings"
             >
-              <Pencil className="w-3 h-3 shrink-0" />
-              <span>Edit</span>
+              <Pencil className="w-3.5 h-3.5 shrink-0" />
             </button>
           </div>
         </div>
 
         {/* Target PC List */}
-        <div className="flex-1 overflow-y-auto py-2.5">
-          <div className="px-4 pb-1.5 flex items-center justify-between">
-            <span className="text-[11px] font-semibold text-slate-400">Send To</span>
-          </div>
-          <div className="divide-y divide-slate-100/80">
-            {targetPcOptions.map((pc) => {
-              const active = targetPc === pc;
-              const isDirectWifi = active
-                ? isDirectWifiConnected
-                : !isCellularOrOffline &&
-                  (filterMatchingPeers(onlinePeers, pc).length > 0 || hasMatchingLanPc(pc));
-              return (
-                <button
-                  key={pc}
-                  type="button"
-                  onClick={() => setTargetPc(pc)}
-                  className={`w-full px-4 py-2.5 flex items-center gap-3 text-left transition-all duration-150 active:scale-[0.98] cursor-pointer ${
-                    active ? 'bg-slate-100/90' : 'hover:bg-slate-50'
+        <div className="flex-1 overflow-y-auto p-2 space-y-1">
+          {targetPcOptions.map((pc) => {
+            const active = targetPc === pc;
+            const isDirectWifi = active
+              ? isDirectWifiConnected
+              : !isCellularOrOffline &&
+                (filterMatchingPeers(onlinePeers, pc).length > 0 || hasMatchingLanPc(pc));
+            return (
+              <button
+                key={pc}
+                type="button"
+                onClick={() => setTargetPc(pc)}
+                aria-label={`${pc} (${isDirectWifi ? 'Direct Wi-Fi' : 'Cloud'})`}
+                className={`w-full px-3 py-2.5 rounded-xl flex items-center gap-2.5 text-left transition-colors duration-150 cursor-pointer ${
+                  active
+                    ? 'bg-slate-100 text-[#0F172A]'
+                    : 'text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <Monitor
+                  className={`w-4 h-4 shrink-0 ${
+                    active ? 'text-[#0F172A]' : 'text-slate-400'
+                  }`}
+                />
+                <span
+                  className={`text-[13.5px] truncate flex-1 leading-tight ${
+                    active ? 'font-semibold text-[#0F172A]' : 'font-medium text-slate-700'
                   }`}
                 >
-                  <div
-                    className={`relative w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-colors ${
-                      active ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'
-                    }`}
-                  >
-                    <Monitor className="w-4 h-4" />
-                    <span
-                      aria-hidden="true"
-                      className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-white ${
-                        isDirectWifi ? 'bg-emerald-500' : 'bg-sky-500'
-                      }`}
-                    />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-[13.5px] font-semibold text-slate-900 truncate leading-tight">
-                      {pc}
-                    </p>
-                    <p className="text-xs text-slate-500 truncate mt-0.5">
-                      {isDirectWifi ? 'Direct Wi-Fi' : 'Cloud'}
-                    </p>
-                  </div>
-                  {active && <Check className="w-4 h-4 text-slate-900 shrink-0" />}
-                </button>
-              );
-            })}
-          </div>
+                  {pc}
+                </span>
+                <span
+                  title={isDirectWifi ? 'Direct Wi-Fi' : 'Cloud'}
+                  aria-hidden="true"
+                  className="shrink-0"
+                >
+                  {isDirectWifi ? (
+                    <Wifi className="w-3.5 h-3.5 text-emerald-600" />
+                  ) : (
+                    <Cloud className="w-3.5 h-3.5 text-slate-400" />
+                  )}
+                </span>
+                {active && <Check className="w-4 h-4 text-[#F97316] shrink-0" />}
+              </button>
+            );
+          })}
         </div>
       </aside>
 
@@ -2161,16 +2161,16 @@ export function MobileMessengerView({
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
-        className="flex-1 min-w-0 h-full flex flex-col bg-[#edf1f5] md:bg-[#F1F5F9] overflow-hidden relative"
+        className="flex-1 min-w-0 h-full flex flex-col bg-[#F8FAFC] overflow-hidden relative"
       >
         {/* Drag-and-Drop File Overlay */}
         {isDragging && (
           <div className="absolute inset-0 z-40 bg-slate-950/35 flex items-center justify-center p-6 pointer-events-none animate-backdrop-in">
-            <div className="bg-white border-2 border-dashed border-orange-500 rounded-2xl px-8 py-6 text-center shadow-lg space-y-2 animate-dialog-in">
-              <div className="w-11 h-11 rounded-2xl bg-orange-50 text-orange-600 flex items-center justify-center mx-auto">
+            <div className="bg-white border-2 border-dashed border-[#F97316] rounded-2xl px-8 py-6 text-center shadow-lg space-y-2 animate-dialog-in">
+              <div className="w-11 h-11 rounded-2xl bg-orange-50 text-[#F97316] flex items-center justify-center mx-auto">
                 <Upload className="w-5 h-5" />
               </div>
-              <p className="font-display text-sm font-bold text-slate-900">
+              <p className="font-display text-sm font-bold text-[#0F172A]">
                 Drop files for {targetPc}
               </p>
             </div>
@@ -2179,23 +2179,25 @@ export function MobileMessengerView({
 
         {/* Desktop Top Chat Header (>= 768px) */}
         <header className="pwa-titlebar-drag pwa-wco-right-safe hidden md:flex h-14 shrink-0 bg-white border-b border-slate-200/80 px-5 items-center justify-between gap-4 z-20">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="relative w-9 h-9 rounded-full bg-slate-900 text-white flex items-center justify-center shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-slate-100 text-[#0F172A] flex items-center justify-center shrink-0">
               <Monitor className="w-4 h-4" />
-              <span
-                aria-hidden="true"
-                className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-white ${
-                  isDirectWifiConnected ? 'bg-emerald-500' : 'bg-sky-500'
-                }`}
-              />
             </div>
-            <div className="min-w-0">
-              <h1 className="font-display text-sm font-bold text-slate-900 truncate leading-tight">
+            <div className="min-w-0 flex items-center gap-2">
+              <h1 className="font-display text-[15px] font-semibold text-[#0F172A] truncate leading-tight">
                 {targetPc}
               </h1>
-              <p className="text-xs text-slate-500 truncate mt-0.5">
-                {isDirectWifiConnected ? 'Direct Wi-Fi' : 'Cloud'}
-              </p>
+              <span
+                title={isDirectWifiConnected ? 'Direct Wi-Fi Connected' : 'Cloud Mode'}
+                aria-label={isDirectWifiConnected ? 'Direct Wi-Fi Connected' : 'Cloud Mode'}
+                className="inline-flex items-center shrink-0"
+              >
+                {isDirectWifiConnected ? (
+                  <Wifi className="w-3.5 h-3.5 text-emerald-600" />
+                ) : (
+                  <Cloud className="w-3.5 h-3.5 text-slate-400" />
+                )}
+              </span>
             </div>
           </div>
 
@@ -2205,35 +2207,35 @@ export function MobileMessengerView({
               onClick={() => setDeleteDialog({ mode: 'chat' })}
               aria-label="Clear or delete chat"
               title="Clear or delete chat"
-              className="w-8 h-8 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 flex items-center justify-center transition-all duration-150 active:scale-95 cursor-pointer shrink-0"
+              className="w-9 h-9 rounded-xl text-slate-400 hover:text-red-600 hover:bg-red-50 flex items-center justify-center transition-colors duration-150 active:scale-95 cursor-pointer shrink-0"
             >
               <Trash2 className="w-4 h-4" />
             </button>
           )}
         </header>
 
-        {/* 1. WhatsApp-style Mobile Top Header (< 768px ONLY) */}
-        <header className="md:hidden h-[60px] shrink-0 bg-white border-b border-slate-200 px-[12px] flex items-center justify-between gap-2.5 z-30">
-        {/* Left: Sender 44px Profile Avatar + Vertically Centered Full Name */}
+        {/* 1. Clean Minimal Mobile Top Header (< 768px ONLY) */}
+        <header className="md:hidden h-14 shrink-0 bg-white border-b border-slate-200/80 px-3 flex items-center justify-between gap-2 z-30">
+        {/* Left: 40px Circular Profile Avatar + Medium-Bold User Name */}
         <button
           type="button"
           onClick={() => setProfileOpen(true)}
-          aria-label="Edit profile"
-          className="min-w-0 flex-1 h-[48px] -ml-1 pl-1 pr-2 rounded-xl hover:bg-slate-50 active:bg-slate-100 transition-all duration-150 active:scale-[0.98] flex items-center gap-3 cursor-pointer text-left"
+          aria-label="Account Settings"
+          className="min-w-0 flex-1 h-11 -ml-1 px-1 rounded-xl hover:bg-slate-50 active:bg-slate-100 transition-colors duration-150 flex items-center gap-2.5 cursor-pointer text-left"
         >
           <UserAvatar
             name={profile.name}
             role={profile.role}
             avatarUrl={profile.avatar}
-            size="nav"
+            size="md"
           />
-          <span className="font-display text-base font-semibold text-slate-900 leading-tight truncate">
+          <span className="font-display text-[15px] font-semibold text-[#0F172A] leading-tight truncate">
             {displayName}
           </span>
         </button>
 
-        {/* Right: PWA Install (when available) + Compact Target PC Pill with inline status dot */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        {/* Right: PWA Install (when available) + Compact PC Selection Dropdown */}
+        <div className="flex items-center gap-1 shrink-0">
           <PWAInstallButton />
 
           <div ref={pcMenuRef} className="relative">
@@ -2245,19 +2247,18 @@ export function MobileMessengerView({
                 isDirectWifiConnected ? 'Direct Wi-Fi' : 'Cloud'
               })`}
               title={isDirectWifiConnected ? 'Direct Wi-Fi Connected' : 'Cloud Mode'}
-              className="relative z-40 h-9 px-3 rounded-full bg-slate-100 hover:bg-slate-200/80 active:bg-slate-200 border border-slate-200/90 transition-all duration-150 active:scale-95 inline-flex items-center gap-1.5 cursor-pointer"
+              className="relative z-40 h-9 px-2.5 rounded-xl bg-slate-50 hover:bg-slate-100 active:bg-slate-100 border border-slate-200/80 transition-colors duration-150 inline-flex items-center gap-1.5 cursor-pointer"
             >
-              <span
-                aria-hidden="true"
-                className={`w-2 h-2 rounded-full shrink-0 ${
-                  isDirectWifiConnected ? 'bg-emerald-500' : 'bg-sky-500'
-                }`}
-              />
-              <span className="text-[13px] font-semibold text-slate-800 leading-none whitespace-nowrap">
+              {isDirectWifiConnected ? (
+                <Wifi className="w-3.5 h-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
+              ) : (
+                <Cloud className="w-3.5 h-3.5 text-slate-500 shrink-0" aria-hidden="true" />
+              )}
+              <span className="text-[13px] font-semibold text-[#0F172A] leading-none truncate max-w-[112px] min-[390px]:max-w-[148px]">
                 {targetPc}
               </span>
               <ChevronDown
-                className={`w-3.5 h-3.5 text-slate-500 shrink-0 transition-transform duration-200 ${
+                className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform duration-150 ${
                   pcMenuOpen ? 'rotate-180' : ''
                 }`}
               />
@@ -2268,57 +2269,62 @@ export function MobileMessengerView({
                 <div
                   aria-hidden="true"
                   onClick={() => setPcMenuOpen(false)}
-                  className={`fixed inset-0 z-30 bg-slate-950/10 ${
+                  className={`fixed inset-0 z-30 bg-transparent ${
                     pcMenuClosing ? 'animate-backdrop-out' : 'animate-backdrop-in'
                   }`}
                 />
                 <div
                   role="menu"
-                  className={`absolute right-0 top-full mt-1.5 w-52 bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xl z-40 origin-top-right ${
+                  aria-label="Select Office PC"
+                  className={`absolute right-0 top-full mt-1.5 w-56 bg-white border border-slate-200/90 rounded-2xl shadow-lg p-1.5 z-40 origin-top-right space-y-0.5 ${
                     pcMenuClosing ? 'animate-dropdown-out' : 'animate-dropdown-in'
                   }`}
                 >
-                  <div className="px-3.5 py-2 border-b border-slate-100 flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold text-slate-400">Send To PC</span>
-                    <span
-                      className={`inline-flex items-center gap-1 text-[11px] font-semibold ${
-                        isDirectWifiConnected ? 'text-emerald-600' : 'text-sky-600'
-                      }`}
-                    >
-                      <span
-                        aria-hidden="true"
-                        className={`w-1.5 h-1.5 rounded-full ${
-                          isDirectWifiConnected ? 'bg-emerald-500' : 'bg-sky-500'
+                  {targetPcOptions.map((pc) => {
+                    const active = targetPc === pc;
+                    const pcDirectWifi = active
+                      ? isDirectWifiConnected
+                      : !isCellularOrOffline &&
+                        (filterMatchingPeers(onlinePeers, pc).length > 0 || hasMatchingLanPc(pc));
+                    return (
+                      <button
+                        key={pc}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={active}
+                        aria-label={`${pc} (${pcDirectWifi ? 'Direct Wi-Fi' : 'Cloud'})`}
+                        onClick={() => {
+                          setTargetPc(pc);
+                          setPcMenuOpen(false);
+                        }}
+                        className={`w-full min-h-[40px] px-2.5 py-2 text-left text-[13.5px] rounded-xl flex items-center gap-2.5 cursor-pointer transition-colors duration-150 ${
+                          active
+                            ? 'bg-slate-100 text-[#0F172A] font-semibold'
+                            : 'text-slate-700 hover:bg-slate-50 font-medium'
                         }`}
-                      />
-                      {isDirectWifiConnected ? 'Direct Wi-Fi' : 'Cloud'}
-                    </span>
-                  </div>
-                  <div className="p-1.5 space-y-0.5">
-                    {targetPcOptions.map((pc) => {
-                      const active = targetPc === pc;
-                      return (
-                        <button
-                          key={pc}
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={active}
-                          onClick={() => {
-                            setTargetPc(pc);
-                            setPcMenuOpen(false);
-                          }}
-                          className={`w-full px-3 py-2 text-left text-sm rounded-xl flex items-center justify-between cursor-pointer transition-all duration-150 active:scale-95 ${
-                            active
-                              ? 'bg-slate-900 text-white font-semibold'
-                              : 'text-slate-800 hover:bg-slate-100/80 font-medium'
+                      >
+                        <Monitor
+                          className={`w-4 h-4 shrink-0 ${
+                            active ? 'text-[#0F172A]' : 'text-slate-400'
                           }`}
+                          aria-hidden="true"
+                        />
+                        <span className="truncate flex-1">{pc}</span>
+                        <span
+                          title={pcDirectWifi ? 'Direct Wi-Fi' : 'Cloud'}
+                          aria-hidden="true"
+                          className="shrink-0"
                         >
-                          <span className="truncate">{pc}</span>
-                          {active && <Check className="w-4 h-4 shrink-0" />}
-                        </button>
-                      );
-                    })}
-                  </div>
+                          {pcDirectWifi ? (
+                            <Wifi className="w-3.5 h-3.5 text-emerald-600" />
+                          ) : (
+                            <Cloud className="w-3.5 h-3.5 text-slate-400" />
+                          )}
+                        </span>
+                        {active && <Check className="w-4 h-4 text-[#F97316] shrink-0" />}
+                      </button>
+                    );
+                  })}
                 </div>
               </>
             )}
@@ -2330,7 +2336,7 @@ export function MobileMessengerView({
               onClick={() => setDeleteDialog({ mode: 'chat' })}
               aria-label="Clear or delete chat"
               title="Clear or delete chat"
-              className="w-9 h-9 rounded-full text-slate-500 hover:text-red-600 hover:bg-red-50 active:bg-red-100 flex items-center justify-center transition-all duration-150 active:scale-95 cursor-pointer shrink-0"
+              className="w-9 h-9 rounded-xl text-slate-400 hover:text-red-600 hover:bg-red-50 active:bg-red-100 flex items-center justify-center transition-colors duration-150 cursor-pointer shrink-0"
             >
               <Trash2 className="w-4 h-4" />
             </button>
@@ -2434,8 +2440,8 @@ export function MobileMessengerView({
         {timeline.length > 0 && <div ref={feedEndRef} />}
       </div>
 
-      {/* 3. Bottom WhatsApp-style Composer (pinned above phone nav bar with safe-area padding) */}
-      <div className="shrink-0 bg-white border-t border-slate-200 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+      {/* 3. Bottom Composer (pinned above phone nav bar with safe-area padding) */}
+      <div className="shrink-0 bg-white border-t border-slate-200/80 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
         {/* Native Android Share Batch Preparing Indicator */}
         {shareLoadingState.active && (
           <div className="px-3 md:px-5 pt-2 flex justify-center">
@@ -2444,7 +2450,7 @@ export function MobileMessengerView({
               aria-live="polite"
               className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-100 border border-slate-200/80 text-[11.5px] font-medium text-slate-700"
             >
-              <Loader2 className="w-3 h-3 animate-spin text-orange-600 shrink-0" />
+              <Loader2 className="w-3 h-3 animate-spin text-[#F97316] shrink-0" />
               <span>
                 {shareLoadingState.count > 0
                   ? `Preparing ${shareLoadingState.count} shared files...`
@@ -2457,13 +2463,13 @@ export function MobileMessengerView({
         {/* Prominent Batch / Upload Progress Bar with Fast LAN badge & Cancel button */}
         {submitting && batchProgress && (
           <div
-            className="px-3 md:px-5 pt-2.5 pb-1.5 bg-orange-50/75 border-b border-orange-100 space-y-1.5"
+            className="px-3 md:px-5 pt-2.5 pb-2 bg-orange-50/60 border-b border-orange-100 space-y-1.5"
             aria-live="polite"
           >
             <div className="flex items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-2 min-w-0">
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-orange-600 shrink-0" />
-                <span className="font-semibold text-slate-900 truncate">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#F97316] shrink-0" />
+                <span className="font-semibold text-[#0F172A] truncate">
                   {batchProgress.connectingWifi
                     ? 'Connecting Direct Wi-Fi...'
                     : batchProgress.total > 1
@@ -2493,17 +2499,17 @@ export function MobileMessengerView({
                     <span>Direct Wi-Fi</span>
                   </span>
                 ) : batchProgress.fileProgress?.mode === 'cloud' ? (
-                  <span className="inline-flex items-center gap-1 font-sans font-semibold text-sky-700">
+                  <span className="inline-flex items-center gap-1 font-sans font-semibold text-slate-600">
                     <Cloud className="w-3 h-3 shrink-0" />
                     <span>Cloud</span>
                   </span>
                 ) : null}
-                <span className="font-bold text-slate-800">{overallPercent}%</span>
+                <span className="font-bold text-[#0F172A]">{overallPercent}%</span>
                 <button
                   type="button"
                   onClick={handleCancelTransfer}
                   aria-label="Cancel upload"
-                  className="px-2 py-0.5 rounded-md bg-white hover:bg-red-50 active:bg-red-100 border border-slate-200 hover:border-red-200 font-sans text-[11px] font-semibold text-slate-700 hover:text-red-600 transition-all duration-150 active:scale-95 cursor-pointer"
+                  className="px-2 py-0.5 rounded-lg bg-white hover:bg-red-50 active:bg-red-100 border border-slate-200 hover:border-red-200 font-sans text-[11px] font-semibold text-slate-700 hover:text-red-600 transition-colors duration-150 cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -2512,7 +2518,7 @@ export function MobileMessengerView({
             <progress
               value={overallPercent}
               max={100}
-              className="w-full h-2 rounded-full overflow-hidden accent-orange-500 [&::-webkit-progress-bar]:bg-orange-100 [&::-webkit-progress-value]:bg-orange-500 [&::-moz-progress-bar]:bg-orange-500"
+              className="w-full h-1.5 rounded-full overflow-hidden accent-[#F97316] [&::-webkit-progress-bar]:bg-orange-100 [&::-webkit-progress-value]:bg-[#F97316] [&::-moz-progress-bar]:bg-[#F97316]"
             />
           </div>
         )}
@@ -2521,9 +2527,9 @@ export function MobileMessengerView({
         {selectedItems.length > 0 &&
           (selectedItems.length > SMART_SUMMARY_THRESHOLD ? (
             <div className="px-3 md:px-5 pt-2">
-              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 space-y-1.5">
+              <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2 space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-slate-900 truncate">
+                  <span className="text-xs font-semibold text-[#0F172A] truncate">
                     {selectedItems.length} files ready •{' '}
                     <span className="font-mono tabular-nums text-slate-600">
                       {(() => {
@@ -2576,7 +2582,7 @@ export function MobileMessengerView({
                     </span>
                   ))}
                   {selectedItems.length > 6 && (
-                    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-900 text-white text-[10.5px] font-semibold font-mono tabular-nums">
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#0F172A] text-white text-[10.5px] font-semibold font-mono tabular-nums">
                       +{selectedItems.length - 6} more
                     </span>
                   )}
@@ -2594,7 +2600,7 @@ export function MobileMessengerView({
                     className={`relative shrink-0 rounded-xl border p-1.5 flex items-center gap-2 max-w-[210px] animate-msg-in ${
                       item.lastError
                         ? 'border-red-300 bg-red-50/70'
-                        : 'border-slate-200 bg-slate-50'
+                        : 'border-slate-200 bg-[#F8FAFC]'
                     }`}
                   >
                     {item.previewUrl ? (
@@ -2607,7 +2613,7 @@ export function MobileMessengerView({
                       <FileTypeIcon ext={ext} mimeType={item.file.type} size="sm" />
                     )}
                     <div className="min-w-0 pr-4">
-                      <p className="text-[11px] font-semibold text-slate-900 truncate">
+                      <p className="text-[11px] font-semibold text-[#0F172A] truncate">
                         {item.file.name}
                       </p>
                       {item.lastError ? (
@@ -2627,7 +2633,7 @@ export function MobileMessengerView({
                       disabled={submitting}
                       onClick={() => removeFileById(item.id)}
                       aria-label={`Remove ${item.file.name}`}
-                      className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-slate-900 text-white flex items-center justify-center shadow-xs transition-transform duration-150 active:scale-90 cursor-pointer disabled:opacity-40"
+                      className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#0F172A] text-white flex items-center justify-center shadow-xs transition-transform duration-150 active:scale-90 cursor-pointer disabled:opacity-40"
                     >
                       <X className="w-3 h-3" />
                     </button>
@@ -2637,12 +2643,12 @@ export function MobileMessengerView({
             </div>
           ))}
 
-        {/* Thin Compact Task + Urgent Strip */}
-        <div className="px-3 md:px-5 pt-2 pb-1 flex items-center justify-between gap-2">
+        {/* Compact Task + Urgent Strip */}
+        <div className="px-3 md:px-5 pt-2 pb-1.5 flex items-center justify-between gap-2">
           <div
             role="group"
             aria-label="Select task"
-            className="inline-flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg"
+            className="inline-flex items-center gap-0.5 bg-slate-100 p-0.5 rounded-xl"
           >
             {TASK_TAGS.map((tag) => {
               const active = taskTag === tag;
@@ -2652,10 +2658,10 @@ export function MobileMessengerView({
                   type="button"
                   disabled={submitting}
                   onClick={() => setTaskTag(tag)}
-                  className={`px-2.5 py-1 min-h-[30px] rounded-md text-xs font-semibold inline-flex items-center gap-1 transition-all duration-150 active:scale-95 whitespace-nowrap cursor-pointer ${
+                  className={`px-2.5 h-7 rounded-[10px] text-xs font-semibold inline-flex items-center gap-1 transition-colors duration-150 whitespace-nowrap cursor-pointer ${
                     active
-                      ? 'bg-white text-slate-900 shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-white text-[#0F172A] shadow-2xs'
+                      : 'text-slate-500 hover:text-[#0F172A]'
                   }`}
                 >
                   <TaskMiniIcon tag={tag} />
@@ -2670,10 +2676,10 @@ export function MobileMessengerView({
             disabled={submitting}
             aria-pressed={urgent}
             onClick={() => setUrgent((v) => !v)}
-            className={`px-2.5 py-1 min-h-[30px] rounded-lg text-xs font-semibold border inline-flex items-center gap-1 transition-all duration-150 active:scale-95 whitespace-nowrap cursor-pointer ${
+            className={`px-2.5 h-8 rounded-xl text-xs font-semibold border inline-flex items-center gap-1 transition-colors duration-150 whitespace-nowrap cursor-pointer ${
               urgent
                 ? 'bg-red-600 border-red-600 text-white'
-                : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                : 'bg-white border-slate-200/90 text-slate-600 hover:bg-slate-50 hover:text-[#0F172A]'
             }`}
           >
             <AlertTriangle className="w-3 h-3 shrink-0" />
@@ -2681,8 +2687,8 @@ export function MobileMessengerView({
           </button>
         </div>
 
-        {/* Single Clean WhatsApp Input Bar */}
-        <form onSubmit={(e) => void handleSend(e)} className="px-2 md:px-5 pt-1 flex items-end gap-2">
+        {/* Clean Message Input Bar */}
+        <form onSubmit={(e) => void handleSend(e)} className="px-3 md:px-5 pt-0.5 flex items-end gap-2">
           <input
             ref={docInputRef}
             type="file"
@@ -2720,7 +2726,7 @@ export function MobileMessengerView({
               {recording ? (
                 <VoiceHoldRecordingBar recordingSec={recordingSec} dragLeftPx={dragLeftPx} />
               ) : (
-                <div className="flex-1 min-w-0 flex items-end gap-1 bg-slate-100 rounded-[24px] min-h-[46px] px-2 py-1 border border-transparent focus-within:border-slate-300 focus-within:bg-white transition-colors">
+                <div className="flex-1 min-w-0 flex items-end gap-1 bg-[#F8FAFC] rounded-2xl min-h-[46px] px-1.5 py-1 border border-slate-200/90 focus-within:border-[#0F172A] focus-within:bg-white transition-colors">
                   <AttachPopupMenu
                     variant="pill"
                     disabled={submitting}
@@ -2747,12 +2753,12 @@ export function MobileMessengerView({
                   type="submit"
                   disabled={submitting}
                   aria-label="Send"
-                  className="w-12 h-12 rounded-full bg-orange-600 hover:bg-orange-700 disabled:bg-slate-300 text-white flex items-center justify-center shrink-0 transition-all duration-150 active:scale-[0.97] cursor-pointer disabled:cursor-not-allowed shadow-xs"
+                  className="w-[46px] h-[46px] rounded-full bg-[#F97316] hover:bg-orange-600 disabled:bg-slate-300 text-white flex items-center justify-center shrink-0 transition-transform duration-150 active:scale-[0.97] cursor-pointer disabled:cursor-not-allowed"
                 >
                   {submitting ? (
-                    <Loader2 className="w-[22px] h-[22px] animate-spin" />
+                    <Loader2 className="w-5 h-5 animate-spin" />
                   ) : (
-                    <Send className="w-[22px] h-[22px] animate-icon-morph" />
+                    <Send className="w-5 h-5 animate-icon-morph" />
                   )}
                 </button>
               ) : (
@@ -2764,19 +2770,19 @@ export function MobileMessengerView({
                     {...micButtonHandlers}
                     aria-label="Hold to record voice note"
                     title="Hold to record, slide up to lock, slide left to cancel"
-                    className={`w-12 h-12 rounded-full flex items-center justify-center shrink-0 touch-none select-none transition-all duration-150 cursor-pointer disabled:opacity-40 shadow-xs ${
+                    className={`w-[46px] h-[46px] rounded-full flex items-center justify-center shrink-0 touch-none select-none transition-transform duration-150 cursor-pointer disabled:opacity-40 ${
                       recording
                         ? 'bg-red-600 text-white scale-105 shadow-md'
-                        : 'bg-slate-900 hover:bg-slate-800 active:scale-[0.97] text-white'
+                        : 'bg-[#0F172A] hover:bg-slate-800 active:scale-[0.97] text-white'
                     }`}
                   >
-                    <Mic className="w-[22px] h-[22px] pointer-events-none animate-icon-morph" />
+                    <Mic className="w-5 h-5 pointer-events-none animate-icon-morph" />
                   </button>
                   {recording && <VoiceLockHintBadge dragUpPx={dragUpPx} />}
                   {voiceHintText && (
                     <div
                       role="status"
-                      className="absolute right-0 bottom-full mb-2 px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-medium whitespace-nowrap shadow-md pointer-events-none animate-pop-up"
+                      className="absolute right-0 bottom-full mb-2 px-2.5 py-1 rounded-lg bg-[#0F172A] text-white text-[11px] font-medium whitespace-nowrap shadow-md pointer-events-none animate-pop-up"
                     >
                       {voiceHintText}
                     </div>

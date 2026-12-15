@@ -447,16 +447,17 @@ test('Source verification: persistence, no cached-profile auth bypass, no passwo
   assert.match(changePwSrc, /Confirm Password/);
   assert.match(changePwSrc, /Managed by Google Sign-In/);
 
-  // 4. Account Settings (Mobile & Desktop) with read-only Staff Role, Change Password & Safe Logout
+  // 4. Account Settings (Mobile & Desktop) with non-editable Email/Role rows, Change Password & Safe Logout
   assert.match(profileModalSrc, /Account Settings/);
-  assert.match(profileModalSrc, /Registered Email/);
-  assert.match(profileModalSrc, /Staff Role/);
+  assert.match(profileModalSrc, />Email</);
+  assert.match(profileModalSrc, />Role</);
   assert.match(profileModalSrc, /aria-readonly="true"/);
   assert.match(profileModalSrc, /<ChangePasswordForm/);
   assert.match(profileModalSrc, /<LogoutConfirmModal/);
   assert.match(desktopAccountSrc, /Account Settings/);
-  assert.match(desktopAccountSrc, /Registered Email/);
-  assert.match(desktopAccountSrc, /Staff Role/);
+  assert.match(desktopAccountSrc, />Email</);
+  assert.match(desktopAccountSrc, />Role</);
+  assert.match(desktopAccountSrc, /aria-readonly="true"/);
   assert.match(desktopAccountSrc, /<ChangePasswordForm/);
   assert.match(logoutModalSrc, /Transfers are currently active/);
   assert.match(mobileSrc, /hasActiveTransfers=\{submitting \|\| pendingOutgoing\.length > 0\}/);
@@ -472,3 +473,63 @@ test('Source verification: persistence, no cached-profile auth bypass, no passwo
   // 6. Logout never deletes cloud records
   assert.doesNotMatch(officeAuthSrc, /permanentlyDelete|deleteDoc|deleteObject/);
 });
+
+test('UI redesign enforces minimal SiteDrop design system and removes unnecessary clutter', () => {
+  const read = (relPath: string) =>
+    fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8');
+
+  const staffAuthSrc = read('src/components/StaffAuthScreen.tsx');
+  const officeLoginSrc = read('src/components/OfficeLoginView.tsx');
+  const profileModalSrc = read('src/components/ProfileModal.tsx');
+  const desktopAccountSrc = read('src/components/DesktopAccountSettingsModal.tsx');
+  const changePwSrc = read('src/components/ChangePasswordForm.tsx');
+  const mobileSrc = read('src/components/MobileMessengerView.tsx');
+  const desktopSrc = read('src/components/DesktopMessengerView.tsx');
+  const attachMenuSrc = read('src/components/AttachPopupMenu.tsx');
+  const avatarSrc = read('src/components/UserAvatar.tsx');
+  const indexHtmlSrc = read('index.html');
+
+  // Consistent SiteDrop brand spelling (no "Site Drop" in visible UI)
+  for (const src of [
+    staffAuthSrc,
+    officeLoginSrc,
+    profileModalSrc,
+    desktopAccountSrc,
+    mobileSrc,
+    desktopSrc,
+    indexHtmlSrc,
+  ]) {
+    assert.doesNotMatch(src, /Site Drop/);
+  }
+
+  // Removed unnecessary clutter text
+  assert.doesNotMatch(staffAuthSrc, /Private staff account|Create Private Account/);
+  assert.doesNotMatch(profileModalSrc, /Private ID|READ-ONLY|Read-only/);
+  assert.doesNotMatch(desktopAccountSrc, /Private ID|READ-ONLY|Read-only/);
+  assert.doesNotMatch(officeLoginSrc, /\(optional\)/i);
+  assert.doesNotMatch(mobileSrc, /Send To PC/);
+
+  // Account Settings: 76px profile avatar, Change Photo / Remove Photo menu, Log Out
+  assert.match(avatarSrc, /profile:\s*'w-\[76px\] h-\[76px\]/);
+  assert.match(profileModalSrc, /size="profile"/);
+  assert.match(profileModalSrc, /Change Photo/);
+  assert.match(profileModalSrc, /Remove Photo/);
+  assert.match(profileModalSrc, /Log Out/);
+
+  // Change Password: compact placeholder & password visibility toggles
+  assert.match(changePwSrc, /Minimum \$\{MIN_PASSWORD_LENGTH\} characters/);
+  assert.match(changePwSrc, /Update Password/);
+
+  // Mobile Header & PC Dropdown: 40px avatar, Monitor + Wifi/Cloud icons, orange checkmark
+  assert.match(avatarSrc, /md:\s*'w-10 h-10/);
+  assert.match(mobileSrc, /<Monitor/);
+  assert.match(mobileSrc, /<Wifi/);
+  assert.match(mobileSrc, /<Cloud/);
+  assert.match(mobileSrc, /text-\[#F97316\]/);
+
+  // Attachment menu preserves exact three labels
+  assert.match(attachMenuSrc, />\s*Camera\s*</);
+  assert.match(attachMenuSrc, />\s*Gallery\s*</);
+  assert.match(attachMenuSrc, />\s*Document\s*</);
+});
+

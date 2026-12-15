@@ -14,7 +14,7 @@ import {
   type AuthCredential,
   type User,
 } from 'firebase/auth';
-import { doc, getDoc } from 'firebase/firestore';
+import { doc, getDoc, onSnapshot } from 'firebase/firestore';
 import { SHARED_OFFICE_ID, type OfficePcName } from '../types';
 import { auth, authPersistenceReady, db } from './firebase';
 import { clearHiddenMessageIdsForUid } from './localHiddenStore';
@@ -299,34 +299,224 @@ export function isBootstrappedAdminUser(user: User | null | undefined): boolean 
   return email === BOOTSTRAPPED_ADMIN_EMAIL && user.emailVerified === true;
 }
 
+export type OfficeAccessDenialReason =
+  | 'authorized'
+  | 'not-authorized'
+  | 'operator-disabled'
+  | 'email-unverified'
+  | 'permission-denied'
+  | 'connection-error';
+
+export interface OfficeOperatorCheckResult {
+  authorized: boolean;
+  isAdmin: boolean;
+  reason: OfficeAccessDenialReason;
+  message?: string;
+  errorCode?: string;
+  fromOfflineCache?: boolean;
+}
+
+export interface OfficeOperatorCheckDeps {
+  readOperatorDoc?: (
+    uid: string
+  ) => Promise<{ exists: boolean; data?: Record<string, unknown> | null }>;
+  isOffline?: () => boolean;
+  loadCachedSession?: () => CachedOfficeSession | null;
+}
+
+function extractFirestoreErrorCode(error: unknown): string {
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    return String((error as { code?: unknown }).code || '')
+      .trim()
+      .toLowerCase();
+  }
+  if (error instanceof Error) {
+    const match = error.message.match(
+      /(permission-denied|unavailable|deadline-exceeded|failed-precondition|unauthenticated|network-request-failed)/i
+    );
+    if (match) return match[1].toLowerCase();
+  }
+  return '';
+}
+
+function evaluateOperatorSnapshotData(
+  user: Pick<User, 'uid' | 'email' | 'emailVerified'>,
+  exists: boolean,
+  data?: Record<string, unknown> | null
+): OfficeOperatorCheckResult {
+  if (exists) {
+    const isActive = data?.active === true;
+    const officeId = typeof data?.officeId === 'string' ? data.officeId : '';
+    const validOffice = !officeId || officeId === SHARED_OFFICE_ID;
+    if (isActive && validOffice) {
+      return {
+        authorized: true,
+        isAdmin: false,
+        reason: 'authorized',
+      };
+    }
+    return {
+      authorized: false,
+      isAdmin: false,
+      reason: 'operator-disabled',
+      message: 'Office PC access for this account has been disabled by an administrator.',
+    };
+  }
+
+  const normalizedEmail = (user.email || '').trim().toLowerCase();
+  if (normalizedEmail === BOOTSTRAPPED_ADMIN_EMAIL && user.emailVerified !== true) {
+    return {
+      authorized: false,
+      isAdmin: false,
+      reason: 'email-unverified',
+      message:
+        'Please verify your administrator email address (or sign in with Google) to activate Office PC administrator access.',
+    };
+  }
+
+  return {
+    authorized: false,
+    isAdmin: false,
+    reason: 'not-authorized',
+    message:
+      'Your account has Mobile Staff access, but Office PC access is not enabled yet. Request access from your administrator below.',
+  };
+}
+
+function classifyOperatorCheckError(
+  user: Pick<User, 'uid'>,
+  error: unknown,
+  deps?: Pick<OfficeOperatorCheckDeps, 'isOffline' | 'loadCachedSession'>
+): OfficeOperatorCheckResult {
+  const code = extractFirestoreErrorCode(error);
+  if (code === 'permission-denied' || code.endsWith('/permission-denied')) {
+    return {
+      authorized: false,
+      isAdmin: false,
+      reason: 'permission-denied',
+      errorCode: code,
+      message:
+        'Firestore denied permission while verifying Office PC access. Ensure the latest Firestore security rules are deployed, then click Retry.',
+    };
+  }
+
+  const offline =
+    deps?.isOffline !== undefined
+      ? deps.isOffline()
+      : typeof navigator !== 'undefined' && navigator.onLine === false;
+
+  if (offline) {
+    const cached = (deps?.loadCachedSession ?? loadCachedOfficeSession)();
+    if (cached && cached.uid && cached.uid === user.uid) {
+      return {
+        authorized: true,
+        isAdmin: false,
+        reason: 'authorized',
+        fromOfflineCache: true,
+      };
+    }
+  }
+
+  return {
+    authorized: false,
+    isAdmin: false,
+    reason: 'connection-error',
+    errorCode: code || (offline ? 'offline' : 'unavailable'),
+    message: offline
+      ? 'You are offline and this account has not been verified for Office PC access on this computer yet. Connect to the internet and click Retry.'
+      : 'Could not reach Firestore to verify Office PC access. Check your internet connection and click Retry.',
+  };
+}
+
 /**
- * Checks whether the signed-in Firebase user is authorized as an Office PC Operator.
- * Matches server-side Firestore rules:
- * - Bootstrapped verified admin email, OR
- * - Existing document at /office_operators/{uid} with active == true (and officeId == 'main-site-office').
- *
- * When the device is strictly offline AND Firebase Auth has already restored an authenticated
- * `user` via browserLocalPersistence, falls back to checking whether that exact UID was
- * previously verified as an Office Operator (never grants access without a Firebase Auth user).
+ * Checks whether the signed-in Firebase user is authorized as an Office PC Operator,
+ * returning structured diagnostics distinguishing missing permissions, disabled operator
+ * records, Firestore permission-denied errors, and connection failures.
  */
-export async function checkIsOfficeOperator(user: User | null | undefined): Promise<boolean> {
-  if (!user || !isValidUid(user.uid)) return false;
-  if (isBootstrappedAdminUser(user)) return true;
+export async function checkOfficeOperatorAccess(
+  user: Pick<User, 'uid' | 'email' | 'emailVerified'> | null | undefined,
+  deps?: OfficeOperatorCheckDeps
+): Promise<OfficeOperatorCheckResult> {
+  if (!user || !isValidUid(user.uid)) {
+    return {
+      authorized: false,
+      isAdmin: false,
+      reason: 'not-authorized',
+    };
+  }
+
+  if (isBootstrappedAdminUser(user as User)) {
+    return {
+      authorized: true,
+      isAdmin: true,
+      reason: 'authorized',
+    };
+  }
 
   try {
-    const snap = await getDoc(doc(db, 'office_operators', user.uid));
-    if (!snap.exists()) return false;
-    const data = snap.data();
-    return data?.active === true && (!data?.officeId || data.officeId === SHARED_OFFICE_ID);
-  } catch {
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      const cached = loadCachedOfficeSession();
-      if (cached && cached.uid && cached.uid === user.uid) {
-        return true;
-      }
+    if (deps?.readOperatorDoc) {
+      const res = await deps.readOperatorDoc(user.uid);
+      return evaluateOperatorSnapshotData(user, res.exists, res.data);
     }
-    return false;
+
+    const snap = await getDoc(doc(db, 'office_operators', user.uid));
+    return evaluateOperatorSnapshotData(
+      user,
+      snap.exists(),
+      snap.exists() ? (snap.data() as Record<string, unknown>) : null
+    );
+  } catch (err) {
+    return classifyOperatorCheckError(user, err, deps);
   }
+}
+
+/**
+ * Real-time listener on `office_operators/{uid}` for the signed-in user so Desktop EXE
+ * and Website `/#office` automatically unlock immediately after an admin approves access
+ * (and revoke immediately if an admin disables access).
+ */
+export function subscribeMyOfficeOperatorStatus(
+  user: Pick<User, 'uid' | 'email' | 'emailVerified'>,
+  onChange: (result: OfficeOperatorCheckResult) => void
+): () => void {
+  if (!user || !isValidUid(user.uid)) {
+    return () => undefined;
+  }
+
+  if (isBootstrappedAdminUser(user as User)) {
+    onChange({
+      authorized: true,
+      isAdmin: true,
+      reason: 'authorized',
+    });
+    return () => undefined;
+  }
+
+  return onSnapshot(
+    doc(db, 'office_operators', user.uid),
+    (snap) => {
+      onChange(
+        evaluateOperatorSnapshotData(
+          user,
+          snap.exists(),
+          snap.exists() ? (snap.data() as Record<string, unknown>) : null
+        )
+      );
+    },
+    (err) => {
+      onChange(classifyOperatorCheckError(user, err));
+    }
+  );
+}
+
+/**
+ * Boolean helper matching server-side Firestore rules:
+ * - Bootstrapped verified admin email, OR
+ * - Existing document at /office_operators/{uid} with active == true (and officeId == 'main-site-office').
+ */
+export async function checkIsOfficeOperator(user: User | null | undefined): Promise<boolean> {
+  const result = await checkOfficeOperatorAccess(user);
+  return result.authorized;
 }
 
 export async function ensureAuthPersistence(): Promise<void> {

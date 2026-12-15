@@ -17,7 +17,7 @@ export function LogoutConfirmModal({
   onConfirm,
   onCancel,
 }: LogoutConfirmModalProps) {
-  const { mounted, closing } = useAnimatedMount(open, 190);
+  const { mounted, closing } = useAnimatedMount(open, 160);
   const [signingOut, setSigningOut] = useState(false);
 
   useEffect(() => {
@@ -54,7 +54,7 @@ export function LogoutConfirmModal({
       role="dialog"
       aria-modal="true"
       aria-label="Confirm log out"
-      className={`fixed inset-0 z-[60] bg-slate-950/50 flex items-end sm:items-center justify-center p-0 sm:p-4 ${
+      className={`fixed inset-0 z-[60] bg-slate-950/45 flex items-end sm:items-center justify-center p-0 sm:p-4 ${
         closing ? 'animate-backdrop-out' : 'animate-backdrop-in'
       }`}
       onClick={(e) => {
@@ -64,35 +64,24 @@ export function LogoutConfirmModal({
       }}
     >
       <div
-        className={`w-full sm:max-w-[380px] bg-white border-t sm:border border-slate-200 rounded-t-3xl sm:rounded-2xl overflow-hidden shadow-2xl ${
+        className={`w-full sm:max-w-[360px] bg-white border-t sm:border border-slate-200 rounded-t-2xl sm:rounded-2xl overflow-hidden shadow-lg ${
           closing ? 'animate-sheet-out' : 'animate-sheet-in'
         }`}
       >
-        <div className="sm:hidden flex justify-center pt-2.5 pb-1">
-          <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
-        </div>
-
         <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-xl bg-red-50 border border-red-200/80 text-red-600 flex items-center justify-center shrink-0">
-              <LogOut className="w-4 h-4" />
-            </div>
-            <h2 className="font-display text-base font-bold text-slate-900 truncate">
-              Log Out
-            </h2>
-          </div>
+          <h2 className="font-display text-base font-bold text-[#0F172A] truncate">Log Out</h2>
           <button
             type="button"
             disabled={signingOut}
             onClick={onCancel}
             aria-label="Cancel log out"
-            className="min-h-[38px] min-w-[38px] flex items-center justify-center text-slate-400 hover:text-slate-900 hover:bg-slate-100 rounded-full transition-colors cursor-pointer disabled:opacity-50"
+            className="w-10 h-10 -mr-1.5 flex items-center justify-center text-slate-400 hover:text-[#0F172A] hover:bg-slate-100 rounded-full transition-colors duration-150 cursor-pointer disabled:opacity-50"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="p-5 pb-[calc(20px+env(safe-area-inset-bottom))] space-y-4">
+        <div className="p-5 pb-[max(20px,env(safe-area-inset-bottom))] space-y-4">
           {hasActiveTransfers && (
             <div
               role="alert"
@@ -101,24 +90,22 @@ export function LogoutConfirmModal({
               <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
               <div>
                 <p className="font-semibold text-amber-950">Transfers are currently active</p>
-                <p className="mt-0.5 text-amber-900/90">
-                  Logging out now will interrupt unfinished uploads or forwards. Wait for transfers to finish if you want them delivered.
+                <p className="mt-0.5 text-amber-900">
+                  Logging out now will interrupt active uploads or forwards.
                 </p>
               </div>
             </div>
           )}
 
-          <div className="space-y-1.5 text-xs text-slate-600 leading-relaxed">
-            <p className="text-sm font-semibold text-slate-900">
-              Are you sure you want to log out?
+          <div className="space-y-1 text-xs text-slate-600 leading-relaxed">
+            <p className="text-sm font-semibold text-[#0F172A]">
+              Log out of SiteDrop?
             </p>
             {accountEmail && (
-              <p className="text-slate-500 truncate">
-                Signed in as <span className="font-semibold text-slate-700">{accountEmail}</span>
-              </p>
+              <p className="text-slate-500 truncate">{accountEmail}</p>
             )}
             <p>
-              Local session caches on this device will be cleared so another account cannot see your data. Your cloud messages and files remain safely stored in your account.
+              Local session caches on this device will be cleared. Your cloud messages and files stay safe.
             </p>
           </div>
 
@@ -127,7 +114,7 @@ export function LogoutConfirmModal({
               type="button"
               disabled={signingOut}
               onClick={onCancel}
-              className="h-11 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-sm font-semibold transition-colors cursor-pointer disabled:opacity-60"
+              className="h-12 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-sm font-semibold transition-colors duration-150 cursor-pointer disabled:opacity-60"
             >
               Cancel
             </button>
@@ -135,7 +122,7 @@ export function LogoutConfirmModal({
               type="button"
               disabled={signingOut}
               onClick={() => void handleConfirmClick()}
-              className="h-11 rounded-xl bg-red-600 hover:bg-red-700 disabled:bg-red-300 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:cursor-not-allowed"
+              className="h-12 rounded-xl bg-red-600 hover:bg-red-700 disabled:bg-red-300 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors duration-150 cursor-pointer disabled:cursor-not-allowed"
             >
               {signingOut ? (
                 <>

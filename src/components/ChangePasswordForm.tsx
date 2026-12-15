@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useState, type FocusEvent, type FormEvent } from 'react';
 import {
   CheckCircle2,
   Eye,
@@ -19,6 +19,13 @@ import { ErrorBanner } from './ErrorBanner';
 interface ChangePasswordFormProps {
   authUser?: AuthUserLike | null;
   isFirebaseAuthed?: boolean;
+}
+
+function keepInputVisible(e: FocusEvent<HTMLInputElement>) {
+  const target = e.currentTarget;
+  window.setTimeout(() => {
+    target.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, 140);
 }
 
 export function ChangePasswordForm({
@@ -42,10 +49,8 @@ export function ChangePasswordForm({
       <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 flex items-start gap-2.5 text-xs text-slate-600 leading-relaxed">
         <Info className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
         <div>
-          <p className="font-semibold text-slate-800">Online connection required</p>
-          <p className="mt-0.5">
-            Connect to the internet with an active sign-in session to update your password.
-          </p>
+          <p className="font-semibold text-[#0F172A]">Online connection required</p>
+          <p className="mt-0.5">Connect to the internet to update your password.</p>
         </div>
       </div>
     );
@@ -56,9 +61,9 @@ export function ChangePasswordForm({
       <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 flex items-start gap-2.5 text-xs text-slate-600 leading-relaxed">
         <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
         <div>
-          <p className="font-semibold text-slate-900">Managed by Google Sign-In</p>
-          <p className="mt-1">
-            This account signs in with Google instead of a Site Drop password. To change your password or security settings, update your Google Account directly.
+          <p className="font-semibold text-[#0F172A]">Managed by Google Sign-In</p>
+          <p className="mt-0.5">
+            Update your password directly in your Google Account settings.
           </p>
         </div>
       </div>
@@ -70,10 +75,8 @@ export function ChangePasswordForm({
       <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 flex items-start gap-2.5 text-xs text-slate-600 leading-relaxed">
         <Info className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
         <div>
-          <p className="font-semibold text-slate-800">Password change unavailable</p>
-          <p className="mt-0.5">
-            Password changes are available only for email and password accounts.
-          </p>
+          <p className="font-semibold text-[#0F172A]">Password change unavailable</p>
+          <p className="mt-0.5">Available for email and password accounts only.</p>
         </div>
       </div>
     );
@@ -114,7 +117,7 @@ export function ChangePasswordForm({
   };
 
   return (
-    <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5">
+    <form onSubmit={(e) => void handleSubmit(e)} noValidate className="space-y-3.5">
       <ErrorBanner
         message={errorMsg}
         onDismiss={() => setErrorMsg(null)}
@@ -145,22 +148,22 @@ export function ChangePasswordForm({
             id="sitedrop-current-password"
             type={showCurrent ? 'text' : 'password'}
             autoComplete="current-password"
-            required
             disabled={submitting}
             value={currentPassword}
+            onFocus={keepInputVisible}
             onChange={(e) => {
               setCurrentPassword(e.target.value);
               if (errorMsg) setErrorMsg(null);
               if (successMsg) setSuccessMsg(null);
             }}
-            placeholder="Enter current password"
-            className="w-full h-11 pl-10 pr-10 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-orange-600 focus:ring-2 focus:ring-orange-600/15 focus:outline-none transition-colors disabled:opacity-60"
+            placeholder="Current password"
+            className="w-full h-[46px] pl-10 pr-11 rounded-xl bg-slate-50 border border-slate-200 text-sm text-[#0F172A] placeholder:text-slate-400 focus:bg-white focus:border-[#0F172A] focus:outline-none transition-colors duration-150 disabled:opacity-60"
           />
           <button
             type="button"
             onClick={() => setShowCurrent((v) => !v)}
             aria-label={showCurrent ? 'Hide current password' : 'Show current password'}
-            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+            className="absolute right-1 top-1/2 -translate-y-1/2 w-10 h-10 rounded-lg text-slate-400 hover:text-[#0F172A] flex items-center justify-center transition-colors duration-150 cursor-pointer"
           >
             {showCurrent ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
           </button>
@@ -181,33 +184,30 @@ export function ChangePasswordForm({
             id="sitedrop-new-password"
             type={showNew ? 'text' : 'password'}
             autoComplete="new-password"
-            required
             minLength={MIN_PASSWORD_LENGTH}
             disabled={submitting}
             value={newPassword}
+            onFocus={keepInputVisible}
             onChange={(e) => {
               setNewPassword(e.target.value);
               if (errorMsg) setErrorMsg(null);
               if (successMsg) setSuccessMsg(null);
             }}
-            placeholder={`At least ${MIN_PASSWORD_LENGTH} characters`}
-            className="w-full h-11 pl-10 pr-10 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-orange-600 focus:ring-2 focus:ring-orange-600/15 focus:outline-none transition-colors disabled:opacity-60"
+            placeholder={`Minimum ${MIN_PASSWORD_LENGTH} characters`}
+            className="w-full h-[46px] pl-10 pr-11 rounded-xl bg-slate-50 border border-slate-200 text-sm text-[#0F172A] placeholder:text-slate-400 focus:bg-white focus:border-[#0F172A] focus:outline-none transition-colors duration-150 disabled:opacity-60"
           />
           <button
             type="button"
             onClick={() => setShowNew((v) => !v)}
             aria-label={showNew ? 'Hide new password' : 'Show new password'}
-            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+            className="absolute right-1 top-1/2 -translate-y-1/2 w-10 h-10 rounded-lg text-slate-400 hover:text-[#0F172A] flex items-center justify-center transition-colors duration-150 cursor-pointer"
           >
             {showNew ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
           </button>
         </div>
-        <p className="text-[11px] text-slate-500">
-          Use at least {MIN_PASSWORD_LENGTH} characters. Mix letters, numbers, or symbols for stronger security.
-        </p>
       </div>
 
-      {/* Confirm New Password */}
+      {/* Confirm Password */}
       <div className="space-y-1.5">
         <label
           htmlFor="sitedrop-confirm-password"
@@ -221,23 +221,23 @@ export function ChangePasswordForm({
             id="sitedrop-confirm-password"
             type={showConfirm ? 'text' : 'password'}
             autoComplete="new-password"
-            required
             minLength={MIN_PASSWORD_LENGTH}
             disabled={submitting}
             value={confirmPassword}
+            onFocus={keepInputVisible}
             onChange={(e) => {
               setConfirmPassword(e.target.value);
               if (errorMsg) setErrorMsg(null);
               if (successMsg) setSuccessMsg(null);
             }}
-            placeholder="Re-enter new password"
-            className="w-full h-11 pl-10 pr-10 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-orange-600 focus:ring-2 focus:ring-orange-600/15 focus:outline-none transition-colors disabled:opacity-60"
+            placeholder="Confirm new password"
+            className="w-full h-[46px] pl-10 pr-11 rounded-xl bg-slate-50 border border-slate-200 text-sm text-[#0F172A] placeholder:text-slate-400 focus:bg-white focus:border-[#0F172A] focus:outline-none transition-colors duration-150 disabled:opacity-60"
           />
           <button
             type="button"
             onClick={() => setShowConfirm((v) => !v)}
             aria-label={showConfirm ? 'Hide confirm password' : 'Show confirm password'}
-            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+            className="absolute right-1 top-1/2 -translate-y-1/2 w-10 h-10 rounded-lg text-slate-400 hover:text-[#0F172A] flex items-center justify-center transition-colors duration-150 cursor-pointer"
           >
             {showConfirm ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
           </button>
@@ -247,7 +247,7 @@ export function ChangePasswordForm({
       <button
         type="submit"
         disabled={submitting || !currentPassword || !newPassword || !confirmPassword}
-        className="w-full min-h-[44px] px-4 py-2.5 bg-orange-600 hover:bg-orange-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:cursor-not-allowed"
+        className="w-full h-12 px-4 bg-[#0F172A] hover:bg-slate-800 active:bg-slate-950 disabled:bg-slate-200 disabled:text-slate-400 text-white text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors duration-150 cursor-pointer disabled:cursor-not-allowed"
       >
         {submitting ? (
           <>

@@ -383,7 +383,7 @@ test('Source verification: SiteDropRouter, signOutOffice hash preservation, and 
   // SiteDropRouter uses deterministic platform + route resolver and checks operator authorization
   assert.match(appSrc, /detectSiteDropPlatform/);
   assert.match(appSrc, /resolveSiteDropRouteScreen/);
-  assert.match(appSrc, /checkIsOfficeOperator\(user\)/);
+  assert.match(appSrc, /checkOfficeOperatorAccess\(user\)/);
   assert.match(appSrc, /waitForFirebaseAuthReady/);
 
   // signOutOffice does NOT wipe `#office` hash so Website `/#office` keeps Office mode for password reset & re-login

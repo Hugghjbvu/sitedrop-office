@@ -389,7 +389,7 @@ export function mapAuthActionError(
     return {
       code,
       isLinkInvalid: true,
-      message: 'This Site Drop account has been disabled. Contact your site administrator.',
+      message: 'This SiteDrop account has been disabled. Contact your site administrator.',
     };
   }
 

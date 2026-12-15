@@ -532,8 +532,8 @@ export function ForwardRecipientModal({
             disabled={isSending}
             onChange={(e) => setAdditionalNote(e.target.value)}
             maxLength={400}
-            placeholder="Add an optional message (sent separately)..."
-            className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 disabled:opacity-60"
+            placeholder="Add a message..."
+            className="w-full px-3 py-2.5 bg-[#F8FAFC] border border-slate-200 rounded-xl text-xs text-[#0F172A] placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-[#0F172A] disabled:opacity-60"
           />
 
           <div className="flex items-center justify-end gap-2">

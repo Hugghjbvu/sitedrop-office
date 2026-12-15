@@ -42,6 +42,158 @@
       },
       "required": ["uid", "officeId", "active", "createdAt", "updatedAt"]
     },
+    "StaffAccountMeta": {
+      "title": "StaffAccountMeta",
+      "description": "PII-isolated staff account metadata (authenticated email and mobile status) readable strictly by the account owner and verified global administrators.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Persistent Firebase Auth UID (must match document ID)."
+        },
+        "officeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Shared office workspace ID ('main-site-office')."
+        },
+        "email": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 254,
+          "description": "Verified Firebase Auth token email of the user, visible only to self and verified administrators."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "description": "Fallback display name captured from auth or profile."
+        },
+        "mobileActive": {
+          "type": "boolean",
+          "description": "Indicates the user account has active Mobile Staff access."
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the user's latest authenticated session."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the account metadata record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the account metadata record was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "officeId",
+        "email",
+        "displayName",
+        "mobileActive",
+        "lastSeenAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PcAccessRequest": {
+      "title": "PcAccessRequest",
+      "description": "Staff request for Office PC Operator access, strictly reviewed and approved/rejected by verified global administrators.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Persistent Firebase Auth UID of the requester (must match document ID)."
+        },
+        "officeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Shared office workspace ID ('main-site-office')."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Display name of the requesting staff member."
+        },
+        "email": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 254,
+          "description": "Authenticated email of the requester (must match request.auth.token.email)."
+        },
+        "role": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Staff department or role metadata."
+        },
+        "avatar": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200000,
+          "description": "Optional profile avatar data URL or HTTPS image URL."
+        },
+        "note": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200,
+          "description": "Optional short note specifying which Office PC or desk the user needs access to."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"],
+          "description": "Approval workflow state (requesters may only write 'pending'; only verified admins may approve/reject)."
+        },
+        "reviewedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the verified administrator who approved or rejected the request."
+        },
+        "reviewedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when an administrator reviewed the request."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the request was first created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the request was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "officeId",
+        "name",
+        "email",
+        "role",
+        "avatar",
+        "note",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "Office": {
       "title": "Office",
       "description": "Shared construction office desk workspace ('Main Site Office').",
@@ -1002,6 +1154,14 @@
     "/office_operators/{operatorUid}": {
       "schema": { "$ref": "#/entities/OfficeOperator" },
       "description": "Authorized Office PC operator registry managed exclusively by the verified global admin."
+    },
+    "/staff_account_meta/{metaUid}": {
+      "schema": { "$ref": "#/entities/StaffAccountMeta" },
+      "description": "PII-isolated authenticated account metadata (email and mobile access status) readable strictly by owner and verified global admin."
+    },
+    "/pc_access_requests/{requesterUid}": {
+      "schema": { "$ref": "#/entities/PcAccessRequest" },
+      "description": "Staff Office PC access requests reviewed exclusively by verified global admins; users can submit only pending requests for their own UID."
     },
     "/office_pcs/{pcId}": {
       "schema": { "$ref": "#/entities/OfficePc" },

@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import type { SenderRole } from '../types';
 
 interface UserAvatarProps {
   name?: string;
   role?: SenderRole | 'Office' | 'All';
   avatarUrl?: string;
-  size?: 'xs' | 'sm' | 'md' | 'nav' | 'lg';
+  size?: 'xs' | 'sm' | 'md' | 'nav' | 'lg' | 'profile';
   className?: string;
 }
 
@@ -13,8 +13,9 @@ const SIZE_CLASSES: Record<NonNullable<UserAvatarProps['size']>, string> = {
   xs: 'w-7 h-7 text-[11px]',
   sm: 'w-9 h-9 text-xs',
   md: 'w-10 h-10 text-sm',
-  nav: 'w-11 h-11 text-[15px]',
+  nav: 'w-10 h-10 text-sm',
   lg: 'w-16 h-16 text-xl',
+  profile: 'w-[76px] h-[76px] text-2xl',
 };
 
 function getInitials(name?: string, role?: string): string {
@@ -41,19 +42,19 @@ function getInitials(name?: string, role?: string): string {
 
 function getToneClasses(role?: SenderRole | 'Office' | 'All'): string {
   const normalized = (role || '').trim().toLowerCase();
-  if (normalized === 'ceo') return 'bg-slate-900 text-white';
+  if (normalized === 'ceo') return 'bg-[#0F172A] text-white';
   if (normalized === 'manager') return 'bg-amber-600 text-white';
   if (normalized === 'supervisor') return 'bg-blue-700 text-white';
   if (normalized === 'hse') return 'bg-emerald-700 text-white';
   if (normalized === 'capa') return 'bg-indigo-700 text-white';
   if (normalized === 'qc') return 'bg-teal-700 text-white';
   if (normalized === 'surveyor') return 'bg-cyan-700 text-white';
-  if (normalized === 'office') return 'bg-orange-600 text-white';
+  if (normalized === 'office') return 'bg-[#F97316] text-white';
   if (normalized === 'all') return 'bg-slate-800 text-white';
   return 'bg-slate-700 text-white';
 }
 
-export function UserAvatar({
+export const UserAvatar = memo(function UserAvatar({
   name,
   role = 'Office Staff',
   avatarUrl,
@@ -88,4 +89,4 @@ export function UserAvatar({
       )}
     </div>
   );
-}
+});
