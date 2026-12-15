@@ -1,0 +1,66 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { listenForReturnPeer, receiveDirectReturns, tryDirectReturn, isDirectReturn } from '../src/lib/directReturns.ts';
+
+class Endpoint extends EventTarget {
+  bufferedAmount = 0;
+  readyState = 'open';
+  peer!: Endpoint;
+  corrupt = false;
+  send(data: string | ArrayBuffer) {
+    if (this.corrupt && data instanceof ArrayBuffer) new Uint8Array(data)[0] ^= 1;
+    queueMicrotask(() => this.peer.dispatchEvent(new MessageEvent('message', { data })));
+  }
+}
+
+test('PC returns use a verified LAN channel, with ordered concurrent saves and cloud fallback', async () => {
+  const pc = new Endpoint();
+  const phone = new Endpoint();
+  pc.peer = phone;
+  phone.peer = pc;
+  const stats = new Map<string, object>([
+    ['transport', {type:'transport',selectedCandidatePairId:'pair'}],
+    ['pair', {type:'candidate-pair',localCandidateId:'here',remoteCandidateId:'there'}],
+    ['here', {candidateType:'host'}], ['there', {candidateType:'host'}],
+  ]);
+  const disconnect = listenForReturnPeer(pc as unknown as RTCDataChannel,
+    { getStats: async () => stats } as unknown as RTCPeerConnection, 'person', 'operator');
+  const copies = new Map<string, Blob>();
+  const save = async (uid:string, id:string, value?:Blob | null) => {
+    if (value) copies.set(uid+id, value);
+    else copies.delete(uid+id);
+    return copies.get(uid+id);
+  };
+  const bytes = Buffer.alloc(4194381);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = i % 239;
+  const input = {uid:'operator',recipient:'person',id:'a',file:new Blob([bytes]),active:()=>true};
+  assert.equal(await tryDirectReturn(input, save), null);
+  let writable = true;
+  receiveDirectReturns(phone as unknown as RTCDataChannel, 'person', () => true, async (...args) => {
+    if (!writable) throw Error('quota exceeded');
+    return save(...args);
+  });
+  await Promise.resolve();
+  assert.equal(await tryDirectReturn({...input,recipient:'other'},save), null);
+  assert.equal(await tryDirectReturn({...input,uid:'other'},save), null);
+  const ids = await Promise.all(['a','b'].map(id => tryDirectReturn({...input,id}, save)));
+  for (const id of ids) {
+    assert.ok(id && isDirectReturn(id));
+    for (const uid of ['operator','person']) {
+      assert.deepEqual(Buffer.from(await copies.get(uid+id)!.arrayBuffer()), bytes);
+    }
+  }
+  const small = {...input, id:'fail',file:new Blob(['hello'])};
+  pc.corrupt = true;
+  assert.equal(await tryDirectReturn(small,save), null);
+  pc.corrupt = false;
+  writable = false;
+  assert.equal(await tryDirectReturn(small,save), null);
+  assert.equal(copies.size,4);
+  writable = true;
+  stats.set('there',{candidateType:'relay'});
+  assert.equal(await tryDirectReturn(small,save),null);
+  stats.set('there',{candidateType:'host'});
+  disconnect();
+  assert.equal(await tryDirectReturn(small,save),null);
+});

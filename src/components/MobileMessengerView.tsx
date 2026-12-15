@@ -676,7 +676,7 @@ export function MobileMessengerView({
 
   // Direct Wi-Fi background preconnector (silently pre-connects on Wi-Fi, completely skipped on cellular SIM)
   useEffect(() => {
-    const pool = new DirectWifiPreconnector(setWifiStatus);
+    const pool = new DirectWifiPreconnector(setWifiStatus, { receiveOfficeReturns: true });
     preconnectorRef.current = pool;
     setWifiStatus(pool.getStatus());
     return () => {

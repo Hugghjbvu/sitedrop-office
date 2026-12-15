@@ -1,3 +1,4 @@
+import { isDirectReturn } from '../lib/directReturns';
 import { memo, useCallback, useEffect, useRef, type MouseEvent, type PointerEvent } from 'react';
 import {
   Check,
@@ -17,7 +18,6 @@ import {
   formatFileSize,
   formatRelativeTime,
   getFileCategory,
-  isPreviewableInBrowser,
   isTextOnlyTransfer,
   isVoiceOnlyTransfer,
 } from '../lib/validation';
@@ -223,7 +223,6 @@ export const MobileChatTimeline = memo(function MobileChatTimeline({
             !isVoice &&
             getFileCategory(ret.fileExt, ret.mimeType) === 'Image' &&
             ret.fileExt.toLowerCase() !== 'heic';
-          const isPdf = ret.fileExt.toLowerCase() === 'pdf';
           const isBusy = downloadingReturnId === ret.id;
 
           return (
@@ -324,7 +323,7 @@ export const MobileChatTimeline = memo(function MobileChatTimeline({
                           {ret.fileName}
                         </p>
                         <p className="text-[11px] text-slate-500 font-mono tabular-nums">
-                          {getFileCategory(ret.fileExt, ret.mimeType)} · {formatFileSize(ret.fileSize)}
+                          {getFileCategory(ret.fileExt, ret.mimeType)} · {formatFileSize(ret.fileSize)}{isDirectReturn(ret.id) ? ' · Wi-Fi' : ''}
                         </p>
                       </div>
                     </div>
@@ -350,16 +349,6 @@ export const MobileChatTimeline = memo(function MobileChatTimeline({
                           )}
                           <span>Download</span>
                         </button>
-                        {(isPdf || isImg) && isPreviewableInBrowser(ret.fileExt) && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => onPreviewReturn(ret)}
-                            className="min-h-[36px] px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-lg transition-all duration-150 active:scale-[0.97] cursor-pointer disabled:opacity-50"
-                          >
-                            View
-                          </button>
-                        )}
                       </div>
                     )}
                   </>

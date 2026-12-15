@@ -1,3 +1,4 @@
+import { tryDirectReturn, isDirectReturn, localReturn, removeDirectReturn } from './directReturns';
 import {
   collection,
   deleteDoc,
@@ -1563,6 +1564,8 @@ export async function permanentlyDeleteStaffMessages(params: {
       refsToDelete,
       `offices/${SHARED_OFFICE_ID}/transfers`
     );
+    const uid = auth.currentUser?.uid;
+    if (uid) await Promise.allSettled(allReturns.map(r => removeDirectReturn(uid, r.id)));
   } finally {
     await Promise.allSettled([legacyStoragePromise, wifiPromise]);
   }
@@ -1907,19 +1910,29 @@ async function sendOfficeReturnCore(
   const cleanNote = sanitizeNote(input.note);
   const cleanFromPc = sanitizeTargetPc(input.fromPc, DEFAULT_OFFICE_PC_NAMES[0]);
 
-  const returnId =
+  const requestedId =
     typeof input.returnId === 'string' && isSafeFirestoreDocId(input.returnId.trim())
       ? input.returnId.trim()
       : generateTransferDocId();
-  const returnPath = `offices/${SHARED_OFFICE_ID}/officeReturns/${returnId}`;
-  const returnRef = doc(db, 'offices', SHARED_OFFICE_ID, 'officeReturns', returnId);
-
   onProgress?.(2);
 
+  // Server-side copies and pre-assigned forwarding IDs retain their original path.
+  const directId = kind === 'file' && !input.preCopiedStorage && !input.returnId
+    ? await tryDirectReturn({
+        uid: senderUid, recipient: cleanRecipientUid, id: requestedId, file: input.file,
+        signal: input.signal, progress: onProgress, active: () => auth.currentUser?.uid === senderUid,
+      })
+    : null;
+  if (input.signal?.aborted || auth.currentUser?.uid !== senderUid) {
+    if (directId) void removeDirectReturn(senderUid, directId).catch(() => {});
+    throw new TransferCanceledError();
+  }
+  const returnId = directId || requestedId;
+  const returnPath = `offices/${SHARED_OFFICE_ID}/officeReturns/${returnId}`;
+  const returnRef = doc(db, 'offices', SHARED_OFFICE_ID, 'officeReturns', returnId);
   let uploadedStoragePath = '';
 
-  // Only binary file attachments go to private storage; voice notes are stored privately inside Firestore
-  if (kind === 'file') {
+  if (kind === 'file' && !directId) {
     if (input.preCopiedStorage?.storagePath) {
       uploadedStoragePath = input.preCopiedStorage.storagePath;
       onProgress?.(92);
@@ -1985,6 +1998,7 @@ async function sendOfficeReturnCore(
   try {
     await setDoc(returnRef, returnPayload);
   } catch (error) {
+    if (directId) void removeDirectReturn(senderUid, directId).catch(() => {});
     if (uploadedStoragePath) {
       void deletePrivateStorageObjects([
         { kind: 'office-return', resourceId: returnId, storagePath: uploadedStoragePath },
@@ -2111,6 +2125,13 @@ export function subscribeMyPrivateOfficeReturns(
 }
 
 export async function downloadOfficeReturnBlob(item: OfficeReturn): Promise<Blob> {
+  if (isDirectReturn(item.id) && !item.storagePath && !item.fileUrl) {
+    const uid = auth.currentUser?.uid;
+    if (!uid || (uid !== item.recipientUid && uid !== item.senderUid)) {
+      throw new Error('Sign in with the original account to access this file.');
+    }
+    return localReturn(uid, item.id, item.fileSize, item.mimeType);
+  }
   // Primary path: authenticated private storage download (short-lived signed URL)
   if (item.storagePath && (item.storageAccess === 'private' || !item.fileUrl)) {
     return downloadPrivateFileBlob({
