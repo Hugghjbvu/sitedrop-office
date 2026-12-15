@@ -1,0 +1,177 @@
+// Reverse traffic on the existing ordered, encrypted staff WebRTC connection.
+// Only Firestore-confirmed return documents are displayed. A channel alone
+// cannot create chat history. File bytes stay in each endpoint's IndexedDB.
+const MAX = 50 * 1024 * 1024;
+const directId = /_wifi_([a-f0-9]{64})$/;
+export const isDirectReturn = (id: string) => directId.test(id);
+
+type Cache = (uid: string, id: string, value?: Blob | null) => Promise<Blob | undefined>;
+const cache: Cache = async (uid, id, value) => {
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const req = indexedDB.open('sitedrop-office-replies', 1);
+    req.onupgradeneeded = () => req.result.createObjectStore('files');
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  try {
+    return await new Promise<Blob | undefined>((resolve, reject) => {
+      const tx = db.transaction('files', value === undefined ? 'readonly' : 'readwrite');
+      const store = tx.objectStore('files');
+      const key = [uid, id];
+      const read = value === undefined ? store.get(key) : undefined;
+      if (value === null) store.delete(key);
+      else if (value) store.put(value, key);
+      tx.oncomplete = () => resolve(read?.result);
+      tx.onabort = () => reject(tx.error);
+    });
+  } finally { db.close(); }
+};
+
+export async function removeDirectReturn(uid: string, id: string) {
+  if (uid && isDirectReturn(id)) await cache(uid, id, null);
+}
+
+export async function localReturn(uid: string, id: string, size: number, type: string) {
+  const blob = uid && await cache(uid, id);
+  if (!blob || blob.size !== size) throw new Error('This Wi-Fi file is on the original device. Ask the sender to resend it.');
+  return blob.slice(0, size, type);
+}
+
+async function digest(bytes: ArrayBuffer) {
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return Array.from(hash, b => b.toString(16).padStart(2, '0')).join('');
+}
+
+type Link = { channel: RTCDataChannel; pc: RTCPeerConnection; recipient: string; owner: string; tail: Promise<void> };
+const links = new Set<Link>();
+
+// This UID comes from the signed-in offer, never a display name or packet.
+export function listenForReturnPeer(channel: RTCDataChannel, pc: RTCPeerConnection, recipient: string, owner: string) {
+  const link: Link = {channel, pc, recipient, owner, tail: Promise.resolve()};
+  const ready = (e: MessageEvent) => {
+    if (e.data === 'return-ready-v1' && owner && recipient) links.add(link);
+  };
+  const cleanup = () => {
+    links.delete(link);
+    channel.removeEventListener('message', ready);
+  };
+  channel.addEventListener('message', ready);
+  channel.addEventListener('close', cleanup, {once:true});
+  return cleanup;
+}
+
+async function localPair(pc: RTCPeerConnection) {
+  const stats = await pc.getStats();
+  const reports: Array<RTCStats & {selectedCandidatePairId?:string; nominated?:boolean; state?:string; localCandidateId?:string; remoteCandidateId?:string}> = [];
+  stats.forEach(report => reports.push(report));
+  const selected = reports.find(s => s.type === 'transport' && s.selectedCandidatePairId);
+  const pair = selected ? stats.get(selected.selectedCandidatePairId)
+    : reports.find(s => s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded');
+  return !!pair?.localCandidateId && !!pair.remoteCandidateId && stats.get(pair.localCandidateId)?.candidateType === 'host'
+    && stats.get(pair.remoteCandidateId)?.candidateType === 'host';
+}
+
+export function receiveDirectReturns(channel: RTCDataChannel, uid: string, allowed: () => boolean, save: Cache = cache) {
+  let current: {id:string; size:number; bytes:number; parts:ArrayBuffer[]} | undefined;
+  const ack = (id: string, ok: boolean) => {
+    if (channel.readyState === 'open') channel.send(JSON.stringify({type:'return-ack', id, ok}));
+  };
+  channel.addEventListener('close', () => { current = undefined; }, {once:true});
+  channel.addEventListener('message', async e => {
+    if (e.data instanceof ArrayBuffer) {
+      if (!current) return;
+      if (!allowed() || !e.data.byteLength || (current.bytes += e.data.byteLength) > current.size) {
+        ack(current.id, false);
+        current = undefined;
+      } else current.parts.push(e.data);
+      return;
+    }
+    if (typeof e.data !== 'string') return;
+    let frame;
+    try { frame = JSON.parse(e.data); } catch { return; }
+    if (frame?.type === 'return-start') {
+      current = undefined;
+      if (typeof frame.id !== 'string' || frame.id.length > 128 || !isDirectReturn(frame.id)) return;
+      if (!allowed() || !Number.isSafeInteger(frame.size) || frame.size < 1 || frame.size > MAX) {
+        ack(frame.id, false);
+        return;
+      }
+      current = {id:frame.id, size:frame.size, bytes:0, parts:[]};
+    } else if (current && frame?.id === current.id && frame.type === 'return-end') {
+      const {id, size, bytes, parts} = current;
+      current = undefined;
+      try {
+        const blob = new Blob(parts);
+        if (bytes !== size || !id.endsWith('_wifi_' + await digest(await blob.arrayBuffer())) || !allowed()) {
+          ack(id, false);
+          return;
+        }
+        await save(uid, id, blob);
+        ack(id, allowed());
+      } catch { ack(id, false); }
+    }
+  });
+  if (allowed()) channel.send('return-ready-v1');
+}
+
+export async function tryDirectReturn(input: {
+  uid: string; recipient: string; id: string; file: Blob; signal?: AbortSignal;
+  active: () => boolean; progress?: (n:number) => void;
+}, save: Cache = cache): Promise<string | null> {
+  const {uid, recipient, file, signal, active, progress} = input;
+  const matches = Array.from(links).filter(l => l.recipient === recipient && l.owner === uid && l.channel.readyState === 'open');
+  // More than one device for this account needs a shared cloud copy.
+  if (matches.length !== 1 || !file.size || file.size > MAX) return null;
+  const [link] = matches;
+  const {channel, pc} = link;
+  // Serialize only the reverse file stream. Upload ACKs and pings can interleave.
+  const send = async () => {
+    const live = () => !signal?.aborted && active() && links.has(link) && channel.readyState === 'open';
+    if (!live() || !await localPair(pc)) return null;
+    const bytes = await file.arrayBuffer();
+    const id = input.id + '_wifi_' + await digest(bytes);
+    if (!live() || id.length > 128) return null;
+    let finish: (ok:boolean) => void;
+    const result = new Promise<boolean>(resolve => { finish = resolve; });
+    let settled = false;
+    const stop = (ok:boolean) => { settled = true; finish(ok); };
+    const fail = () => stop(false);
+    const ack = (event: MessageEvent) => {
+      if (typeof event.data !== 'string') return;
+      try {
+        const msg = JSON.parse(event.data);
+        if (msg.type === 'return-ack' && msg.id === id) stop(msg.ok === true);
+      } catch { /* unrelated control */ }
+    };
+    const timer = setTimeout(fail, 45000);
+    channel.addEventListener('message', ack);
+    channel.addEventListener('close', fail);
+    signal?.addEventListener('abort', fail);
+    let delivered = false;
+    try {
+      await save(uid, id, new Blob([bytes], {type:file.type}));
+      if (!live() || settled) return null;
+      channel.send(JSON.stringify({type:'return-start',id,size:file.size}));
+      for (let pos = 0; pos < bytes.byteLength; pos += 16384) {
+        while (live() && !settled && channel.bufferedAmount > 1024 * 1024) {
+          await new Promise(resolve => setTimeout(resolve, 8));
+        }
+        if (!live() || settled) return null;
+        channel.send(bytes.slice(pos, pos + 16384));
+        if (pos % 262144 === 0) progress?.(2 + Math.floor(pos / bytes.byteLength * 90));
+      }
+      channel.send(JSON.stringify({type:'return-end',id}));
+      delivered = await result && active() && !signal?.aborted;
+      return delivered ? id : null;
+    } finally {
+      clearTimeout(timer);
+      channel.removeEventListener('message', ack);
+      channel.removeEventListener('close', fail);
+      signal?.removeEventListener('abort', fail);
+      if (!delivered) await save(uid, id, null).catch(() => {});
+    }
+  };
+  const task = link.tail.then(send).catch(() => null);
+  link.tail = task.then(() => {});
+  return task;
+}
