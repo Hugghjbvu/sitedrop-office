@@ -60,6 +60,7 @@ import {
 import {
   extractSafeExtension,
   generateTransferDocId,
+  taskTransferId,
   getOrCreateSenderDeviceId,
   inferMimeTypeFromFile,
   isTextOnlyTransfer,
@@ -1316,7 +1317,9 @@ export async function runForwardBatch(params: {
       const taskKey = `${message.id}::${recipient.id}`;
       let targetDocId = stableDocIds.get(taskKey);
       if (!targetDocId) {
-        targetDocId = generateTransferDocId();
+        targetDocId = params.actor.mode === 'mobile'
+          ? taskTransferId(generateTransferDocId(), params.actor.taskTag)
+          : generateTransferDocId();
         stableDocIds.set(taskKey, targetDocId);
       }
       const alreadyDone = completedKeys.has(taskKey);
@@ -1349,7 +1352,9 @@ export async function runForwardBatch(params: {
       const noteTaskKey = `__note__::${recipient.id}`;
       let targetDocId = stableDocIds.get(noteTaskKey);
       if (!targetDocId) {
-        targetDocId = generateTransferDocId();
+        targetDocId = params.actor.mode === 'mobile'
+          ? taskTransferId(generateTransferDocId(), params.actor.taskTag)
+          : generateTransferDocId();
         stableDocIds.set(noteTaskKey, targetDocId);
       }
       const alreadyDone = completedKeys.has(noteTaskKey);
