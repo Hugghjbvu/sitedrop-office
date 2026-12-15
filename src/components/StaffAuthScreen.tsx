@@ -213,9 +213,8 @@ export function StaffAuthScreen({ existingLocalName }: StaffAuthScreenProps) {
                     setEmail(e.target.value);
                     if (errorMsg) setErrorMsg(null);
                   }}
-                  placeholder="name@company.com"
                   disabled={isBusy}
-                  className="w-full h-[46px] pl-10 pr-3.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-[#0F172A] placeholder:text-slate-400 focus:bg-white focus:border-[#0F172A] focus:outline-none transition-colors duration-150 disabled:opacity-60"
+                  className="w-full h-[46px] pl-10 pr-3.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-[#0F172A] focus:bg-white focus:border-[#0F172A] focus:outline-none transition-colors duration-150 disabled:opacity-60"
                 />
               </div>
             </div>
@@ -239,9 +238,8 @@ export function StaffAuthScreen({ existingLocalName }: StaffAuthScreenProps) {
                     setPassword(e.target.value);
                     if (errorMsg) setErrorMsg(null);
                   }}
-                  placeholder={mode === 'signup' ? `Minimum ${MIN_PASSWORD_LENGTH} characters` : 'Enter password'}
                   disabled={isBusy}
-                  className="w-full h-[46px] pl-10 pr-11 rounded-xl bg-slate-50 border border-slate-200 text-sm text-[#0F172A] placeholder:text-slate-400 focus:bg-white focus:border-[#0F172A] focus:outline-none transition-colors duration-150 disabled:opacity-60"
+                  className="w-full h-[46px] pl-10 pr-11 rounded-xl bg-slate-50 border border-slate-200 text-sm text-[#0F172A] focus:bg-white focus:border-[#0F172A] focus:outline-none transition-colors duration-150 disabled:opacity-60"
                 />
                 <button
                   type="button"
@@ -286,9 +284,8 @@ export function StaffAuthScreen({ existingLocalName }: StaffAuthScreenProps) {
                       setConfirmPassword(e.target.value);
                       if (errorMsg) setErrorMsg(null);
                     }}
-                    placeholder="Re-enter password"
                     disabled={isBusy}
-                    className="w-full h-[46px] pl-10 pr-11 rounded-xl bg-slate-50 border border-slate-200 text-sm text-[#0F172A] placeholder:text-slate-400 focus:bg-white focus:border-[#0F172A] focus:outline-none transition-colors duration-150 disabled:opacity-60"
+                    className="w-full h-[46px] pl-10 pr-11 rounded-xl bg-slate-50 border border-slate-200 text-sm text-[#0F172A] focus:bg-white focus:border-[#0F172A] focus:outline-none transition-colors duration-150 disabled:opacity-60"
                   />
                   <button
                     type="button"
