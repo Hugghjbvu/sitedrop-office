@@ -2728,7 +2728,6 @@ export function DesktopMessengerView({
             chatFeed={chatFeed}
             showSenderIdentity={!activeThread}
             isReadOnlyThread={Boolean(activeThread?.isLegacy)}
-            staffAvatars={staffAvatars}
             savedTransferIds={savedTransferIds}
             deletingIds={deletingIds}
             selectionMode={selectionMode}
