@@ -20,7 +20,6 @@ import {
 } from 'lucide-react';
 import { parseVoiceDurationFromFileName } from '../lib/officeStore';
 import { isUrgentTransfer } from '../lib/pcAlerts';
-import { resolveStaffAvatar } from '../lib/staffProfilesStore';
 import {
   formatFileSize,
   formatRelativeTime,
@@ -35,7 +34,6 @@ import { FileTypeIcon } from './FileTypeIcon';
 import { ForwardedBadge } from './ForwardedBadge';
 import type { MessageContextMenuAnchor } from './MessageContextMenu';
 import { TransferImageThumb } from './TransferImageThumb';
-import { UserAvatar } from './UserAvatar';
 import { VoiceNotePlayer } from './VoiceNotePlayer';
 
 export type DesktopChatFeedItem =
@@ -257,7 +255,6 @@ interface IncomingTransferRowProps {
   entry: Extract<DesktopChatFeedItem, { kind: 'transfer' }>;
   showSenderIdentity: boolean;
   isReadOnlyThread: boolean;
-  staffAvatars: Readonly<Record<string, string>>;
   isSavedLocally: boolean;
   hasDesktopBridge: boolean;
   selectionMode: boolean;
@@ -286,7 +283,6 @@ const IncomingTransferRow = memo(function IncomingTransferRow({
   entry,
   showSenderIdentity,
   isReadOnlyThread,
-  staffAvatars,
   isSavedLocally,
   hasDesktopBridge,
   selectionMode,
@@ -369,16 +365,6 @@ const IncomingTransferRow = memo(function IncomingTransferRow({
           >
             {isSelected && <Check className="w-3.5 h-3.5 stroke-[2.75]" />}
           </div>
-        )}
-
-        {showSenderIdentity && (
-          <UserAvatar
-            name={item.senderName}
-            role={item.senderRole}
-            avatarUrl={resolveStaffAvatar(item.senderUid, staffAvatars, item.senderAvatar)}
-            size="sm"
-            className="mt-0.5 shrink-0"
-          />
         )}
 
         <div
@@ -798,7 +784,6 @@ export interface DesktopMessageFeedProps {
   chatFeed: readonly DesktopChatFeedItem[];
   showSenderIdentity: boolean;
   isReadOnlyThread: boolean;
-  staffAvatars: Readonly<Record<string, string>>;
   savedTransferIds: ReadonlySet<string>;
   deletingIds: ReadonlySet<string>;
   selectionMode: boolean;
@@ -828,7 +813,6 @@ export const DesktopMessageFeed = memo(function DesktopMessageFeed({
   chatFeed,
   showSenderIdentity,
   isReadOnlyThread,
-  staffAvatars,
   savedTransferIds,
   deletingIds,
   selectionMode,
@@ -945,7 +929,6 @@ export const DesktopMessageFeed = memo(function DesktopMessageFeed({
                 entry={entry}
                 showSenderIdentity={showSenderIdentity}
                 isReadOnlyThread={isReadOnlyThread}
-                staffAvatars={staffAvatars}
                 isSavedLocally={savedTransferIds.has(item.id)}
                 hasDesktopBridge={hasDesktopBridge}
                 selectionMode={selectionMode}

@@ -119,6 +119,7 @@ export function AttachmentQueueTray({
       {/* Overall Progress Bar While Sending */}
       {sending && (
         <progress
+          aria-label="Total upload progress"
           value={overallPercent}
           max={100}
           className="w-full h-1.5 rounded-full overflow-hidden accent-orange-500 [&::-webkit-progress-bar]:bg-orange-100 [&::-webkit-progress-value]:bg-orange-500 [&::-moz-progress-bar]:bg-orange-500"
@@ -155,19 +156,6 @@ export function AttachmentQueueTray({
                     {formatFileSize(item.file.size)}
                   </span>
                 </div>
-
-                {isSendingItem && (
-                  <div className="mt-1 flex items-center gap-2">
-                    <progress
-                      value={Math.max(4, item.progress)}
-                      max={100}
-                      className="flex-1 h-1 rounded-full overflow-hidden accent-orange-500 [&::-webkit-progress-bar]:bg-orange-100 [&::-webkit-progress-value]:bg-orange-500 [&::-moz-progress-bar]:bg-orange-500"
-                    />
-                    <span className="text-[10px] font-mono tabular-nums font-semibold text-orange-700 shrink-0">
-                      {item.progress}%
-                    </span>
-                  </div>
-                )}
 
                 {isFailedItem && item.error && (
                   <p className="mt-0.5 text-[10.5px] font-medium text-red-700 flex items-center gap-1 truncate">
