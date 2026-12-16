@@ -36,6 +36,10 @@ test('PC returns use a verified LAN channel, with ordered concurrent saves and c
   for (let i = 0; i < bytes.length; i++) bytes[i] = i % 239;
   const input = {uid:'operator',recipient:'person',id:'a',file:new Blob([bytes]),active:()=>true};
   assert.equal(await tryDirectReturn(input, save), null);
+  const abort = new AbortController();
+  const aborted = tryDirectReturn({...input,signal:abort.signal,waitMs:10000}, save);
+  abort.abort();
+  assert.equal(await aborted, null);
   let reason = '';
   assert.equal(await tryDirectReturn({...input,onIssue: msg => { reason = msg; }},save),null);
   assert.match(reason,/Phone link/);
