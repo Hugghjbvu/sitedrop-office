@@ -134,6 +134,41 @@ export function filterExactPcPeers(
     .sort((a, b) => b.lastSeenAtMs - a.lastSeenAtMs);
 }
 
+// Re-advertise this PC on demand when a return has no ready peer.
+const presenceRefreshers = new Set<() => void>();
+export function refreshReturnPresence() {
+  for (const refresh of presenceRefreshers) refresh();
+}
+
+// A Firestore error terminates the subscription. Restart without disturbing
+// channels that are already connected.
+export function resilientListener(start: (failed: () => void) => () => void) {
+  let stopped = false;
+  let timer: number | undefined;
+  let stop = () => {};
+  let delay = 1000;
+  const run = () => {
+    if (stopped) return;
+    const since = Date.now();
+    stop = start(() => {
+      if (stopped || timer !== undefined) return;
+      if (Date.now() - since > 30000) delay = 1000;
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        stop();
+        run();
+      }, delay);
+      delay = Math.min(30000, delay * 2);
+    });
+  };
+  run();
+  return () => {
+    stopped = true;
+    if (timer !== undefined) window.clearTimeout(timer);
+    stop();
+  };
+}
+
 /**
  * Publishes a live online presence heartbeat in Firestore every 15 seconds
  * while the Office PC Inbox is open.
@@ -168,6 +203,13 @@ export function startOfficePresenceHeartbeat(
     }
   };
 
+  let lastRefresh = 0;
+  const refresh = () => {
+    if (Date.now() - lastRefresh < 2000) return;
+    lastRefresh = Date.now();
+    void publish();
+  };
+  presenceRefreshers.add(refresh);
   void publish();
   const timerId = window.setInterval(() => {
     void publish();
@@ -190,6 +232,7 @@ export function startOfficePresenceHeartbeat(
     stop() {
       if (stopped) return;
       stopped = true;
+      presenceRefreshers.delete(refresh);
       window.clearInterval(timerId);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       void deleteDoc(presenceRef).catch(() => {
@@ -249,7 +292,7 @@ export function subscribeOnlineOfficePeers(
 
   let isFirstSnapshot = true;
 
-  const unsubscribe = onSnapshot(
+  const unsubscribe = resilientListener(retry => onSnapshot(
     presenceQuery,
     (snapshot) => {
       const now = Date.now();
@@ -295,9 +338,10 @@ export function subscribeOnlineOfficePeers(
     },
     () => {
       hasLoadedOnce = true;
-      onPeersChange([], true);
+      emitFresh();
+      retry();
     }
-  );
+  ));
 
   const pruneTimer = window.setInterval(emitFresh, 10_000);
 
@@ -869,7 +913,7 @@ export function startWebRtcReceiver(options: {
 
   let isFirstSnapshot = true;
 
-  const unsubscribe = onSnapshot(
+  const unsubscribe = resilientListener(retry => onSnapshot(
     signalsQuery,
     (snapshot) => {
       if (stopped) return;
@@ -909,10 +953,8 @@ export function startWebRtcReceiver(options: {
 
       isFirstSnapshot = false;
     },
-    () => {
-      // Signaling listener errors are non-fatal; Cloud transfers continue normally
-    }
-  );
+    retry
+  ));
 
   return () => {
     stopped = true;
@@ -1509,19 +1551,19 @@ export class DirectWifiPreconnector {
       const stillWanted = this.currentTargetPeers.some((p) => p.sessionId === peer.sessionId);
       if (!stillWanted) return;
       const existing = this.links.get(peer.sessionId);
-      if (existing && existing.state === 'open' && existing.channel?.readyState === 'open') {
+      if (existing?.state === 'connecting' || this.isLinkHealthyOpen(existing)) {
         return;
       }
       if (existing) {
         existing.close();
         this.links.delete(peer.sessionId);
       }
-      this.startPeerConnection(peer);
+      this.startPeerConnection(peer, true);
       this.emitStatus();
-    }, 2_000);
+    }, 750);
   }
 
-  private startPeerConnection(peer: OnlineOfficePeer) {
+  private startPeerConnection(peer: OnlineOfficePeer, recovery = false) {
     const signalId = generateShortId('sig');
     const signalRef = doc(db, 'offices', SHARED_OFFICE_ID, 'signals', signalId);
     const pc = new RTCPeerConnection(RTC_CONFIG);
@@ -1617,6 +1659,14 @@ export class DirectWifiPreconnector {
       }
     };
 
+    const failHandshake = () => {
+      if (closed) return;
+      managed.state = 'failed';
+      closeLink();
+      this.emitStatus();
+      if (this.receiveOfficeReturns && !recovery) this.scheduleReconnect(peer);
+    };
+
     managed.connectPromise = (async (): Promise<boolean> => {
       try {
         const openPromise = new Promise<boolean>((resolve) => {
@@ -1635,6 +1685,8 @@ export class DirectWifiPreconnector {
           settleOpen = done;
           connectTimeoutId = window.setTimeout(() => {
             done(false);
+            // setDoc may still be awaiting a server ACK when offline.
+            failHandshake();
           }, WEBRTC_CONNECT_TIMEOUT_MS);
 
           channel.onopen = () => done(true);
@@ -1761,11 +1813,7 @@ export class DirectWifiPreconnector {
         const opened = await openPromise;
 
         if (!opened || closed) {
-          if (!closed) {
-            managed.state = 'failed';
-            closeLink();
-            this.emitStatus();
-          }
+          failHandshake();
           return false;
         }
 
@@ -1804,11 +1852,7 @@ export class DirectWifiPreconnector {
         this.emitStatus();
         return true;
       } catch {
-        if (!closed) {
-          managed.state = 'failed';
-          closeLink();
-          this.emitStatus();
-        }
+        failHandshake();
         return false;
       }
     })();
