@@ -58,7 +58,7 @@ export const WEBRTC_CONNECT_TIMEOUT_MS = 10_000; // 10-second handshake timeout
 const DC_CHUNK_BYTES = 64 * 1024; // 64 KiB binary slices (100% original uncompressed bytes)
 const DC_HIGH_WATERMARK = 2 * 1024 * 1024; // 2 MiB max buffer for full LAN Wi-Fi throughput
 const DC_LOW_WATERMARK = 512 * 1024; // 512 KiB bufferedAmountLowThreshold flow control
-const DC_KEEPALIVE_MS = 15_000; // Keep pre-connected channel alive & detect drops
+const DC_KEEPALIVE_MS = 5_000; // Keep pre-connected channel alive & detect drops
 const DC_RECEIVER_IDLE_MS = 65_000; // Reap dead receiver channels after 65s with no ping/data
 const PC_SESSION_STORAGE_KEY = 'sitedrop_pc_session_id';
 
@@ -1462,7 +1462,8 @@ export class DirectWifiPreconnector {
         // The initial handshake may fail before the phone is ready.
         // Retry on the next presence update, even if it never opened.
         const previous = this.links.get(peer.sessionId);
-        if (previous?.state === 'failed' && this.receiveOfficeReturns) {
+        if (this.receiveOfficeReturns && previous && (previous.state === 'failed' ||
+            (previous.state === 'open' && !this.isLinkHealthyOpen(previous)))) {
           previous.close();
           this.links.delete(peer.sessionId);
         }
@@ -1787,7 +1788,7 @@ export class DirectWifiPreconnector {
 
         // Send periodic lightweight ping so PC watchdog & NAT keep the pre-connected link alive
         pingTimer = window.setInterval(() => {
-          if (closed || channel.readyState !== 'open') {
+          if (closed || !this.isLinkHealthyOpen(managed)) {
             handleDropAfterOpen();
             return;
           }
@@ -1829,33 +1830,18 @@ export class DirectWifiPreconnector {
         .map((p) => this.links.get(p.sessionId))
         .filter(
           (link): link is ManagedPeerLink =>
-            Boolean(link && link.state === 'open' && link.channel?.readyState === 'open')
+            this.isLinkHealthyOpen(link)
         );
 
     if (this.destroyed || this.networkBlocked) return false;
 
     let openLinks = getOpenLinks();
 
-    // If background handshake is still running, wait for it rather than starting a second one
-    if (openLinks.length === 0) {
-      const connectingLinks = this.currentTargetPeers
-        .map((p) => this.links.get(p.sessionId))
-        .filter((link): link is ManagedPeerLink => Boolean(link && link.state === 'connecting'));
-
-      if (connectingLinks.length > 0) {
-        await Promise.all(connectingLinks.map((l) => l.connectPromise));
-        openLinks = getOpenLinks();
-      } else if (options?.retryIfFailed) {
-        // Optional fresh attempt (e.g. for >50 MB files that require Direct Wi-Fi)
-        this.retryDisconnected();
-        const freshConnecting = this.currentTargetPeers
-          .map((p) => this.links.get(p.sessionId))
-          .filter((link): link is ManagedPeerLink => Boolean(link && link.state === 'connecting'));
-        if (freshConnecting.length > 0) {
-          await Promise.all(freshConnecting.map((l) => l.connectPromise));
-          openLinks = getOpenLinks();
-        }
-      }
+    // The first usable link can send immediately, even if another session
+    // for this PC is unreachable. Bound cold-start waits and reuse the pool.
+    if (!openLinks.length && (this.isConnecting() || options?.retryIfFailed)) {
+      await this.waitForOpenChannel(options?.retryIfFailed ? WEBRTC_CONNECT_TIMEOUT_MS : 750);
+      openLinks = getOpenLinks();
     }
 
     if (openLinks.length === 0) return false;
