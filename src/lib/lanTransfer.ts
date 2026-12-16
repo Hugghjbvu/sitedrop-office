@@ -608,7 +608,8 @@ export function pingLanPc(
   try {
     if (typeof window.siteDropAndroid?.pingLanPc === 'function') {
       const ok = Boolean(window.siteDropAndroid.pingLanPc(cleanIp, safePort));
-      pingResultCache.set(cacheKey, { ok, checkedAt: Date.now() });
+      if (ok) pingResultCache.set(cacheKey, { ok, checkedAt: Date.now() });
+      else pingResultCache.delete(cacheKey);
       return ok;
     }
     return false;
@@ -737,16 +738,50 @@ export function resolveMatchingLanPcsAsync(
   }
 ): Promise<DiscoveredLanPc[]> {
   if (!isAndroidNativeApp()) return Promise.resolve([]);
+  const cleanTarget = typeof targetPc === 'string' ? targetPc.trim() : '';
+  const broadcast = options?.discoveredOverride ?? discoverLanPcs();
   if (!options?.skipCache) {
-    const cleanTarget = typeof targetPc === 'string' ? targetPc.trim() : '';
     const cached = getFreshCachedLanPc(cleanTarget);
-    if (cached) return Promise.resolve([cached]);
+    if (cached) {
+      const live = broadcast.filter(p => normalizePcKey(p.pcName) === normalizePcKey(cleanTarget));
+      if (!live.length || live.some(p => p.ip === cached.ip && p.port === cached.port)) {
+        return Promise.resolve([cached]);
+      }
+      // DHCP changed. Don't send a file to the previous address.
+      clearCachedLanPc(cleanTarget);
+    }
   }
   return new Promise((resolve) => {
     window.setTimeout(() => {
-      resolve(resolveMatchingLanPcs(targetPc, officePcs, options));
+      resolve(resolveMatchingLanPcs(targetPc, officePcs, {...options, discoveredOverride: broadcast}));
     }, 0);
   });
+}
+
+// Retry only an explicit connection refusal before the first byte.
+// Timeouts, stream failures and missing acknowledgements are never replayed.
+export async function sendWithLanRecovery(
+  endpoint: DiscoveredLanPc,
+  send: (pc: DiscoveredLanPc, progress: (pct: number, bytes?: number) => void) => Promise<LanUploadResult>,
+  refresh: () => Promise<DiscoveredLanPc[]>,
+  signal: AbortSignal,
+  report: (pct: number, bytes?: number) => void
+): Promise<LanUploadResult> {
+  let started = false;
+  try {
+    return await send(endpoint, (pct, bytes) => {
+      if (pct > 0 || (bytes ?? 0) > 0) started = true;
+      report(pct, bytes);
+    });
+  } catch (error) {
+    if (started || signal.aborted || isUncertainDeliveryError(error) ||
+        getAndroidLanErrorCode(error) !== 'PC_CONNECT') throw error;
+    clearCachedLanPc(endpoint.pcName);
+    const next = (await refresh()).find(p => normalizePcKey(p.pcName) === normalizePcKey(endpoint.pcName));
+    if (signal.aborted) throw new TransferCanceledError();
+    if (!next) throw error;
+    return send(next, report);
+  }
 }
 
 export function cancelNativeLanUpload(uploadId: string): void {

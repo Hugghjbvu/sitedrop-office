@@ -757,9 +757,6 @@ async function sendTransferCore(
           preconnector.hasOpenChannel() || preconnector.isConnecting() || needsRetryForLargeFile;
 
         if (canTryWifi) {
-          if (!preconnector.hasOpenChannel()) {
-            await ensureSharedOffice();
-          }
           onProgress?.({
             mode: 'wifi',
             stage: preconnector.hasOpenChannel() ? 'transferring' : 'connecting',
@@ -1916,7 +1913,7 @@ async function sendOfficeReturnCore(
   const directId = kind === 'file' && !input.preCopiedStorage && !input.returnId
     ? await tryDirectReturn({
         uid: senderUid, recipient: cleanRecipientUid, id: requestedId, file: input.file,
-        waitMs: input.file.size > BLUEPRINT_LIMITS.CLOUD_FILE_SIZE_MAX_BYTES ? 20000 : 0,
+        waitMs: input.file.size > BLUEPRINT_LIMITS.CLOUD_FILE_SIZE_MAX_BYTES ? 20000 : 500,
         onIssue: reason => { wifiIssue = reason; },
         signal: input.signal, progress: onProgress, active: () => auth.currentUser?.uid === senderUid,
       })

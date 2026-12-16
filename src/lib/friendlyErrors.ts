@@ -149,6 +149,10 @@ export function getFriendlyErrorMessage(error: unknown): string {
     return 'Select a specific person first before sending privately.';
   }
 
+  if (combined.includes('unavailable') && !(typeof navigator !== 'undefined' && navigator.onLine === false)) {
+    return 'Service temporarily unavailable. Keep both apps open and retry.';
+  }
+
   // 1. Offline / Network failures
   const browserOffline =
     typeof navigator !== 'undefined' && navigator.onLine === false;
@@ -163,7 +167,6 @@ export function getFriendlyErrorMessage(error: unknown): string {
     combined.includes('err_network') ||
     combined.includes('load failed') ||
     combined.includes('could not reach cloud firestore') ||
-    combined.includes('unavailable') ||
     combined.includes('offline')
   ) {
     return 'No internet connection. Check Wi-Fi or mobile data and try again.';

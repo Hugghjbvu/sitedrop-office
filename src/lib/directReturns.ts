@@ -81,12 +81,20 @@ async function digest(bytes: ArrayBuffer) {
 
 type Link = { channel: RTCDataChannel; pc: RTCPeerConnection; recipient: string; owner: string; tail: Promise<void> };
 const links = new Set<Link>();
+const onPeerReady = new Set<() => void>();
+const isConnected = (link: Link) =>
+  link.channel.readyState === 'open' &&
+  !['failed', 'closed', 'disconnected'].includes(link.pc.connectionState) &&
+  !['failed', 'closed', 'disconnected'].includes(link.pc.iceConnectionState);
 
 // This UID comes from the signed-in offer, never a display name or packet.
 export function listenForReturnPeer(channel: RTCDataChannel, pc: RTCPeerConnection, recipient: string, owner: string) {
   const link: Link = {channel, pc, recipient, owner, tail: Promise.resolve()};
   const ready = (e: MessageEvent) => {
-    if (e.data === 'return-ready-v1' && owner && recipient) links.add(link);
+    if (e.data === 'return-ready-v1' && owner && recipient) {
+      links.add(link);
+      for (const notify of onPeerReady) notify();
+    }
   };
   const cleanup = () => {
     links.delete(link);
@@ -176,13 +184,24 @@ export async function tryDirectReturn(input: {
   active: () => boolean; progress?: (n:number) => void;
 }, save: Cache = cache): Promise<string | null> {
   const {uid, recipient, file, signal, active, progress} = input;
-  const findPeers = () => Array.from(links).filter(l => l.recipient === recipient && l.owner === uid && l.channel.readyState === 'open');
+  const findPeers = () => Array.from(links).filter(l => l.recipient === recipient && l.owner === uid && isConnected(l));
   let matches = findPeers();
   // Small files can fall back to cloud immediately. Give LAN-only sends
   // time for a fresh presence heartbeat and the phone's handshake.
-  const deadline = Date.now() + (input.waitMs ?? 0);
-  while (!matches.length && Date.now() < deadline && active() && !signal?.aborted) {
-    await new Promise(resolve => setTimeout(resolve, 200));
+  if (!matches.length && input.waitMs && active() && !signal?.aborted) {
+    await new Promise<void>(resolve => {
+      const finish = () => {
+        clearTimeout(timer);
+        onPeerReady.delete(check);
+        signal?.removeEventListener('abort', finish);
+        resolve();
+      };
+      const check = () => { if (!active() || findPeers().length) finish(); };
+      const timer = setTimeout(finish, input.waitMs);
+      signal?.addEventListener('abort', finish, {once:true});
+      onPeerReady.add(check);
+      check();
+    });
     matches = findPeers();
   }
   if (!matches.length) input.onIssue?.('Phone link not ready. Keep SiteDrop open on the same Wi-Fi and select this office PC, then retry.');
@@ -193,9 +212,15 @@ export async function tryDirectReturn(input: {
   const {channel, pc} = link;
   // Serialize only the reverse file stream. Upload ACKs and pings can interleave.
   const send = async () => {
-    const live = () => !signal?.aborted && active() && links.has(link) && channel.readyState === 'open';
+    const live = () => !signal?.aborted && active() && links.has(link) && isConnected(link);
     if (!live()) return null;
-    if (!await localPair(pc)) {
+    // ICE stats can lag behind the DataChannel open event.
+    let local = await localPair(pc);
+    for (let i = 0; !local && live() && input.waitMs && i < 3; i++) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      local = await localPair(pc);
+    }
+    if (!local) {
       input.onIssue?.('No direct local route. Connect both devices to the same Wi-Fi without guest isolation or VPN.');
       return null;
     }
