@@ -96,6 +96,7 @@ import {
   isTransferCanceledError,
   normalizeLanPort,
   resolveMatchingLanPcsAsync,
+  sendWithLanRecovery,
   uploadFileToLanPc,
   type DiscoveredLanPc,
 } from '../lib/lanTransfer';
@@ -698,7 +699,7 @@ export function MobileMessengerView({
     mergedOfficePcsRef.current = mergedOfficePcs;
   }, [mergedOfficePcs]);
 
-  // Passive Fast LAN UDP discovery (20s interval, paused when hidden, zero synchronous pingLanPc calls)
+  // Keep the selected endpoint ready while the app is visible.
   useEffect(() => {
     if (!isAndroidNativeApp() || isCellular) {
       setLanBroadcastPcs([]);
@@ -709,6 +710,9 @@ export function MobileMessengerView({
     const syncPassiveLanStatus = () => {
       if (document.visibilityState === 'hidden') return;
       const broadcast = discoverLanPcs();
+      if (broadcast.some(pc => pc.pcName.trim().toLowerCase() === targetPc.trim().toLowerCase())) {
+        void resolveMatchingLanPcsAsync(targetPc, mergedOfficePcsRef.current, { discoveredOverride: broadcast });
+      }
       setLanBroadcastPcs((prev) => {
         const same =
           prev.length === broadcast.length &&
@@ -735,11 +739,13 @@ export function MobileMessengerView({
     };
 
     syncPassiveLanStatus();
-    const intervalId = window.setInterval(syncPassiveLanStatus, 20_000);
+    const intervalId = window.setInterval(syncPassiveLanStatus, 5_000);
+    window.addEventListener('sitedrop-lan-change', syncPassiveLanStatus);
     document.addEventListener('visibilitychange', syncPassiveLanStatus);
 
     return () => {
       window.clearInterval(intervalId);
+      window.removeEventListener('sitedrop-lan-change', syncPassiveLanStatus);
       document.removeEventListener('visibilitychange', syncPassiveLanStatus);
     };
   }, [isCellular, networkKind, targetPc]);
@@ -1339,13 +1345,13 @@ export function MobileMessengerView({
     setUrgent(false);
 
     // Keep mobile screen awake during active file transfer and release in finally
-    let wakeLock: ScreenWakeLockSentinel | null = null;
+    let wakeLock: Promise<ScreenWakeLockSentinel | null> | undefined;
     try {
       const navWithWakeLock = navigator as Navigator & {
         wakeLock?: { request: (type: 'screen') => Promise<ScreenWakeLockSentinel> };
       };
       if (navWithWakeLock.wakeLock?.request) {
-        wakeLock = await navWithWakeLock.wakeLock.request('screen');
+        wakeLock = navWithWakeLock.wakeLock.request('screen').catch(() => null);
       }
     } catch {
       // Wake Lock unavailable or blocked — continue transfer normally
@@ -1487,6 +1493,23 @@ export function MobileMessengerView({
           // Deferred non-blocking LAN verification (0ms on 60s cache hit, setTimeout(..., 0) if probe needed)
           matchingLanPcs = await resolveMatchingLanPcsAsync(sentTarget, mergedOfficePcsRef.current);
         }
+        // On a cold start, let the first native broadcast arrive before
+        // rejecting files that cannot be sent through cloud storage.
+        if (!matchingLanPcs.length && queue.some(q => q.file.size > BLUEPRINT_LIMITS.CLOUD_FILE_SIZE_MAX_BYTES || isUnknownSizeFile(q.file))) {
+          const until = Date.now() + 2500;
+          const probed = new Set<string>();
+          while (!signal.aborted && Date.now() < until && !preconnectorRef.current?.hasOpenChannel()) {
+            await new Promise(resolve => window.setTimeout(resolve, 125));
+            if (signal.aborted) break;
+            const peers = discoverLanPcs();
+            const endpoints = peers.filter(p => p.pcName.trim().toLowerCase() === sentTarget.trim().toLowerCase())
+              .map(p => JSON.stringify([p.ip, p.port]));
+            if (!endpoints.some(key => !probed.has(key))) continue;
+            endpoints.forEach(key => probed.add(key));
+            matchingLanPcs = await resolveMatchingLanPcsAsync(sentTarget, mergedOfficePcsRef.current, {discoveredOverride: peers});
+            if (matchingLanPcs.length) break;
+          }
+        }
       }
       if (signal.aborted) throw new TransferCanceledError();
 
@@ -1515,10 +1538,11 @@ export function MobileMessengerView({
         signal,
         maxConcurrency: BULK_UPLOAD_CONCURRENCY,
         progressThrottleMs: DEFAULT_PROGRESS_THROTTLE_MS,
-        canUseDirectWifi: () => !isDirectWifiBlockedByNetwork() && matchingPeers.length > 0,
+        canUseDirectWifi: () => !isDirectWifiBlockedByNetwork() && (matchingPeers.length > 0 || Boolean(preconnectorRef.current?.isConnecting()) || Boolean(preconnectorRef.current?.hasOpenChannel())),
         hasOpenWifiChannel: () => Boolean(preconnectorRef.current?.hasOpenChannel()),
         waitForOpenWifiChannelOnce: async () => {
-          const opened = await preconnectorRef.current?.waitForOpenChannel(2_500);
+          const requiresLocal = queue.some(q => q.file.size > BLUEPRINT_LIMITS.CLOUD_FILE_SIZE_MAX_BYTES || isUnknownSizeFile(q.file));
+          const opened = await preconnectorRef.current?.waitForOpenChannel(requiresLocal ? 10_000 : 750);
           return Boolean(opened);
         },
         isOnline: () => typeof navigator === 'undefined' || navigator.onLine !== false,
@@ -1556,8 +1580,8 @@ export function MobileMessengerView({
             });
           }
 
-          return uploadFileToLanPc(
-            endpoint,
+          return sendWithLanRecovery(endpoint, (pc, report) => uploadFileToLanPc(
+            pc,
             item.file,
             {
               senderUid: currentUserUid,
@@ -1575,9 +1599,9 @@ export function MobileMessengerView({
             {
               uploadId: generateLanUploadId(),
               signal: itemSignal,
-              onProgress,
+              onProgress: report,
             }
-          );
+          ), () => resolveMatchingLanPcsAsync(sentTarget, mergedOfficePcsRef.current, {skipCache: true}), itemSignal, onProgress);
         },
         uploadToCloudOrWebRtc: ({ file, item, includeNote, signal: itemSignal, onProgress }) =>
           sendFileTransfer(
@@ -1763,7 +1787,7 @@ export function MobileMessengerView({
       setErrorMsg(`${failedPrefix}${msg}`);
     } finally {
       if (wakeLock) {
-        void wakeLock.release().catch(() => {});
+        void wakeLock.then(lock => lock?.release()).catch(() => {});
       }
       if (activeTransferAbortRef.current === abortController) {
         activeTransferAbortRef.current = null;
