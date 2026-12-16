@@ -177,11 +177,7 @@ import {
   VoiceLockHintBadge,
   VoiceLockedRecordingRow,
 } from './VoiceRecordingControls';
-import {
-  loadMobileTargetPcPreference,
-  saveMobileTargetPcPreference,
-  type AuthUserLike,
-} from '../lib/officeAuth';
+import type { AuthUserLike } from '../lib/officeAuth';
 import { MobileProfileSetupScreen } from './MobileProfileSetupScreen';
 import { ProfileModal } from './ProfileModal';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -395,10 +391,16 @@ export function MobileMessengerView({
     return officePcNames.length > 0 ? [...officePcNames] : [...DEFAULT_OFFICE_PC_NAMES];
   }, [mergedOfficePcs, officePcNames]);
 
-  const [targetPc, setTargetPc] = useState<TargetPc>(() => {
-    const fallback = targetPcOptions[0] || DEFAULT_OFFICE_PC_NAMES[0];
-    const saved = sanitizeTargetPc(loadMobileTargetPcPreference(currentUserUid));
-    return saved || fallback;
+  // Start each sender session on Waqar Ali. Keep manual choices across
+  // network changes without changing the receiving PC's saved identity.
+  const [destination, setDestination] = useState<{ uid: string; pc: TargetPc } | null>(null);
+  const setTargetPc = useCallback((pc: TargetPc) => {
+    setDestination({ uid: currentUserUid, pc });
+  }, [currentUserUid]);
+  const targetPc = resolveStableTargetPc({
+    currentTargetPc: destination?.uid === currentUserUid ? destination.pc : 'Waqar Ali',
+    officePcs: mergedOfficePcs,
+    targetPcOptions,
   });
   const [pcMenuOpen, setPcMenuOpen] = useState(false);
   const { mounted: pcMenuMounted, closing: pcMenuClosing } = useAnimatedMount(pcMenuOpen, 140);
@@ -407,17 +409,6 @@ export function MobileMessengerView({
     () => resolveStableDestinationPcId(targetPc, mergedOfficePcs),
     [targetPc, mergedOfficePcs]
   );
-
-  useEffect(() => {
-    const resolved = resolveStableTargetPc({
-      currentTargetPc: targetPc,
-      officePcs: mergedOfficePcs,
-      targetPcOptions,
-    });
-    if (resolved && resolved !== targetPc) {
-      setTargetPc(resolved);
-    }
-  }, [targetPc, mergedOfficePcs, targetPcOptions]);
 
   const [taskTag, setTaskTag] = useState<TaskTag | undefined>(undefined);
   const [urgent, setUrgent] = useState(false);
@@ -529,10 +520,6 @@ export function MobileMessengerView({
     setLocalSentItems(loadLocalSentItems(currentUserUid));
     setSentReceipts(loadCachedSentReceipts(currentUserUid));
     setHiddenIds(loadHiddenMessageIds(currentUserUid));
-    const savedPc = sanitizeTargetPc(loadMobileTargetPcPreference(currentUserUid));
-    if (savedPc) {
-      setTargetPc(savedPc);
-    }
     const localProfile = loadUserProfile(currentUserUid);
     const localComplete = hasCompletedProfileSetup(currentUserUid);
     setProfile(localProfile);
@@ -577,10 +564,6 @@ export function MobileMessengerView({
       window.removeEventListener('online', handleOnline);
     };
   }, [currentUserUid, needsSetup, profile]);
-
-  useEffect(() => {
-    saveMobileTargetPcPreference(targetPc, currentUserUid);
-  }, [targetPc, currentUserUid]);
 
   // Close Target PC dropdown on outside tap
   useEffect(() => {
@@ -2639,7 +2622,6 @@ export function MobileMessengerView({
           onToggleSelect={handleToggleSelectEntry}
           onOpenMessageMenu={handleOpenMessageMenu}
           onDeleteEntry={handleDeleteEntry}
-          profilePhoto={profile.avatar}
           savedFiles={savedFiles}
           onDownloadReturn={handleDownloadReturn}
           onPreviewReturn={handlePreviewReturn}
