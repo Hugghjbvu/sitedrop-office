@@ -45,7 +45,8 @@ test('PC returns use a verified LAN channel, with ordered concurrent saves and c
   assert.match(reason,/Phone link/);
   assert.match(getFriendlyErrorMessage(new Error('Direct Wi-Fi unavailable. Cloud limit is 50 MB.')), /Direct Wi-Fi/);
   assert.equal(getFriendlyErrorMessage('Direct Wi-Fi: '+reason),'Direct Wi-Fi: '+reason);
-  const waiting = tryDirectReturn({...input,id:'waiting',waitMs:1500,file:new Blob(['test'])}, save);
+  let refreshes = 0;
+  const waiting = tryDirectReturn({...input,onWaiting: () => refreshes++,id:'waiting',waitMs:1500,file:new Blob(['test'])}, save);
   let writable = true;
   receiveDirectReturns(phone as unknown as RTCDataChannel, 'person', () => true, async (...args) => {
     if (!writable) throw Error('quota exceeded');
@@ -53,6 +54,7 @@ test('PC returns use a verified LAN channel, with ordered concurrent saves and c
   });
   const lateId = await waiting;
   assert.ok(lateId);
+  assert.equal(refreshes, 1);
   copies.clear();
   assert.equal(await tryDirectReturn({...input,recipient:'other'},save), null);
   assert.equal(await tryDirectReturn({...input,uid:'other'},save), null);
@@ -98,4 +100,35 @@ test('PC returns use a verified LAN channel, with ordered concurrent saves and c
   stats.set('there',{candidateType:'host'});
   disconnect();
   assert.equal(await tryDirectReturn(small,save),null);
+});
+
+test('failed signaling subscriptions recover once and stop on teardown', async () => {
+  const { resilientListener } = await import('../src/lib/webrtcP2P.ts');
+  const prior = (globalThis as any).window;
+  let next: (() => void) | undefined;
+  let fail!: () => void;
+  let starts = 0, stops = 0;
+  (globalThis as any).window = {
+    setTimeout(cb: () => void) { next = cb; return 1; },
+    clearTimeout() { next = undefined; }
+  };
+  try {
+    const stop = resilientListener(retry => {
+      fail = retry;
+      starts++;
+      return () => { stops++; };
+    });
+    fail();
+    fail();
+    assert.equal(starts, 1);
+    next!();
+    assert.equal(starts, 2);
+    assert.equal(stops, 1);
+    fail();
+    stop();
+    assert.equal(next, undefined);
+    assert.equal(stops, 2);
+  } finally {
+    (globalThis as any).window = prior;
+  }
 });
