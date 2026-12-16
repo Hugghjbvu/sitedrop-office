@@ -87,6 +87,7 @@ import {
 import { getAudioExtForMime } from './voiceNote';
 import {
   DirectWifiPreconnector,
+  refreshReturnPresence,
   findOnlineTargetPeers,
   type OnlineOfficePeer,
 } from './webrtcP2P';
@@ -1906,7 +1907,7 @@ async function sendOfficeReturnCore(
     typeof input.returnId === 'string' && isSafeFirestoreDocId(input.returnId.trim())
       ? input.returnId.trim()
       : generateTransferDocId();
-  onProgress?.(2);
+  onProgress?.(0);
 
   // Server-side copies and pre-assigned forwarding IDs retain their original path.
   let wifiIssue = 'Transfer interrupted. Keep both apps open and retry.';
@@ -1914,6 +1915,7 @@ async function sendOfficeReturnCore(
     ? await tryDirectReturn({
         uid: senderUid, recipient: cleanRecipientUid, id: requestedId, file: input.file,
         waitMs: input.file.size > BLUEPRINT_LIMITS.CLOUD_FILE_SIZE_MAX_BYTES ? 20000 : 500,
+        onWaiting: refreshReturnPresence,
         onIssue: reason => { wifiIssue = reason; },
         signal: input.signal, progress: onProgress, active: () => auth.currentUser?.uid === senderUid,
       })

@@ -180,7 +180,7 @@ export function receiveDirectReturns(channel: RTCDataChannel, uid: string, allow
 
 export async function tryDirectReturn(input: {
   uid: string; recipient: string; id: string; file: Blob; signal?: AbortSignal;
-  waitMs?: number; onIssue?: (reason:string) => void;
+  waitMs?: number; onWaiting?: () => void; onIssue?: (reason:string) => void;
   active: () => boolean; progress?: (n:number) => void;
 }, save: Cache = cache): Promise<string | null> {
   const {uid, recipient, file, signal, active, progress} = input;
@@ -200,6 +200,7 @@ export async function tryDirectReturn(input: {
       const timer = setTimeout(finish, input.waitMs);
       signal?.addEventListener('abort', finish, {once:true});
       onPeerReady.add(check);
+      input.onWaiting?.();
       check();
     });
     matches = findPeers();
@@ -264,7 +265,7 @@ export async function tryDirectReturn(input: {
           }
           if (!live() || settled) return null;
           channel.send(bytes.slice(pos, pos + 16384));
-          if (pos % 262144 === 0) progress?.(2 + Math.floor((start + pos) / file.size * 90));
+          if (pos % 262144 === 0) progress?.(Math.floor(Math.min(start + pos + 16384, file.size) / file.size * 92));
         }
       }
       clearTimeout(timer);
