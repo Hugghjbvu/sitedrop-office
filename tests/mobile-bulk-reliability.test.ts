@@ -13,6 +13,7 @@ import {
   isUncertainDeliveryError,
   parseAndroidLanErrorCode,
   resetLanTransferStateForTests,
+  sendWithLanRecovery,
   resolveMatchingLanPcsAsync,
   uploadFileToLanPc,
   type AndroidLanErrorCode,
@@ -410,9 +411,9 @@ test('Stale LAN endpoint cache is cleared and refreshed before retrying', async 
       { pcName: 'Desk', ip: '192.168.1.99', port: 4545, url: 'http://192.168.1.99:4545' },
     ];
 
-    // Without refresh, cache still holds stale .10
-    const stale = await resolveMatchingLanPcsAsync('Desk', []);
-    assert.equal(stale[0].ip, '192.168.1.10');
+    // A live broadcast invalidates the old address before the user has to retry.
+    const moved = await resolveMatchingLanPcsAsync('Desk', []);
+    assert.equal(moved[0].ip, '192.168.1.99');
 
     // Before retry: clear cache + re-discover + skipCache: true -> picks up fresh .99 immediately
     clearCachedLanPc('Desk');
@@ -427,5 +428,47 @@ test('Stale LAN endpoint cache is cleared and refreshed before retrying', async 
   } finally {
     resetLanTransferStateForTests();
     (globalThis as any).window = prevWindow;
+  }
+});
+
+test('Automatic recovery retries only refusal before any progress and only for the same PC', async () => {
+  const pc = {pcName:'Desk', ip:'192.168.1.10', port:4545, url:'http://192.168.1.10:4545'};
+  for (const mode of ['refused','partial','uncertain','other','cancel']) {
+    const controller = new AbortController();
+    const attempts: string[] = [];
+    const result = sendWithLanRecovery(pc, async (endpoint, progress) => {
+      attempts.push(endpoint.ip);
+      if (attempts.length === 2) return {acknowledgedBytes: 78};
+      if (mode === 'partial') progress(1,1);
+      if (mode === 'uncertain') throw new UncertainDeliveryError();
+      if (mode === 'cancel') controller.abort();
+      throw new LanTransferError('PC_CONNECT', 'refused');
+    },async () => [{...pc, pcName: mode === 'other' ? 'Other' : 'Desk', ip:'192.168.1.11'}],
+      controller.signal, () => {});
+    if (mode === 'refused') {
+      assert.equal((await result).acknowledgedBytes,78);
+      assert.deepEqual(attempts,[pc.ip,'192.168.1.11']);
+    } else {
+      await assert.rejects(result);
+      assert.equal(attempts.length,1);
+    }
+  }
+});
+
+test('Failed LAN ping is not cached, successful connection is reused', async () => {
+  const prev = (globalThis as any).window;
+  let probes = 0;
+  try {
+    resetLanTransferStateForTests();
+    (globalThis as any).window = {setTimeout, siteDropAndroid:{
+      isAndroidApp: () => true,
+      discoverLanPcs: () => JSON.stringify([{pcName:'Desk',ip:'192.168.1.11',port:4545}]),
+      pingLanPc: () => ++probes > 1,
+    }};
+    for (const n of [0,1,1]) assert.equal((await resolveMatchingLanPcsAsync('Desk',[])).length,n);
+    assert.equal(probes,2);
+  } finally {
+    resetLanTransferStateForTests();
+    (globalThis as any).window = prev;
   }
 });
