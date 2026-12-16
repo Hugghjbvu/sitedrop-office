@@ -88,7 +88,6 @@ interface MobileChatTimelineProps {
   onToggleSelect?: (entry: TimelineEntry) => void;
   onOpenMessageMenu?: (entry: TimelineEntry, anchor: MessageContextMenuAnchor) => void;
   onDeleteEntry: (entry: TimelineEntry) => void;
-  profilePhoto: string;
   savedFiles: Record<string,string>;
   onDownloadReturn: (ret: OfficeReturn) => void;
   onPreviewReturn: (ret: OfficeReturn) => void;
@@ -108,7 +107,6 @@ export const MobileChatTimeline = memo(function MobileChatTimeline({
   onToggleSelect,
   onOpenMessageMenu,
   onDeleteEntry,
-  profilePhoto,
   savedFiles,
   onDownloadReturn,
   onPreviewReturn,
@@ -259,7 +257,6 @@ export const MobileChatTimeline = memo(function MobileChatTimeline({
                   {isSelected && <Check className="w-3.5 h-3.5 stroke-[2.75]" />}
                 </div>
               )}
-              {profilePhoto && <img src={profilePhoto} alt="" className="w-7 h-7 shrink-0 rounded-full object-cover" onError={e => { e.currentTarget.hidden = true; }} key={profilePhoto} />}
               <div className="bg-white border border-slate-200/80 text-[#0F172A] rounded-2xl rounded-bl-sm px-3 py-2.5 space-y-2 min-w-0">
                 <div className="flex items-center justify-between gap-3 text-[11px]">
                   <span className="font-semibold text-orange-700">
@@ -565,7 +562,6 @@ export const MobileChatTimeline = memo(function MobileChatTimeline({
 
             {entry.pcReply && (
               <div className="flex items-end gap-2 max-w-[85%] md:max-w-[460px]">
-                {profilePhoto && <img src={profilePhoto} alt="" className="w-7 h-7 shrink-0 rounded-full object-cover" onError={e => { e.currentTarget.hidden = true; }} key={profilePhoto} />}
                 <div className="bg-white border border-slate-200/90 text-slate-900 rounded-2xl rounded-bl-sm px-3 py-2 shadow-2xs space-y-1 min-w-0">
                   <p className="text-[11px] text-slate-500 truncate bg-slate-50 rounded-md px-2 py-0.5">
                     Re: {entry.fileName}
